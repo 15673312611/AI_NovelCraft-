@@ -6,6 +6,20 @@
   padding: 20px 32px;
 }
 
+.volume-management-page--foundation {
+  display: block;
+  padding: 0;
+  background:
+    linear-gradient(rgba(79, 70, 229, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(79, 70, 229, 0.025) 1px, transparent 1px),
+    #edf2ff;
+  background-size: 28px 28px;
+}
+
+@media (max-width: 720px) {
+  .volume-management-page--foundation { padding: 0; }
+}
+
 /* 页面头部 */
 .page-header {
   background: rgba(255, 255, 255, 0.9);
@@ -630,3 +644,76 @@
     justify-content: flex-start;
   }
 }
+
+.first-volume-preview-markdown h1,
+.first-volume-preview-markdown h2,
+.first-volume-preview-markdown h3,
+.first-volume-preview-markdown h4 {
+  line-height: 1.4;
+}
+
+.first-volume-preview-markdown h1 {
+  font-size: 22px;
+  margin: 0 0 16px;
+}
+
+.first-volume-preview-markdown h2 {
+  font-size: 18px;
+  margin: 22px 0 11px;
+}
+
+.first-volume-preview-markdown h3 {
+  font-size: 15px;
+  margin: 17px 0 8px;
+}
+
+.first-volume-preview-markdown h4 {
+  font-size: 14px;
+  margin: 13px 0 6px;
+}
+
+.foundation-setup-modal .ant-modal-content {
+  border: 1px solid #dbe5ee;
+  border-radius: 8px;
+  box-shadow: 0 22px 60px rgba(15, 23, 42, 0.16);
+}
+
+.foundation-setup-modal .ant-modal-header {
+  padding: 20px 24px 14px;
+  margin: 0;
+  border-bottom: 1px solid #edf2f7;
+}
+
+.foundation-setup-modal .ant-modal-body { padding: 22px 24px 8px; }
+.foundation-setup-modal .ant-modal-footer { padding: 14px 24px 20px; margin: 0; border-top: 1px solid #edf2f7; }
+
+.foundation-setup-modal-intro {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border: 1px solid #d8e7f5;
+  border-radius: 6px;
+  background: #f6faff;
+  color: #1e3a5f;
+}
+
+.foundation-setup-modal-intro .anticon { margin-top: 2px; font-size: 17px; color: #1677ff; }
+.foundation-setup-modal-intro strong, .foundation-setup-modal-intro span { display: block; }
+.foundation-setup-modal-intro span { margin-top: 3px; color: #64748b; font-size: 13px; line-height: 1.55; }
+
+/* Four-step creation workspace settings. */
+.foundation-setup-modal .ant-modal-content { overflow: hidden; border: 1px solid #d5dced; border-radius: 8px; box-shadow: none; }
+.foundation-setup-modal .ant-modal-header { padding: 22px 26px 16px; border-bottom: 1px solid #d9e0f0; background: #fbfcff; }
+.foundation-setup-modal .ant-modal-title { color: #1e293b; font-family: "Noto Serif SC", "Songti SC", STSong, serif; font-size: 19px; font-weight: 700; }
+.foundation-setup-modal .ant-modal-body { padding: 24px 26px 8px; background: #ffffff; }
+.foundation-setup-modal .ant-modal-footer { padding: 14px 26px 22px; border-top: 1px solid #d9e0f0; background: #fbfcff; }
+.foundation-setup-modal .ant-btn { height: 38px; border-radius: 4px; font-weight: 700; box-shadow: none; }
+.foundation-setup-modal .ant-btn-primary { border-color: #4f46e5; background: #4f46e5; }
+.foundation-setup-modal .ant-btn-primary:hover { border-color: #3730a3; background: #3730a3; }
+.foundation-setup-modal-intro { padding: 15px 16px; border: 1px solid #d9e0f0; border-left: 4px solid #4f46e5; border-radius: 4px; background: #f7f8ff; color: #334155; }
+.foundation-setup-modal-intro .anticon { color: #4f46e5; }
+.foundation-setup-modal .ant-form-item-label > label { color: #334155; font-size: 13px; font-weight: 700; }
+.foundation-setup-modal .ant-input-number, .foundation-setup-modal .ant-select-selector { border-color: #d5dced !important; border-radius: 4px !important; box-shadow: none !important; }
+.foundation-setup-modal .ant-select-focused .ant-select-selector, .foundation-setup-modal .ant-input-number-focused { border-color: #4f46e5 !important; }

@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NovelCraft - Modern UI Redesign</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        :root {
+            /* 核心色彩 - 梦幻亮色系 */
+            --bg-gradient: linear-gradient(135deg, #f3f8ff 0%, #fdfdff 50%, #f5f0ff 100%);
+            --glass-bg: rgba(255, 255, 255, 0.65);
+            --glass-border: rgba(255, 255, 255, 1);
+            --glass-shadow: 0 10px 40px -10px rgba(20, 30, 60, 0.08);
+            
+            /* 渐变强调色 */
+            --accent-gradient: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+            --accent-glow: rgba(99, 102, 241, 0.3);
+            
+            /* 文本色彩 */
+            --text-main: #1e293b;
+            --text-muted: #64748b;
+            --text-light: #94a3b8;
+            
+            /* UI元素 */
+            --nav-hover-bg: rgba(255, 255, 255, 0.9);
+            --nav-active-bg: #ffffff;
+            --radius-lg: 24px;
+            --radius-md: 16px;
+            --radius-sm: 10px;
+
+            /* 标签色彩 */
+            --tag-plan-bg: #fff7ed;
+            --tag-plan-text: #f97316;
+            --tag-write-bg: #f0f9ff;
+            --tag-write-text: #0ea5e9;
+            --tag-char-bg: #fdf4ff;
+            --tag-char-text: #d946ef;
+            --tag-general-bg: #f1f5f9;
+            --tag-general-text: #64748b;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
+        body {
+            background: var(--bg-gradient);
+            color: var(--text-main);
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            position: relative;
+        }
+
+        /* 动态背景光晕特效 */
+        body::before {
+            content: '';
+            position: absolute;
+            top: -10%;
+            left: -10%;
+            width: 50%;
+            height: 50%;
+            background: radial-gradient(circle, rgba(124, 58, 237, 0.05) 0%, transparent 70%);
+            z-index: -1;
+            animation: float 10s ease-in-out infinite;
+        }
+        
+        body::after {
+            content: '';
+            position: absolute;
+            bottom: -10%;
+            right: -10%;
+            width: 40%;
+            height: 40%;
+            background: radial-gradient(circle, rgba(79, 70, 229, 0.05) 0%, transparent 70%);
+            z-index: -1;
+            animation: float 12s ease-in-out infinite reverse;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0) scale(1); }
+            50% { transform: translateY(-20px) scale(1.05); }
+        }
+
+        /* 基础毛玻璃类 */
+        .glass-panel {
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--glass-border);
+            box-shadow: var(--glass-shadow);
+        }
+
+        /* --- 左侧导航栏设计 (保持不变) --- */
+        .sidebar {
+            width: 260px;
+            margin: 20px 0 20px 20px;
+            border-radius: var(--radius-lg);
+            display: flex;
+            flex-direction: column;
+            padding: 24px 20px;
+            z-index: 10;
+            transition: all 0.3s ease;
+            flex-shrink: 0;
+        }
+
+        .logo-area {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 0 10px 30px;
+            font-size: 22px;
+            font-weight: 800;
+            letter-spacing: -0.5px;
+        }
+
+        .logo-icon {
+            width: 32px;
+            height: 32px;
+            background: var(--accent-gradient);
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 16px;
+            box-shadow: 0 4px 12px var(--accent-glow);
+            transform: rotate(-10deg);
+            transition: transform 0.3s ease;
+        }
+
+        .logo-area:hover .logo-icon {
+            transform: rotate(0deg) scale(1.1);
+        }
+
+        .logo-text {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .nav-section {
+            margin-bottom: 24px;
+        }
+
+        .nav-title {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            color: var(--text-light);
+            font-weight: 600;
+            margin-bottom: 12px;
+            padding-left: 12px;
+        }
+
+        .nav-list {
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .nav-item {
+            position: relative;
+        }
+
+        .nav-link {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 12px 16px;
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 500;
+            border-radius: var(--radius-md);
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .nav-link i {
+            font-size: 16px;
+            width: 20px;
+            text-align: center;
+            transition: transform 0.3s ease;
+        }
+
+        .nav-link:hover {
+            color: var(--text-main);
+            background: var(--nav-hover-bg);
+            transform: translateX(4px);
+        }
+
+        .nav-link:hover i {
+            transform: scale(1.15);
+            color: #4f46e5;
+        }
+
+        .nav-item.active .nav-link {
+            background: var(--nav-active-bg);
+            color: #4f46e5;
+            font-weight: 600;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.03);
+            transform: translateX(4px);
+        }
+
+        .nav-item.active .nav-link::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            height: 60%;
+            width: 4px;
+            background: var(--accent-gradient);
+            border-radius: 0 4px 4px 0;
+            box-shadow: 2px 0 8px var(--accent-glow);
+        }
+
+        .nav-item.active .nav-link i {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .bottom-nav {
+            margin-top: auto;
+            border-top: 1px solid rgba(0, 0, 0, 0.04);
+            padding-top: 16px;
+        }
+
+        /* --- 主内容区 & 顶部导航 (保持不变) --- */
+        .main-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            padding: 20px 20px 20px 20px;
+            overflow: hidden;
+        }
+
+        .top-header {
+            height: 70px;
+            border-radius: var(--radius-lg);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 24px;
+            margin-bottom: 20px;
+            flex-shrink: 0;
+        }
+
+        .breadcrumb {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 15px;
+            font-weight: 500;
+            color: var(--text-muted);
+        }
+
+        .breadcrumb .home {
+            color: var(--text-main);
+        }
+
+        .breadcrumb .separator {
+            color: var(--text-light);
+            font-size: 12px;
+        }
+
+        .breadcrumb .current {
+            color: #4f46e5;
+            background: rgba(79, 70, 229, 0.08);
+            padding: 4px 12px;
+            border-radius: 20px;
+        }
+
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .action-btn {
+            background: white;
+            border: 1px solid rgba(0,0,0,0.05);
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-muted);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.02);
+            position: relative;
+        }
+
+        .action-btn:hover {
+            color: #4f46e5;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.15);
+        }
+
+        .action-btn .badge {
+            position: absolute;
+            top: 8px;
+            right: 8px;
+            width: 8px;
+            height: 8px;
+            background: #ef4444;
+            border-radius: 50%;
+            border: 2px solid white;
+        }
+
+        .btn-premium {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: white;
+            padding: 0 20px;
+            height: 40px;
+            border-radius: 20px;
+            font-weight: 600;
+            font-size: 14px;
+            color: #4f46e5;
+            text-decoration: none;
+            position: relative;
+            z-index: 1;
+            border: none;
+            cursor: pointer;
+        }
+
+        .btn-premium::before {
+            content: '';
+            position: absolute;
+            inset: -2px;
+            border-radius: 22px;
+            background: linear-gradient(90deg, #4f46e5, #ec4899, #8b5cf6, #4f46e5);
+            background-size: 300% 100%;
+            z-index: -1;
+            animation: gradientBorder 3s linear infinite;
+        }
+
+        .btn-premium::after {
+            content: '';
+            position: absolute;
+            inset: 1px;
+            background: white;
+            border-radius: 19px;
+            z-index: -1;
+            transition: background 0.3s ease;
+        }
+
+        .btn-premium:hover::after {
+            background: rgba(255, 255, 255, 0.9);
+        }
+
+        @keyframes gradientBorder {
+            0% { background-position: 0% 50%; }
+            100% { background-position: 100% 50%; }
+        }
+
+        .btn-outline {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: white;
+            padding: 0 16px;
+            height: 40px;
+            border-radius: 20px;
+            font-size: 14px;
+            color: var(--text-muted);
+            border: 1px solid rgba(0,0,0,0.08);
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .btn-outline:hover {
+            border-color: #4f46e5;
+            color: #4f46e5;
+        }
+
+        .user-profile {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 4px 12px 4px 4px;
+            background: white;
+            border-radius: 24px;
+            border: 1px solid rgba(0,0,0,0.05);
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .user-profile:hover {
+            box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+        }
+
+        .avatar {
+            width: 32px;
+            height: 32px;
+            background: var(--accent-gradient);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .user-name {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--text-main);
+        }
+
+        /* =========================================
+           中间内容区 - AI写作工坊深度重构 (大胆美化)
+           ========================================= */
+        .content-area {
+            flex: 1;
+            border-radius: var(--radius-lg);
+            padding: 40px;
+            overflow-y: auto;
+            position: relative;
+        }
+
+        /* 隐藏滚动条但保留功能 */
+        .content-area::-webkit-scrollbar {
+            width: 6px;
+        }
+        .content-area::-webkit-scrollbar-thumb {
+            background: rgba(0, 0, 0, 0.1);
+            border-radius: 10px;
+        }
+
+        /* 工坊头部信息 */
+        .workshop-header {
+            margin-bottom: 40px;
+            position: relative;
+            z-index: 2;
+        }
+
+        .workshop-title {
+            font-size: 32px;
+            font-weight: 800;
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            color: var(--text-main);
+        }
+
+        .workshop-title i {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            font-size: 28px;
+            animation: pulseIcon 2s infinite ease-in-out;
+        }
+
+        @keyframes pulseIcon {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.1); opacity: 0.8; }
+        }
+
+        .workshop-subtitle {
+            font-size: 15px;
+            color: var(--text-muted);
+            font-weight: 500;
+            letter-spacing: 0.5px;
+        }
+
+        /* 工具卡片网格布局 */
+        .tools-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 24px;
+            position: relative;
+            z-index: 2;
+        }
+
+        /* 独立卡片设计 - 极致玻璃态与悬浮感 */
+        .tool-card {
+            background: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            border-radius: var(--radius-lg);
+            padding: 28px 24px;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            cursor: pointer;
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); /* 弹性动画 */
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.02);
+            overflow: hidden;
+            animation: fadeUp 0.6s ease-out backwards;
+        }
+
+        /* 卡片渐次入场动画 */
+        .tool-card:nth-child(1) { animation-delay: 0.05s; }
+        .tool-card:nth-child(2) { animation-delay: 0.1s; }
+        .tool-card:nth-child(3) { animation-delay: 0.15s; }
+        .tool-card:nth-child(4) { animation-delay: 0.2s; }
+        .tool-card:nth-child(5) { animation-delay: 0.25s; }
+        .tool-card:nth-child(6) { animation-delay: 0.3s; }
+        .tool-card:nth-child(7) { animation-delay: 0.35s; }
+        .tool-card:nth-child(8) { animation-delay: 0.4s; }
+        .tool-card:nth-child(9) { animation-delay: 0.45s; }
+
+        @keyframes fadeUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* 卡片悬浮特效 - 边框发光与抬升 */
+        .tool-card::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: var(--radius-lg);
+            padding: 2px;
+            background: var(--accent-gradient);
+            -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+            -webkit-mask-composite: xor;
+            mask-composite: exclude;
+            opacity: 0;
+            transition: opacity 0.4s ease;
+            z-index: 1;
+        }
+
+        .tool-card:hover {
+            transform: translateY(-8px);
+            box-shadow: 0 20px 40px rgba(79, 70, 229, 0.12);
+            background: #ffffff;
+        }
+
+        .tool-card:hover::before {
+            opacity: 1;
+        }
+
+        /* 卡片内部元素 */
+        .card-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            position: relative;
+            z-index: 2;
+        }
+
+        .icon-box {
+            width: 52px;
+            height: 52px;
+            border-radius: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            position: relative;
+            transition: transform 0.4s ease;
+        }
+
+        .icon-box::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            background: inherit;
+            filter: blur(10px);
+            opacity: 0.4;
+            z-index: -1;
+        }
+
+        .tool-card:hover .icon-box {
+            transform: scale(1.1) rotate(5deg);
+        }
+
+        /* 图标色彩分类 */
+        .icon-purple { background: linear-gradient(135deg, #a855f7, #7e22ce); color: white; }
+        .icon-blue { background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; }
+        .icon-orange { background: linear-gradient(135deg, #f97316, #c2410c); color: white; }
+        .icon-pink { background: linear-gradient(135deg, #ec4899, #be185d); color: white; }
+
+        .card-info {
+            position: relative;
+            z-index: 2;
+        }
+
+        .card-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--text-main);
+            margin-bottom: 8px;
+            transition: color 0.3s;
+        }
+
+        .tool-card:hover .card-title {
+            background: var(--accent-gradient);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .card-desc {
+            font-size: 13px;
+            color: var(--text-muted);
+            line-height: 1.6;
+            margin-bottom: 24px;
+            min-height: 42px; /* 保持对齐 */
+        }
+
+        /* 底部标签 */
+        .card-footer {
+            margin-top: auto;
+            position: relative;
+            z-index: 2;
+        }
+
+        .card-tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+        }
+
+        /* 标签颜色变体 */
+        .tag-plan { background: var(--tag-plan-bg); color: var(--tag-plan-text); }
+        .tag-write { background: var(--tag-write-bg); color: var(--tag-write-text); }
+        .tag-char { background: var(--tag-char-bg); color: var(--tag-char-text); }
+        .tag-general { background: var(--tag-general-bg); color: var(--tag-general-text); }
+
+        /* 卡片背景装饰图形 */
+        .card-deco {
+            position: absolute;
+            right: -20px;
+            bottom: -20px;
+            font-size: 120px;
+            color: rgba(0, 0, 0, 0.02);
+            z-index: 0;
+            transition: all 0.4s ease;
+        }
+
+        .tool-card:hover .card-deco {
+            color: rgba(79, 70, 229, 0.05);
+            transform: scale(1.2) rotate(-15deg);
+        }
+
+    </style>
+</head>
+<body>
+
+    <!-- 左侧侧边栏 (保持不变) -->
+    <aside class="sidebar glass-panel">
+        <div class="logo-area">
+            <div class="logo-icon">
+                <i class="fa-solid fa-wand-magic-sparkles"></i>
+            </div>
+            <span class="logo-text">NovelCraft</span>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-title">创作中心</div>
+            <ul class="nav-list">
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-house"></i>
+                        <span>首页</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-book-open"></i>
+                        <span>我的小说</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-bolt"></i>
+                        <span>短篇工厂</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-film"></i>
+                        <span>剧本工厂</span>
+                    </a>
+                </li>
+            </ul>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-title">AI 助手</div>
+            <ul class="nav-list">
+                <li class="nav-item active">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-sparkles"></i>
+                        <span>生成器</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-folder-open"></i>
+                        <span>提示词库</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-screwdriver-wrench"></i>
+                        <span>拆书工具</span>
+                    </a>
+                </li>
+            </ul>
+        </div>
+
+        <div class="nav-section bottom-nav">
+            <div class="nav-title">账户</div>
+            <ul class="nav-list">
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-regular fa-user"></i>
+                        <span>个人资料</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a href="#" class="nav-link">
+                        <i class="fa-solid fa-gear"></i>
+                        <span>设置</span>
+                    </a>
+                </li>
+            </ul>
+        </div>
+    </aside>
+
+    <!-- 右侧主区域 -->
+    <main class="main-container">
+        
+        <!-- 顶部导航栏 (保持不变，仅更新面包屑) -->
+        <header class="top-header glass-panel">
+            <div class="breadcrumb">
+                <span class="home">NovelCraft</span>
+                <i class="fa-solid fa-chevron-right separator"></i>
+                <span class="current">AI 助手</span>
+            </div>
+
+            <div class="header-actions">
+                <button class="action-btn">
+                    <i class="fa-regular fa-bell"></i>
+                    <span class="badge"></span>
+                </button>
+
+                <button class="btn-premium">
+                    <i class="fa-solid fa-crown"></i>
+                    <span>充值</span>
+                </button>
+
+                <button class="btn-outline">
+                    <i class="fa-regular fa-comment-dots"></i>
+                    <span>联系客服</span>
+                </button>
+
+                <div class="user-profile">
+                    <div class="avatar">A</div>
+                    <span class="user-name">admin</span>
+                    <i class="fa-solid fa-angle-down" style="color: var(--text-light); font-size: 12px; margin-left: 4px;"></i>
+                </div>
+            </div>
+        </header>
+
+        <!-- 重新设计的 AI 写作工坊内容区 -->
+        <div class="content-area glass-panel">
+            
+            <div class="workshop-header">
+                <h1 class="workshop-title">
+                    <i class="fa-solid fa-hat-wizard"></i>
+                    AI写作工坊
+                </h1>
+                <p class="workshop-subtitle">AI赋能创作，让灵感永不枯竭</p>
+            </div>
+
+            <div class="tools-grid">
+                
+                <!-- 卡片 1 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-book card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-purple">
+                            <i class="fa-solid fa-book-atlas"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">书名生成器</h3>
+                        <p class="card-desc">轻松书名一键生成，流量密码轻松掌握，让你的作品赢在起跑线。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-plan">规划</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 2 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-pen-nib card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-orange">
+                            <i class="fa-solid fa-file-pen"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">简介生成器</h3>
+                        <p class="card-desc">浓缩故事精华，勾住读者好奇心，打造极具吸引力的黄金简介。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-plan">规划</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 3 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-hand-sparkles card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-pink">
+                            <i class="fa-solid fa-hand-pointer"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">金手指生成器</h3>
+                        <p class="card-desc">神转折阵部署，赋能读者爽点，创造独一无二的专属金手指系统。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-plan">规划</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 4 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-sitemap card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-blue">
+                            <i class="fa-solid fa-list-check"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">大纲生成器</h3>
+                        <p class="card-desc">结构严谨逻辑不慌，故事发展一目了然，搭建稳固的小说骨架。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-plan">规划</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 5 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-rocket card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-purple">
+                            <i class="fa-solid fa-rocket"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">黄金开篇生成器</h3>
+                        <p class="card-desc">三秒抓住眼球，开篇即巅峰，用最具张力的剧情留住每一个读者。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-write">写作</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 6 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-users card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-pink">
+                            <i class="fa-solid fa-user-astronaut"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">角色生成器</h3>
+                        <p class="card-desc">鲜活人设一键生成，让每个角色跃然纸上，拥有自己的灵魂与过往。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-char">角色</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 7 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-lightbulb card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-orange">
+                            <i class="fa-regular fa-lightbulb"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">灵光一闪生成器</h3>
+                        <p class="card-desc">灵感枯竭？一键成就瞬间不卡壳的沙漏书，随时捕获创意火花。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-write">写作</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 8 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-align-left card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box icon-blue">
+                            <i class="fa-solid fa-file-lines"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">正文生成器</h3>
+                        <p class="card-desc">生成千言万语磅礴正文，让每个人物群像鲜活，剧情推进自然流畅。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-write">写作</span>
+                    </div>
+                </div>
+
+                <!-- 卡片 9 -->
+                <div class="tool-card">
+                    <i class="fa-solid fa-robot card-deco"></i>
+                    <div class="card-header">
+                        <div class="icon-box" style="background: linear-gradient(135deg, #64748b, #475569); color: white;">
+                            <i class="fa-solid fa-comment-dots"></i>
+                        </div>
+                    </div>
+                    <div class="card-info">
+                        <h3 class="card-title">通用写作助手</h3>
+                        <p class="card-desc">获得写作逻辑结帮助，自由对话解决各种创作疑难杂症。</p>
+                    </div>
+                    <div class="card-footer">
+                        <span class="card-tag tag-general">通用</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+    </main>
+
+</body>
+</html>
+
+
+

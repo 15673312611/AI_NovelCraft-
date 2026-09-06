@@ -4,6 +4,16 @@
   margin: 0 auto;
 }
 
+/* Reference workspace treatment */
+.settings-page { max-width: 1200px; padding: 0; }
+.settings-page .page-header { margin-bottom: 30px; }
+.settings-page .page-header h2 { color: #1e293b; font-size: 32px; font-weight: 800; }
+.settings-page .ant-card { overflow: hidden; border-color: rgba(222, 227, 242, 0.9); border-radius: 18px; background: rgba(255, 255, 255, 0.88); box-shadow: 0 8px 22px rgba(30, 41, 59, 0.06); }
+.settings-page .ant-card:hover { box-shadow: 0 12px 28px rgba(30, 41, 59, 0.09); }
+.settings-page .ant-card-head { border-bottom-color: #edf0f6; background: rgba(248, 249, 255, 0.6); }
+.settings-page .ant-table-thead > tr > th { background: #f7f7ff !important; color: #475569; }
+.settings-page .ant-table-tbody > tr:hover > td { background: #fafaff !important; }
+
 .page-header {
   margin-bottom: 24px;
 }
@@ -514,4 +524,3 @@
   font-size: 14px;
   margin-right: 4px;
 }
-

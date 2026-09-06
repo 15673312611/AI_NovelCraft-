@@ -1,7 +1,0 @@
-{
-  "baseRules": [
-    { "file": "古代权谋.txt" }
-    ],
-  "stylePrompt": { "file": "古代权谋.txt" }
-}
-

@@ -17,7 +17,7 @@ const { TextArea } = Input;
 interface PromptTemplate {
   id: number;
   name: string;
-  content: string;
+  content?: string;
   type: 'official' | 'custom';
   category: string;
   description: string;

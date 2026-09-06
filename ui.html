@@ -1,0 +1,850 @@
+
+运行
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>创作设定</title>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <style>
+    :root {
+      --bg: #edf0eb;
+      --surface: #ffffff;
+      --surface-soft: #f8f9f6;
+      --ink: #17201d;
+      --muted: #7d8782;
+      --line: #dde2dd;
+      --green: #176b53;
+      --green-dark: #0f493a;
+      --green-light: #e2f1eb;
+      --yellow: #eabf57;
+      --red: #c6594a;
+      --shadow: 0 22px 60px rgba(33, 46, 40, 0.12);
+      --font: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --serif: "Noto Serif SC", "Songti SC", STSong, serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      min-width: 320px;
+      min-height: 100%;
+      margin: 0;
+    }
+
+    body {
+      color: var(--ink);
+      background:
+        linear-gradient(rgba(23, 32, 29, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(23, 32, 29, 0.025) 1px, transparent 1px),
+        var(--bg);
+      background-size: 28px 28px;
+      font-family: var(--font);
+    }
+
+    button {
+      font: inherit;
+    }
+
+    .app {
+      width: min(1600px, calc(100% - 36px));
+      min-height: calc(100vh - 36px);
+      margin: 18px auto;
+      overflow: hidden;
+      border: 1px solid #d5dad5;
+      border-radius: 8px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .topbar {
+      min-height: 100px;
+      padding: 20px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      border-bottom: 1px solid var(--line);
+      background: #fbfcfa;
+    }
+
+    .top-left,
+    .top-actions,
+    .title-line,
+    .steps,
+    .step,
+    .progress-actions,
+    .workspace-title,
+    .result-tools {
+      display: flex;
+      align-items: center;
+    }
+
+    .top-left {
+      min-width: 0;
+      gap: 18px;
+    }
+
+    .back-button {
+      width: 44px;
+      height: 44px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      color: #53605a;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: #fff;
+      cursor: pointer;
+      transition: 160ms ease;
+    }
+
+    .back-button:hover {
+      color: var(--green);
+      border-color: #aebbb5;
+      background: #f5f8f5;
+    }
+
+    .title-block {
+      min-width: 0;
+      padding-left: 18px;
+      border-left: 1px solid #d7ddd8;
+    }
+
+    .title-line {
+      gap: 10px;
+    }
+
+    h1 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 25px;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    .volume-tag {
+      padding: 4px 9px;
+      color: var(--green);
+      border: 1px solid #b9d5ca;
+      border-radius: 3px;
+      background: var(--green-light);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .subtitle {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .top-actions {
+      flex: 0 0 auto;
+      gap: 10px;
+    }
+
+    .button {
+      min-height: 44px;
+      padding: 0 17px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #4f5d57;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: #fff;
+      font-weight: 700;
+      cursor: pointer;
+      transition: 160ms ease;
+    }
+
+    .button:hover {
+      color: var(--green);
+      border-color: #aebbb5;
+      background: #f7f9f7;
+    }
+
+    .button:disabled {
+      color: #aeb5b1;
+      border-color: #e2e5e2;
+      background: #f6f7f5;
+      cursor: not-allowed;
+    }
+
+    .button-primary {
+      color: #fff;
+      border-color: var(--green);
+      background: var(--green);
+      box-shadow: 3px 3px 0 var(--yellow);
+    }
+
+    .button-primary:hover {
+      color: #fff;
+      border-color: var(--green-dark);
+      background: var(--green-dark);
+    }
+
+    .progressbar {
+      min-height: 88px;
+      padding: 14px 28px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 24px;
+      border-bottom: 1px solid var(--line);
+      background: #f6f8f5;
+    }
+
+    .steps {
+      min-width: 0;
+    }
+
+    .step {
+      min-width: 190px;
+      gap: 12px;
+    }
+
+    .step-index {
+      width: 34px;
+      height: 34px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      color: #909a95;
+      border: 1px solid #d7ddd8;
+      border-radius: 4px;
+      background: #fff;
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .step.active .step-index {
+      color: #fff;
+      border-color: var(--green);
+      background: var(--green);
+    }
+
+    .step.complete .step-index {
+      color: var(--green);
+      border-color: #b5d5c8;
+      background: var(--green-light);
+    }
+
+    .step-name {
+      margin-bottom: 3px;
+      font-size: 14px;
+      font-weight: 800;
+    }
+
+    .step-state {
+      color: #919a96;
+      font-size: 12px;
+    }
+
+    .step-divider {
+      width: clamp(30px, 5vw, 90px);
+      height: 1px;
+      margin: 0 22px;
+      background: #d4dad5;
+    }
+
+    .progress-actions {
+      gap: 11px;
+    }
+
+    .progress-count {
+      margin-right: 4px;
+      color: #929b97;
+      font-size: 12px;
+    }
+
+    .progress-count strong {
+      color: var(--green);
+      font-size: 16px;
+    }
+
+    .workspace-head {
+      min-height: 58px;
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      border-bottom: 1px solid var(--line);
+      background: #fff;
+    }
+
+    .workspace-title {
+      gap: 10px;
+    }
+
+    .workspace-mark {
+      width: 11px;
+      height: 11px;
+      border: 3px solid var(--green);
+      background: var(--yellow);
+      transform: rotate(45deg);
+    }
+
+    .workspace-title strong {
+      font-size: 14px;
+    }
+
+    .workspace-title span {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .stage {
+      position: relative;
+      min-height: calc(100vh - 303px);
+      padding: 46px;
+      overflow: hidden;
+      background:
+        linear-gradient(rgba(23, 107, 83, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(23, 107, 83, 0.04) 1px, transparent 1px),
+        #fafbf9;
+      background-size: 32px 32px;
+    }
+
+    .corner {
+      position: absolute;
+      width: 42px;
+      height: 42px;
+      pointer-events: none;
+    }
+
+    .corner-tl {
+      top: 28px;
+      left: 28px;
+      border-top: 1px solid #9bbbad;
+      border-left: 1px solid #9bbbad;
+    }
+
+    .corner-br {
+      right: 28px;
+      bottom: 28px;
+      border-right: 1px solid #9bbbad;
+      border-bottom: 1px solid #9bbbad;
+    }
+
+    .empty-view {
+      min-height: 610px;
+      display: grid;
+      place-items: center;
+    }
+
+    .generator {
+      width: min(560px, 94%);
+      position: relative;
+      padding: 52px 52px 46px;
+      border: 1px solid #cad2cd;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.97);
+      box-shadow: 12px 12px 0 #e2e8e4;
+      text-align: center;
+    }
+
+    .generator::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: 50%;
+      width: 96px;
+      height: 4px;
+      background: var(--yellow);
+      transform: translateX(-50%);
+    }
+
+    .generator-icon {
+      width: 62px;
+      height: 62px;
+      margin: 0 auto 22px;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      border-radius: 4px;
+      background: var(--green);
+      box-shadow: 5px 5px 0 var(--yellow);
+    }
+
+    .generator h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 25px;
+      line-height: 1.4;
+      letter-spacing: 0;
+    }
+
+    .generator p {
+      margin: 12px auto 27px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.8;
+    }
+
+    .generate-button {
+      min-height: 46px;
+      padding: 0 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      color: #fff;
+      border: 1px solid var(--green);
+      border-radius: 4px;
+      background: var(--green);
+      box-shadow: 4px 4px 0 var(--yellow);
+      font-weight: 800;
+      cursor: pointer;
+      transition: 160ms ease;
+    }
+
+    .generate-button:hover {
+      background: var(--green-dark);
+      transform: translate(-1px, -1px);
+      box-shadow: 6px 6px 0 var(--yellow);
+    }
+
+    .generate-button:active {
+      transform: translate(2px, 2px);
+      box-shadow: 2px 2px 0 var(--yellow);
+    }
+
+    .generate-button:disabled {
+      opacity: 0.8;
+      cursor: wait;
+    }
+
+    .result-view {
+      width: min(920px, 96%);
+      min-height: 610px;
+      margin: 0 auto;
+      display: none;
+      padding: 46px clamp(28px, 5vw, 70px);
+      border: 1px solid #cad2cd;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.98);
+      box-shadow: 12px 12px 0 #e2e8e4;
+    }
+
+    .result-view.visible {
+      display: block;
+    }
+
+    .empty-view.hidden {
+      display: none;
+    }
+
+    .result-header {
+      padding-bottom: 24px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .result-eyebrow {
+      margin-bottom: 8px;
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    .result-header h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: clamp(28px, 4vw, 42px);
+      line-height: 1.25;
+      letter-spacing: 0;
+    }
+
+    .result-seal {
+      width: 50px;
+      height: 50px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      color: var(--red);
+      border: 2px solid var(--red);
+      font-family: var(--serif);
+      font-size: 14px;
+      font-weight: 800;
+      transform: rotate(4deg);
+    }
+
+    .result-content {
+      padding-top: 30px;
+    }
+
+    .text-section {
+      position: relative;
+      padding-left: 46px;
+    }
+
+    .text-section + .text-section {
+      margin-top: 26px;
+      padding-top: 26px;
+      border-top: 1px solid var(--line);
+    }
+
+    .text-index {
+      position: absolute;
+      top: 0;
+      left: 0;
+      color: var(--green);
+      font-family: var(--serif);
+      font-size: 20px;
+      font-weight: 800;
+    }
+
+    .text-section + .text-section .text-index {
+      top: 26px;
+    }
+
+    .text-section h3 {
+      margin: 0 0 10px;
+      font-family: var(--serif);
+      font-size: 19px;
+      letter-spacing: 0;
+    }
+
+    .text-section p {
+      margin: 0;
+      color: #46504b;
+      font-family: var(--serif);
+      font-size: 16px;
+      line-height: 2;
+      text-align: justify;
+    }
+
+    .bottom-tip {
+      position: absolute;
+      left: 32px;
+      bottom: 28px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #9aa39e;
+      font-size: 12px;
+    }
+
+    .loading-label {
+      display: none;
+    }
+
+    .is-loading .default-label {
+      display: none;
+    }
+
+    .is-loading .loading-label {
+      display: inline;
+    }
+
+    @media (max-width: 900px) {
+      .app {
+        width: 100%;
+        min-height: 100vh;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+      }
+
+      .topbar,
+      .progressbar,
+      .workspace-head {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+
+      .step {
+        min-width: auto;
+      }
+
+      .step-divider {
+        margin: 0 12px;
+      }
+
+      .step-state,
+      .workspace-title span {
+        display: none;
+      }
+
+      .stage {
+        min-height: calc(100vh - 303px);
+        padding: 34px 18px 72px;
+      }
+
+      .empty-view,
+      .result-view {
+        min-height: 540px;
+      }
+    }
+
+    @media (max-width: 620px) {
+      .topbar {
+        min-height: 88px;
+      }
+
+      .top-left {
+        gap: 10px;
+      }
+
+      .title-block {
+        padding-left: 10px;
+      }
+
+      h1 {
+        font-size: 20px;
+      }
+
+      .subtitle,
+      .volume-tag,
+      .top-actions .button span,
+      .step-copy,
+      .progress-count,
+      .progress-actions .button span {
+        display: none;
+      }
+
+      .top-actions .button,
+      .progress-actions .button {
+        width: 44px;
+        padding: 0;
+      }
+
+      .progressbar {
+        min-height: 74px;
+        gap: 12px;
+      }
+
+      .steps {
+        gap: 8px;
+      }
+
+      .step-divider {
+        width: 20px;
+        margin: 0 2px;
+      }
+
+      .generator {
+        padding: 45px 24px 40px;
+        box-shadow: 7px 7px 0 #e2e8e4;
+      }
+
+      .result-view {
+        width: 100%;
+        padding: 34px 22px;
+        box-shadow: 7px 7px 0 #e2e8e4;
+      }
+
+      .text-section {
+        padding-left: 34px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="back-button" aria-label="返回" title="返回">
+          <i data-lucide="arrow-left" width="21"></i>
+        </button>
+
+        <div class="title-block">
+          <div class="title-line">
+            <h1>创作设定</h1>
+            <span class="volume-tag">第一卷</span>
+          </div>
+          <p class="subtitle">构建故事规则、核心角色与情绪节奏</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="button" disabled>
+          <i data-lucide="map" width="18"></i>
+          <span>生成卷蓝图</span>
+        </button>
+        <button class="button button-primary">
+          <i data-lucide="zap" width="18"></i>
+          <span>依次推演</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="progressbar">
+      <div class="steps">
+        <div class="step active" id="stepOne">
+          <span class="step-index">01</span>
+          <div class="step-copy">
+            <div class="step-name">世界观</div>
+            <div class="step-state" id="stepState">等待生成</div>
+          </div>
+        </div>
+
+        <span class="step-divider"></span>
+
+        <div class="step">
+          <span class="step-index">02</span>
+          <div class="step-copy">
+            <div class="step-name">角色档案</div>
+            <div class="step-state">尚未开始</div>
+          </div>
+        </div>
+
+        <span class="step-divider"></span>
+
+        <div class="step">
+          <span class="step-index">03</span>
+          <div class="step-copy">
+            <div class="step-name">爽点体系</div>
+            <div class="step-state">尚未开始</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="progress-actions">
+        <span class="progress-count"><strong>1</strong> / 3</span>
+
+        <button class="button">
+          <i data-lucide="upload" width="18"></i>
+          <span>导入</span>
+        </button>
+
+        <button class="button button-primary" id="regenerateButton">
+          <i data-lucide="sparkles" width="18"></i>
+          <span>重新生成</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="workspace-head">
+      <div class="workspace-title">
+        <span class="workspace-mark"></span>
+        <strong>世界观设定</strong>
+        <span id="workspaceState">点击生成后将在画布中显示完整文本</span>
+      </div>
+    </section>
+
+    <section class="stage">
+      <span class="corner corner-tl"></span>
+      <span class="corner corner-br"></span>
+
+      <div class="empty-view" id="emptyView">
+        <div class="generator">
+          <div class="generator-icon">
+            <i data-lucide="wand-sparkles" width="29"></i>
+          </div>
+          <h2>构建你的故事世界</h2>
+          <p>生成世界规则、文明秩序、力量体系与核心冲突</p>
+          <button class="generate-button" id="generateButton">
+            <i data-lucide="play" width="18"></i>
+            <span class="default-label">开始生成</span>
+            <span class="loading-label">正在生成...</span>
+          </button>
+        </div>
+      </div>
+
+      <article class="result-view" id="resultView">
+        <header class="result-header">
+          <div>
+            <div class="result-eyebrow">WORLD SETTING · 第一卷</div>
+            <h2>雾港纪事</h2>
+          </div>
+          <span class="result-seal">世界</span>
+        </header>
+
+        <div class="result-content">
+          <section class="text-section">
+            <span class="text-index">壹</span>
+            <h3>世界原点</h3>
+            <p>大陆尽头坐落着一座终年被白雾覆盖的港城。这里没有明确的四季，也没有人能说清海岸之外究竟存在什么。每当潮水退去，滩涂上便会出现不属于这个时代的器物，而拾到它们的人，也会在梦中看见一段从未经历过的人生。</p>
+          </section>
+
+          <section class="text-section">
+            <span class="text-index">贰</span>
+            <h3>运行规则</h3>
+            <p>这个世界遵循等价回响的法则。任何愿望都可以被实现，但世界会从许愿者身上取走与之对应的记忆。越强烈的愿望，需要交出的记忆就越重要。失去的记忆不会消失，它们会沉入海底，并在某次大潮中成为新的现实。</p>
+          </section>
+
+          <section class="text-section">
+            <span class="text-index">叁</span>
+            <h3>文明秩序</h3>
+            <p>港城由记录院、航灯塔与七个旧家族共同维持。记录院负责保存居民的姓名和经历，航灯塔监视海雾的变化，旧家族则垄断着从潮滩中打捞遗物的权利。没有被记录院承认的人，被称为无名者，他们生活在地图没有标注的街区。</p>
+          </section>
+
+          <section class="text-section">
+            <span class="text-index">肆</span>
+            <h3>力量与代价</h3>
+            <p>少数人能够触碰遗物中残留的记忆，并让过去短暂重现在现实之中。这种能力被称为回潮。每一次使用回潮，施术者都会遗忘一个与自己有关的人。当最后一个重要之人被遗忘，施术者也将失去自身存在的证明。</p>
+          </section>
+
+          <section class="text-section">
+            <span class="text-index">伍</span>
+            <h3>核心冲突</h3>
+            <p>港城赖以生存的航灯正在逐盏熄灭，海雾开始侵入城区。记录院宣称这是无名者破坏秩序的结果，但一份被封存百年的航海日志表明，整座港城可能只是某个人用全部记忆换来的愿望。当真相被重新唤醒，城市与其中的人将无法同时存在。</p>
+          </section>
+        </div>
+      </article>
+
+      <div class="bottom-tip">
+        <i data-lucide="mouse-pointer-2" width="15"></i>
+        生成后可继续编辑故事节点
+      </div>
+    </section>
+  </main>
+
+  <script>
+    lucide.createIcons();
+
+    const generateButton = document.getElementById("generateButton");
+    const regenerateButton = document.getElementById("regenerateButton");
+    const emptyView = document.getElementById("emptyView");
+    const resultView = document.getElementById("resultView");
+    const stepOne = document.getElementById("stepOne");
+    const stepState = document.getElementById("stepState");
+    const workspaceState = document.getElementById("workspaceState");
+
+    function generateContent() {
+      if (!resultView.classList.contains("visible")) {
+        generateButton.disabled = true;
+        generateButton.classList.add("is-loading");
+      }
+
+      stepState.textContent = "正在生成";
+      workspaceState.textContent = "正在构建世界规则与核心冲突";
+
+      window.setTimeout(() => {
+        emptyView.classList.add("hidden");
+        resultView.classList.add("visible");
+
+        stepOne.classList.remove("active");
+        stepOne.classList.add("complete");
+        stepOne.querySelector(".step-index").innerHTML =
+          '<i data-lucide="check" width="17"></i>';
+
+        stepState.textContent = "已生成";
+        workspaceState.textContent = "已生成，可继续调整";
+        generateButton.disabled = false;
+        generateButton.classList.remove("is-loading");
+
+        lucide.createIcons();
+      }, 900);
+    }
+
+    generateButton.addEventListener("click", generateContent);
+    regenerateButton.addEventListener("click", generateContent);
+  </script>
+</body>
+</html>
+
+
+

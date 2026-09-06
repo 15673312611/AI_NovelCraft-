@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS short_novel_chapters (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_novel_id (novel_id),
-    INDEX idx_novel_chapter (novel_id, chapter_number),
+    UNIQUE KEY uk_novel_chapter (novel_id, chapter_number),
     FOREIGN KEY (novel_id) REFERENCES short_novels(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS video_script_episodes (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_script_id (script_id),
-    INDEX idx_script_episode (script_id, episode_number),
+    UNIQUE KEY uk_script_episode (script_id, episode_number),
     FOREIGN KEY (script_id) REFERENCES video_scripts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

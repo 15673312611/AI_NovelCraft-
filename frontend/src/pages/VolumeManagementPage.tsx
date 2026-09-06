@@ -23,16 +23,17 @@ import novelOutlineService, { NovelOutline as OutlineModel } from '../services/n
 import { aiTaskService } from '../services/aiTaskService';
 import api from '../services/api';
 import creditService, { type AIModel } from '../services/creditService';
-import { getWritingStyleTemplates } from '../services/promptTemplateService';
+import { getPromptTemplateByKey, getWritingStyleTemplates } from '../services/promptTemplateService';
 import { checkAIConfig, withAIConfig, AI_CONFIG_ERROR_MESSAGE } from '../utils/aiRequest';
 import { formatAIErrorMessage } from '../utils/errorHandler';
 import { extractSseEvents } from '../utils/sse';
+import NovelOutlineSetup, { type OutlineGenerationInput } from '../components/NovelOutlineSetup';
 import './VolumeManagementPage.css';
 import './VolumeManagementPage.apple.css';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
-
+const CURRENT_VOLUME_BLUEPRINT_PROMPT_KEY = 'volume.current_blueprint.v2';
 interface LocationState {
   initialIdea?: string;
   autoGenerate?: boolean;
@@ -45,6 +46,22 @@ interface OutlineStreamMeta {
   targetWordCount: number;
   createdAt: string;
 }
+
+const assertSSEStreamResponse = async (response: Response, action: string) => {
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`${action}失败 (${response.status}): ${errorText}`);
+  }
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('text/event-stream')) {
+    const body = await response.text();
+    const detail = body.replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(`${action}未连接到小说生成服务：服务未返回流式响应。请确认小说后端已启动在 localhost:8080。${detail ? ` 返回内容：${detail}` : ''}`);
+  }
+  if (!response.body) {
+    throw new Error(`${action}失败：浏览器未收到流式响应内容`);
+  }
+};
 
 type AppleSelectPlacement = 'top' | 'bottom';
 
@@ -126,9 +143,20 @@ interface OutlineTemplateSelectProps {
   onChange: (value: number | undefined) => void;
   options: any[];
   loading?: boolean;
+  placeholder?: string;
+  defaultOptionLabel?: string;
+  showDefaultOption?: boolean;
 }
 
-const OutlineTemplateSelect: React.FC<OutlineTemplateSelectProps> = ({ value, onChange, options, loading }) => {
+const OutlineTemplateSelect: React.FC<OutlineTemplateSelectProps> = ({
+  value,
+  onChange,
+  options,
+  loading,
+  placeholder = '默认使用系统模板',
+  defaultOptionLabel = '默认使用系统模板',
+  showDefaultOption = true,
+}) => {
   const [isOpen, setIsOpen] = useState(false);
   const [position, setPosition] = useState<AppleSelectDropdownPosition>(DEFAULT_APPLE_SELECT_POSITION);
   const triggerRef = useRef<HTMLDivElement>(null);
@@ -197,7 +225,7 @@ const OutlineTemplateSelect: React.FC<OutlineTemplateSelectProps> = ({ value, on
           <span className="apple-select-value">{selectedOption.name}</span>
         ) : (
           <span className="apple-select-placeholder">
-            {loading ? '加载中...' : '默认使用系统模板'}
+            {loading ? '加载中...' : placeholder}
           </span>
         )}
         <DownOutlined className="apple-select-arrow" />
@@ -215,15 +243,15 @@ const OutlineTemplateSelect: React.FC<OutlineTemplateSelectProps> = ({ value, on
             transformOrigin: position.placement === 'top' ? 'bottom center' : 'top center'
           }}
         >
-          <div 
-            className={`apple-select-option ${!value ? 'selected' : ''}`}
-            onClick={() => {
-              onChange(undefined);
-              setIsOpen(false);
-            }}
-          >
-             <span className="apple-select-option-name">默认使用系统模板</span>
-          </div>
+          {showDefaultOption && <div
+              className={`apple-select-option ${!value ? 'selected' : ''}`}
+              onClick={() => {
+                onChange(undefined);
+                setIsOpen(false);
+              }}
+            >
+               <span className="apple-select-option-name">{defaultOptionLabel}</span>
+            </div>}
           {options.map((option) => (
             <div
               key={option.id}
@@ -393,6 +421,11 @@ const VolumeManagementPage: React.FC = () => {
   const [isConfirmingOutline, setIsConfirmingOutline] = useState(false);
   const [isEditingOutline, setIsEditingOutline] = useState(false);
   const [editedOutlineContent, setEditedOutlineContent] = useState('');
+  const [currentVolumePreview, setCurrentVolumePreview] = useState('');
+  const [currentVolumeRequirement, setCurrentVolumeRequirement] = useState('');
+  const [isGeneratingCurrentVolumePreview, setIsGeneratingCurrentVolumePreview] = useState(false);
+  const [isConfirmingCurrentVolumePreview, setIsConfirmingCurrentVolumePreview] = useState(false);
+  const [confirmedBlueprintVolumeId, setConfirmedBlueprintVolumeId] = useState<number | null>(null);
 
   // 卷操作状态
   const [taskStops] = useState<Record<string, () => void>>({});
@@ -409,8 +442,8 @@ const VolumeManagementPage: React.FC = () => {
   const [volumeEditModalVisible, setVolumeEditModalVisible] = useState(false);
   const [isSavingVolume, setIsSavingVolume] = useState(false);
   const [quickStartVisible, setQuickStartVisible] = useState(false);
+  const [settingsOnly, setSettingsOnly] = useState(false);
   const [outlineGenerationVisible, setOutlineGenerationVisible] = useState(false);
-
   const [generateForm] = Form.useForm();
   const [volumeEditForm] = Form.useForm();
   const [hasShownQuickStart, setHasShownQuickStart] = useState(false); // 标记是否已显示过弹窗
@@ -426,6 +459,8 @@ const VolumeManagementPage: React.FC = () => {
   const [volumeTemplates, setVolumeTemplates] = useState<any[]>([]);
   const [loadingVolumeTemplates, setLoadingVolumeTemplates] = useState(false);
   const [selectedVolumeTemplateId, setSelectedVolumeTemplateId] = useState<number | undefined>(undefined);
+  const [selectedVolumeId, setSelectedVolumeId] = useState(0);
+  const [selectedVolumeNumber, setSelectedVolumeNumber] = useState(1);
   const [availableModels, setAvailableModels] = useState<AIModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [selectedOutlineModel, setSelectedOutlineModel] = useState('');
@@ -539,6 +574,151 @@ const VolumeManagementPage: React.FC = () => {
     }
   };
 
+  const getBlueprintVolumeSelection = (params: any = readGenerationParams()) => {
+    const savedVolumeId = Number(params?.currentVolumeId || 0);
+    const savedVolumeNumber = Number(params?.currentVolumeNumber || 0);
+    const formVolumeId = Number(outlineForm.getFieldValue('currentVolumeId') || 0);
+    const preferredVolumeId = formVolumeId || selectedVolumeId || savedVolumeId;
+    const volume = volumes.find((item) => Number(item.id) === preferredVolumeId)
+      || volumes.find((item) => Number(item.volumeNumber) === selectedVolumeNumber)
+      || volumes.find((item) => Number(item.volumeNumber) === savedVolumeNumber)
+      || volumes.find((item) => Number(item.volumeNumber) === 1)
+      || volumes[0];
+    const volumeNumber = Number(volume?.volumeNumber || Number(outlineForm.getFieldValue('currentVolumeNumber')) || savedVolumeNumber || selectedVolumeNumber || 1);
+
+    return {
+      id: Number(volume?.id || 0),
+      number: Number.isFinite(volumeNumber) && volumeNumber > 0 ? volumeNumber : 1,
+      volume,
+    };
+  };
+
+  const volumeSelectionOptions = volumes.length > 0
+    ? [...volumes]
+        .sort((a, b) => {
+          const numberDiff = Number(a.volumeNumber || 0) - Number(b.volumeNumber || 0);
+          if (numberDiff !== 0) return numberDiff;
+          return Number(a.chapterStart || 0) - Number(b.chapterStart || 0);
+        })
+        .map((volume) => ({
+          id: Number(volume.id),
+          name: `第${volume.volumeNumber || 1}卷${volume.title ? `：${volume.title}` : ''}`,
+          description: volume.chapterStart > 0 && volume.chapterEnd >= volume.chapterStart
+            ? `第${volume.chapterStart}-${volume.chapterEnd}章`
+            : '卷蓝图待完善',
+        }))
+    : [{
+        id: 0,
+        name: '第1卷（首卷）',
+        description: '尚未生成卷蓝图',
+      }];
+
+  const streamCurrentVolumeBlueprint = async (requirement = '', options?: {
+    model?: string;
+    promptTemplateId?: number;
+    regenerationMode?: 'fresh' | 'refine';
+    currentVolumeId?: number;
+    currentVolumeNumber?: number;
+  }) => {
+    if (!novelId) return;
+    if (!checkAIConfig()) {
+      message.error(AI_CONFIG_ERROR_MESSAGE);
+      return false;
+    }
+
+    setIsGeneratingCurrentVolumePreview(true);
+    setConfirmedBlueprintVolumeId(null);
+    setCurrentVolumePreview('');
+    try {
+      const response = await fetch(`/api/volumes/${novelId}/current-blueprint-stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          ...(localStorage.getItem('token') ? { Authorization: `Bearer ${localStorage.getItem('token')}` } : {})
+        },
+        body: JSON.stringify(withAIConfig({
+          userRequirement: requirement,
+          promptTemplateId: options?.promptTemplateId,
+          regenerationMode: options?.regenerationMode || 'fresh',
+          currentVolumeId: options?.currentVolumeId,
+          currentVolumeNumber: options?.currentVolumeNumber,
+        }, { model: options?.model || selectedOutlineModel }))
+      });
+      await assertSSEStreamResponse(response, '生成当前卷蓝图');
+
+      const responseBody = response.body;
+      if (!responseBody) {
+        throw new Error('生成当前卷蓝图失败：浏览器未收到流式响应内容');
+      }
+      const reader = responseBody.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let generatedBlueprint = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parsed = extractSseEvents(buffer);
+        buffer = parsed.remaining;
+        for (const event of parsed.events) {
+          if (event.event === 'chunk') {
+            generatedBlueprint += event.data;
+            setCurrentVolumePreview(generatedBlueprint);
+          } else if (event.event === 'error') {
+            throw new Error(event.data || '生成当前卷蓝图失败');
+          }
+        }
+      }
+      if (!generatedBlueprint.trim()) {
+        throw new Error(`生成的第${options?.currentVolumeNumber || 1}卷蓝图为空`);
+      }
+      return await persistCurrentVolumeBlueprint(generatedBlueprint, options?.model, options);
+    } catch (error: any) {
+      message.error(formatAIErrorMessage(error));
+      return false;
+    } finally {
+      setIsGeneratingCurrentVolumePreview(false);
+    }
+  };
+
+  const persistCurrentVolumeBlueprint = async (
+    blueprint: string,
+    model?: string,
+    options?: { currentVolumeId?: number; currentVolumeNumber?: number }
+  ) => {
+    if (!novelId || !blueprint.trim()) {
+      message.warning(`请先生成第${options?.currentVolumeNumber || 1}卷蓝图`);
+      return false;
+    }
+
+    setIsConfirmingCurrentVolumePreview(true);
+    try {
+      const volume: any = await api.post(
+        `/volumes/${novelId}/confirm-current-blueprint`,
+        withAIConfig({
+          blueprint,
+          currentVolumeId: options?.currentVolumeId,
+          currentVolumeNumber: options?.currentVolumeNumber,
+        }, { model: model || selectedOutlineModel })
+      );
+      const volumeId = Number(volume?.id ?? volume?.data?.id);
+      if (!Number.isFinite(volumeId) || volumeId <= 0) {
+        throw new Error(`第${options?.currentVolumeNumber || 1}卷保存成功，但未返回卷ID`);
+      }
+      setConfirmedBlueprintVolumeId(volumeId);
+      void loadVolumes();
+      message.success(`第${options?.currentVolumeNumber || 1}卷蓝图已保存，可以开始创作`);
+      return true;
+    } catch (error: any) {
+      message.error(formatAIErrorMessage(error));
+      return false;
+    } finally {
+      setIsConfirmingCurrentVolumePreview(false);
+    }
+  };
+
   useEffect(() => {
     return () => {
       cancelOutlineStreamFrame();
@@ -569,7 +749,7 @@ const VolumeManagementPage: React.FC = () => {
 
   const getSelectedVolumeTemplateId = () => {
     const savedParams: any = readGenerationParams();
-    return [
+    const selectedId = [
       selectedVolumeTemplateId,
       outlineForm.getFieldValue('volumeTemplateId'),
       savedParams.volumeTemplateId
@@ -578,7 +758,9 @@ const VolumeManagementPage: React.FC = () => {
         const parsedId = Number(id);
         return Number.isFinite(parsedId) && parsedId > 0 ? parsedId : undefined;
       })
-      .find((id) => id !== undefined);
+      .find((id) => id !== undefined && volumeTemplates.some((template: any) => Number(template.id) === id));
+
+    return selectedId;
   };
 
 
@@ -594,10 +776,7 @@ const VolumeManagementPage: React.FC = () => {
         await Promise.all([
           loadNovelInfo(),
           loadVolumes(),
-          checkSuperOutline(),
-          loadSuperOutlines(),
-          loadOutlineTemplates(),
-          loadVolumeTemplates()
+          checkSuperOutline()
         ]);
 
         console.log('[初始化] 数据加载完成，开始恢复步骤状态');
@@ -617,7 +796,7 @@ const VolumeManagementPage: React.FC = () => {
           }
         }
 
-        // 检查是否正在生成卷规划（用于刷新后恢复轮询）
+        // 检查是否正在生成当前卷蓝图（用于刷新后恢复轮询）
         const generatingMark = localStorage.getItem(`novel_${novelId}_generating_volumes`);
         const hasStoredVolumeTask = aiTaskService.getStoredTasks().some(task =>
           task.novelId === Number(novelId) && task.type === 'VOLUME_GENERATION'
@@ -628,10 +807,10 @@ const VolumeManagementPage: React.FC = () => {
 
           if (elapsedMinutes < 5) {
             if (hasStoredVolumeTask) {
-              console.log('[恢复轮询] 检测到已存储的卷规划任务，交由任务恢复逻辑处理');
+              console.log('[恢复轮询] 检测到已存储的当前卷蓝图任务，交由任务恢复逻辑处理');
             } else {
               // 5分钟内，认为还在生成，恢复轮询
-              console.log('[恢复轮询] 检测到正在生成卷规划，恢复轮询...');
+              console.log('[恢复轮询] 检测到正在生成当前卷蓝图，恢复轮询...');
               setTimeout(() => {
                 pollForVolumeGeneration().catch(err => {
                   console.error('[恢复轮询] 轮询失败:', err);
@@ -703,20 +882,18 @@ const VolumeManagementPage: React.FC = () => {
         targetChapters: 300,
         wordsPerChapter: 2000,
         targetWords: 300 * 2000, // 自动计算：300章 × 2000字/章 = 600000字
-        volumeCount: 5
+        volumeCount: 1,
+        currentVolumeId: 0,
+        currentVolumeNumber: 1
       });
       
-      // 显示配置弹窗
-      setQuickStartVisible(true);
-      loadOutlineTemplates();
-      loadVolumeTemplates();
       // 标记已显示过弹窗（本次会话）
       setHasShownQuickStart(true);
       
       // 清除 location.state
       window.history.replaceState({}, document.title);
     }
-  }, [novel, confirmedSuperOutline, hasSuperOutline, isGeneratingOutline, hasShownQuickStart, location]);
+  }, [novel, confirmedSuperOutline, hasSuperOutline, isGeneratingOutline, hasShownQuickStart, location, selectedOutlineModel]);
 
   // 组件卸载时停止轮询
   useEffect(() => {
@@ -758,6 +935,28 @@ const VolumeManagementPage: React.FC = () => {
       const volumesList = await novelVolumeService.getVolumesByNovelId(novelId);
       console.log('[loadVolumes] 成功加载卷列表，数量:', volumesList.length);
       setVolumes(volumesList);
+      const savedParams: any = readGenerationParams();
+      const savedVolumeId = Number(savedParams.currentVolumeId || 0);
+      const savedVolumeNumber = Number(savedParams.currentVolumeNumber || 0);
+      const firstVolume = volumesList.find((volume) => Number(volume.volumeNumber) === 1);
+      const selectedVolume = volumesList.find((volume) => Number(volume.id) === savedVolumeId)
+        || volumesList.find((volume) => Number(volume.volumeNumber) === savedVolumeNumber)
+        || firstVolume
+        || volumesList[0];
+      const selectedId = Number(selectedVolume?.id || 0);
+      const selectedNumber = Number(selectedVolume?.volumeNumber || 1);
+      setSelectedVolumeId((currentId) => {
+        const currentVolume = volumesList.find((volume) => Number(volume.id) === currentId);
+        return currentVolume ? currentId : selectedId;
+      });
+      setSelectedVolumeNumber((currentNumber) => {
+        const currentVolume = volumesList.find((volume) => Number(volume.volumeNumber) === currentNumber);
+        return currentVolume ? currentNumber : selectedNumber;
+      });
+      if (selectedVolume?.id) {
+        setConfirmedBlueprintVolumeId(Number(selectedVolume.id));
+        setCurrentVolumePreview(selectedVolume.contentOutline || '');
+      }
 
       // 改进的状态计算逻辑
       // 0 确认大纲 -> 1 生成卷和详细大纲 -> 2 开始写作
@@ -927,7 +1126,7 @@ const checkSuperOutline = async () => {
 
       return extractTaskId(latestTask);
     } catch (error) {
-      console.warn('[任务恢复] 查询最新卷规划任务失败:', error);
+      console.warn('[任务恢复] 查询最新当前卷蓝图任务失败:', error);
       return null;
     }
   };
@@ -938,7 +1137,7 @@ const checkSuperOutline = async () => {
     const storedTasks = aiTaskService.getStoredTasks();
     const novelIdNum = parseInt(novelId!);
 
-    // 查找当前小说的进行中任务（支持超级大纲生成、卷规划生成和卷大纲生成）
+    // 查找当前小说的进行中任务（支持超级大纲生成、当前卷蓝图生成和卷大纲生成）
     const relevantTask = storedTasks.find(task =>
       task.novelId === novelIdNum &&
       (task.type === 'SUPER_OUTLINE_GENERATION' || task.type === 'VOLUME_GENERATION' || task.type === 'VOLUME_OUTLINE')
@@ -957,7 +1156,7 @@ const checkSuperOutline = async () => {
           setIsGenerating(true);
 
           const taskTypeText = relevantTask.type === 'SUPER_OUTLINE_GENERATION' ? '超级大纲' :
-                               (relevantTask.type === 'VOLUME_GENERATION' ? '卷规划' : '卷大纲');
+                               (relevantTask.type === 'VOLUME_GENERATION' ? '当前卷蓝图' : '卷大纲');
 
           const stopPollingFn = aiTaskService.startPolling(
             relevantTask.taskId,
@@ -1030,23 +1229,23 @@ const checkSuperOutline = async () => {
   };
 
   // 保存编辑后的大纲
-  const saveEditedOutline = async () => {
-    if (!editedOutlineContent || !editedOutlineContent.trim()) {
+  const saveOutlineContent = async (content: string) => {
+    if (!content || !content.trim()) {
       message.warning('大纲内容不能为空');
-      return;
+      return false;
     }
 
     try {
       setIsConfirmingOutline(true);
       
       // 保存到数据库
-      await novelOutlineService.updateOutline(novelId!, editedOutlineContent);
+      await novelOutlineService.updateOutline(novelId!, content);
       
       // 更新当前大纲对象
       setCurrentSuperOutline({
         ...currentSuperOutline,
-        plotStructure: editedOutlineContent,
-        outline: editedOutlineContent
+        plotStructure: content,
+        outline: content
       } as any);
       
       setIsEditingOutline(false);
@@ -1055,16 +1254,58 @@ const checkSuperOutline = async () => {
       
       // 重新加载大纲
       await loadSuperOutlines();
+      return true;
     } catch (error: any) {
       console.error('保存大纲失败:', error);
       message.error(error?.message || '保存大纲失败');
+      return false;
     } finally {
       setIsConfirmingOutline(false);
     }
   };
 
-  // 确认大纲并生成卷规划（前端轮询卷列表直到出现）
-  const confirmSuperOutline = async () => {
+  // 兼容保留的旧页面编辑入口。
+  const saveEditedOutline = async () => saveOutlineContent(editedOutlineContent);
+
+  const confirmSuperOutline = async (): Promise<boolean> => {
+    if (!currentSuperOutline || !novelId) {
+      message.warning('没有可确认的大纲，请先生成大纲');
+      return false;
+    }
+    const outlineText = (currentSuperOutline as any).plotStructure || (currentSuperOutline as any).outline || '';
+    if (!String(outlineText).trim()) {
+      message.warning('大纲内容为空，请先生成或编辑大纲');
+      return false;
+    }
+
+    setIsConfirmingOutline(true);
+    try {
+      const blueprintSelection = getBlueprintVolumeSelection();
+      await novelOutlineService.updateOutline(novelId, outlineText);
+      const outlineId = Number((currentSuperOutline as any).id || 0);
+      if (outlineId > 0) {
+        await api.put(`/outline/${outlineId}/confirm`, withAIConfig({
+          skipVolumeGeneration: true,
+          currentVolumeId: blueprintSelection.id || undefined,
+          currentVolumeNumber: blueprintSelection.number,
+        }, { model: selectedOutlineModel }));
+      }
+      setCurrentSuperOutline({ ...currentSuperOutline, status: 'CONFIRMED' } as any);
+      setConfirmedSuperOutline({ ...currentSuperOutline, status: 'CONFIRMED' } as any);
+      setHasSuperOutline(true);
+      setCurrentStep(1);
+      saveCreationState(1);
+      return true;
+    } catch (error: any) {
+      message.error(formatAIErrorMessage(error));
+      return false;
+    } finally {
+      setIsConfirmingOutline(false);
+    }
+  };
+
+  // Legacy polling flow kept for compatibility with older entry points.
+  const legacyConfirmSuperOutline = async () => {
     // 立即滚动到顶部
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -1104,6 +1345,7 @@ const checkSuperOutline = async () => {
     try {
       let volumeGenerationTaskId: number | null = null;
       const volumeTemplateId = getSelectedVolumeTemplateId();
+      const blueprintSelection = getBlueprintVolumeSelection();
 
       // 1) 直接将当前大纲内容写入 novels.outline
       const outlineText = (currentSuperOutline as any).plotStructure || (currentSuperOutline as any).outline || '';
@@ -1120,7 +1362,7 @@ const checkSuperOutline = async () => {
       // 2) 尝试触发卷生成（优先确认大纲记录，失败则兜底触发）
       // 检查 AI 配置
       if (!checkAIConfig()) {
-        message.warning('未配置AI服务，卷规划生成可能使用简化模式');
+        message.warning('未配置AI服务，当前卷蓝图生成可能使用简化模式');
       }
       
       let triggered = false;
@@ -1134,11 +1376,18 @@ const checkSuperOutline = async () => {
           await api.put(
             `/outline/${outlineId}/confirm`,
             withAIConfig(
-              volumeTemplateId ? { volumeTemplateId } : {},
+              {
+                currentVolumeOnly: true,
+                generationMode: 'current_volume',
+                volumeCount: 1,
+                currentVolumeId: blueprintSelection.id || undefined,
+                currentVolumeNumber: blueprintSelection.number,
+                ...(volumeTemplateId ? { volumeTemplateId } : {})
+              },
               { model: selectedOutlineModel }
             )
           );
-          message.success('大纲确认成功，已触发卷规划生成！');
+          message.success('大纲确认成功，已触发当前卷蓝图生成！');
           triggered = true;
           volumeGenerationTaskId = await findLatestVolumeGenerationTaskId();
         }
@@ -1146,42 +1395,24 @@ const checkSuperOutline = async () => {
         console.warn('[confirmSuperOutline] 获取大纲记录失败，将走兜底触发', err);
       }
 
-      // 3) 若未触发，直接调用卷规划生成接口作为兜底
+      // 3) 若未触发，直接调用当前卷蓝图生成接口作为兜底
       if (!triggered) {
-        // 优先使用用户设定的计划卷数，其次根据大纲长度估算
-        let volumeCount = 5; // 默认5卷
-
-        if (novel && novel.plannedVolumeCount && novel.plannedVolumeCount > 0) {
-          // 第一优先级：使用用户输入的计划卷数
-          volumeCount = novel.plannedVolumeCount;
-          console.log('[confirmSuperOutline] 使用用户设定的计划卷数:', volumeCount);
-        } else {
-          // 第二优先级：根据大纲长度动态调整卷数
-          const outlineLength = outlineText.length;
-          if (outlineLength > 10000) {
-            volumeCount = 8; // 长大纲分8卷
-          } else if (outlineLength > 5000) {
-            volumeCount = 7; // 中等大纲分7卷
-          } else if (outlineLength > 2000) {
-            volumeCount = 5; // 标准大纲分5卷
-          } else {
-            volumeCount = 3; // 短大纲分3卷
-          }
-          console.log('[confirmSuperOutline] 根据大纲长度估算卷数，大纲长度=', outlineLength, ', volumeCount=', volumeCount);
-        }
-
         const response: any = await api.post(
           `/volumes/${novelId}/generate-from-outline`,
           withAIConfig(
             {
-              volumeCount,
+              currentVolumeOnly: true,
+              generationMode: 'current_volume',
+              volumeCount: 1,
+              currentVolumeId: blueprintSelection.id || undefined,
+              currentVolumeNumber: blueprintSelection.number,
               ...(volumeTemplateId ? { volumeTemplateId } : {})
             },
             { model: selectedOutlineModel }
           )
         );
         volumeGenerationTaskId = extractTaskId(response) || await findLatestVolumeGenerationTaskId();
-        message.success(`大纲确认成功，已触发卷规划生成（约${volumeCount}卷）！`);
+        message.success('大纲确认成功，已触发当前卷蓝图生成！');
       }
 
       if (volumeGenerationTaskId) {
@@ -1216,7 +1447,7 @@ const checkSuperOutline = async () => {
     // 因为成功时会启动轮询，轮询完成后才需要清理该状态
   };
 
-  // 轮询等待卷规划生成完成（直接跳到步骤2）
+  // 轮询等待当前卷蓝图生成完成（直接跳到步骤2）
   const pollForVolumeGeneration = async () => {
     if (stopPolling) {
       stopPolling();
@@ -1230,7 +1461,7 @@ const checkSuperOutline = async () => {
 
     // 标记正在生成卷（持久化到 localStorage）
     localStorage.setItem(`novel_${novelId}_generating_volumes`, Date.now().toString());
-    console.log('[轮询] 开始轮询卷规划生成，已设置 localStorage 标记');
+    console.log('[轮询] 开始轮询当前卷蓝图生成，已设置 localStorage 标记');
     setIsGenerating(true);
 
     return new Promise<void>((resolve, reject) => {
@@ -1259,7 +1490,7 @@ const checkSuperOutline = async () => {
              progress = 95 + Math.min(4, (attempts - 45) * 0.1);
           }
           
-          setTaskProgress({ percentage: Math.floor(progress), message: '生成卷规划中...' });
+          setTaskProgress({ percentage: Math.floor(progress), message: '生成当前卷蓝图中...' });
 
           // 1. 首先检查是否有失败的 AI 任务（按 novelId + operationType 精确定位）
           try {
@@ -1272,7 +1503,7 @@ const checkSuperOutline = async () => {
             );
             const tasks = tasksResponse?.content || [];
 
-            // 只关注“基于确认大纲生成卷规划”这一类任务，避免被其他任务误伤
+            // 只关注“基于确认大纲生成当前卷蓝图”这一类任务，避免被其他任务误伤
             const relatedTasks = tasks.filter((t: any) => {
               const rawParams = t?.parameters;
               if (!rawParams || typeof rawParams !== 'string') return false;
@@ -1294,7 +1525,7 @@ const checkSuperOutline = async () => {
                 rememberVolumeGenerationTask(latestTaskId);
               }
 
-              console.log('[轮询] 卷规划任务状态:', latestTask.status, '错误信息:', latestTask.errorMessage);
+              console.log('[轮询] 当前卷蓝图任务状态:', latestTask.status, '错误信息:', latestTask.errorMessage);
 
               if (latestTask.status === 'FAILED' || latestTask.status === 'CANCELLED') {
                 cleanupPolling();
@@ -1303,11 +1534,11 @@ const checkSuperOutline = async () => {
 
                 const errorMsg = latestTask.errorMessage || '任务失败';
                 message.error({
-                  content: `卷规划生成失败：${errorMsg}`,
+                  content: `当前卷蓝图生成失败：${errorMsg}`,
                   duration: 8
                 });
 
-                console.error('[轮询] 卷规划任务失败，错误信息:', errorMsg);
+                console.error('[轮询] 当前卷蓝图任务失败，错误信息:', errorMsg);
                 reject(new Error(errorMsg));
                 return;
               }
@@ -1348,7 +1579,7 @@ const checkSuperOutline = async () => {
           if (novelInfo && novelInfo.creationStage === 'VOLUMES_GENERATED') {
             console.log('[轮询] 检测到创作阶段已更新为 VOLUMES_GENERATED，开始加载卷列表...');
 
-            // 再次查询卷列表，确保获取到所有卷
+            // 再次查询卷列表，确保获取到当前卷蓝图
             let list: any[] = [];
             try {
               const res: any = await api.get(`/volumes/novel/${novelId}?_=${Date.now()}`);
@@ -1366,16 +1597,30 @@ const checkSuperOutline = async () => {
             if (Array.isArray(list) && list.length > 0) {
               cleanupPolling();
               clearVolumeGenerationTracking();
-              console.log('[轮询] 卷规划生成完成，已清除生成跟踪');
+              console.log('[轮询] 当前卷蓝图生成完成，已清除生成跟踪');
 
-              // 卷规划生成完成，直接跳到步骤2（跳过步骤1的生成卷蓝图页面）
-              setTaskProgress({ percentage: 100, message: '卷规划生成完成！' });
+              // 当前卷蓝图生成完成，直接跳到步骤2
+              setTaskProgress({ percentage: 100, message: '当前卷蓝图生成完成！' });
               setVolumes(list);
-              setCurrentStep(2); // 直接进入步骤2
+              setCurrentStep(2);
               saveCreationState(2);
 
-              // 延迟清除进度条
-              setTimeout(() => setTaskProgress(null), 2000);
+              const firstVolume = [...list].sort((a, b) => {
+                const aNumber = Number((a as any).volumeNumber ?? 0);
+                const bNumber = Number((b as any).volumeNumber ?? 0);
+                return aNumber - bNumber;
+              })[0];
+
+              if (firstVolume?.id) {
+                navigate(`/novels/${novelId}/writing-studio`, {
+                  state: {
+                    initialVolumeId: firstVolume.id,
+                    sessionData: null
+                  }
+                });
+              } else {
+                setTimeout(() => setTaskProgress(null), 2000);
+              }
               resolve();
             } else {
               console.warn('[轮询] 创作阶段已更新但卷列表为空，继续轮询...');
@@ -1409,11 +1654,11 @@ const checkSuperOutline = async () => {
           setTaskProgress(null);
           
           message.warning({
-            content: '卷规划生成超时，请刷新页面查看是否已生成，或重新尝试',
+            content: '当前卷蓝图生成超时，请刷新页面查看是否已生成，或重新尝试',
             duration: 8
           });
           
-          reject(new Error('卷规划生成超时'));
+          reject(new Error('当前卷蓝图生成超时'));
         }
       }, 4000); // 每次轮询间隔4秒
 
@@ -1478,7 +1723,16 @@ const checkSuperOutline = async () => {
   const loadVolumeTemplates = async () => {
     setLoadingVolumeTemplates(true);
     try {
-      const templates = await getWritingStyleTemplates('volume_split');
+      const [legacyTemplates, currentBlueprintTemplate] = await Promise.all([
+        getWritingStyleTemplates('volume_split'),
+        getPromptTemplateByKey(CURRENT_VOLUME_BLUEPRINT_PROMPT_KEY)
+      ]);
+      const templates = [
+        ...(currentBlueprintTemplate ? [currentBlueprintTemplate] : []),
+        ...legacyTemplates.filter((template: any) => template?.promptKey === CURRENT_VOLUME_BLUEPRINT_PROMPT_KEY)
+      ].filter((template, index, list) => (
+        template?.id && list.findIndex(item => Number(item.id) === Number(template.id)) === index
+      ));
       setVolumeTemplates(templates);
 
       const savedParams: any = readGenerationParams();
@@ -1489,17 +1743,68 @@ const checkSuperOutline = async () => {
           return Number.isFinite(parsedId) && parsedId > 0 ? parsedId : undefined;
         })
         .find((id) => id !== undefined && templates.some((template: any) => Number(template.id) === id));
+      const defaultTemplateId = currentBlueprintTemplate?.id ?? templates.find((template: any) => template?.isDefault)?.id;
+      const nextTemplateId = preferredTemplateId ?? defaultTemplateId;
 
-      setSelectedVolumeTemplateId(preferredTemplateId);
-      outlineForm.setFieldValue('volumeTemplateId', preferredTemplateId);
+      setSelectedVolumeTemplateId(nextTemplateId);
+      outlineForm.setFieldValue('volumeTemplateId', nextTemplateId);
     } catch (error) {
-      console.error('加载拆分卷模板失败:', error);
+      console.error('加载当前卷蓝图模板失败:', error);
     } finally {
       setLoadingVolumeTemplates(false);
     }
   };
 
-  // 生成卷规划（第一步改为流式生成大纲）
+  const openWorkflowSettings = () => {
+    const savedParams: any = readGenerationParams();
+    const targetChapters = Number((novel as any)?.targetTotalChapters || savedParams.targetChapters || 300);
+    const wordsPerChapter = Number((novel as any)?.wordsPerChapter || savedParams.wordsPerChapter || 2000);
+    const savedVolumeId = Number(savedParams.currentVolumeId || 0);
+    const targetVolume = volumes.find((volume) => Number(volume.id) === savedVolumeId)
+      || volumes.find((volume) => Number(volume.id) === selectedVolumeId)
+      || volumes.find((volume) => Number(volume.volumeNumber) === Number(savedParams.currentVolumeNumber || 0))
+      || volumes.find((volume) => Number(volume.volumeNumber) === 1)
+      || volumes[0];
+    const currentVolumeId = Number(targetVolume?.id || 0);
+    const currentVolumeNumber = Number(targetVolume?.volumeNumber || 1);
+    setSelectedVolumeId(currentVolumeId);
+    setSelectedVolumeNumber(currentVolumeNumber);
+    outlineForm.setFieldsValue({
+      basicIdea: currentSuperOutline?.basicIdea || novel?.description || '',
+      targetChapters,
+      wordsPerChapter,
+      targetWords: targetChapters * wordsPerChapter,
+      volumeCount: 1,
+      currentVolumeId,
+      currentVolumeNumber,
+      templateId: selectedTemplateId ?? savedParams.templateId,
+      volumeTemplateId: selectedVolumeTemplateId ?? savedParams.volumeTemplateId,
+    });
+    setTotalWords(targetChapters * wordsPerChapter);
+    setSettingsOnly(true);
+    setQuickStartVisible(true);
+    void loadOutlineTemplates();
+    void loadVolumeTemplates();
+  };
+
+  const saveWorkflowSettings = () => {
+    const values = outlineForm.getFieldsValue();
+    saveGenerationParams({
+      targetChapters: values.targetChapters,
+      wordsPerChapter: values.wordsPerChapter,
+      targetWords: values.targetWords,
+      currentVolumeId: Number(values.currentVolumeId || selectedVolumeId || 0),
+      currentVolumeNumber: Number(values.currentVolumeNumber || selectedVolumeNumber || 1),
+      templateId: selectedTemplateId,
+      volumeTemplateId: selectedVolumeTemplateId,
+      model: selectedOutlineModel,
+    });
+    setQuickStartVisible(false);
+    setSettingsOnly(false);
+    message.success('创作设置已保存');
+  };
+
+  // 生成故事大纲，确认后再生成当前卷蓝图
   const handleGenerateVolumes = async (values: any) => {
     // 立即滚动到顶部以便用户看到进度条
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1512,17 +1817,19 @@ const checkSuperOutline = async () => {
       return;
     }
 
+    const selectedBlueprint = getBlueprintVolumeSelection();
+    const currentVolumeId = Number(values.currentVolumeId || selectedBlueprint.id || 0);
+    const currentVolumeNumber = Number(values.currentVolumeNumber || selectedBlueprint.number || 1);
+    setSelectedVolumeId(currentVolumeId);
+    setSelectedVolumeNumber(currentVolumeNumber);
+
     setLoading(true);
     setIsGenerating(true);
     try {
-      // 先保存用户设定的卷数和章节总数到小说对象
+      // 先保存章节总数、字数等小说配置
       if (novel) {
         try {
           const updateData: any = {};
-          if (values.volumeCount) {
-            updateData.plannedVolumeCount = values.volumeCount;
-            console.log('[handleGenerateVolumes] 保存预期卷数到小说:', values.volumeCount);
-          }
           if (values.targetChapters) {
             updateData.targetTotalChapters = values.targetChapters;
             console.log('[handleGenerateVolumes] 保存目标总章数到小说:', values.targetChapters);
@@ -1589,6 +1896,14 @@ const checkSuperOutline = async () => {
 
       // 流式生成大纲（SSE）
       setIsGeneratingOutline(true);
+      // A new outline begins a fresh setup chain. Downstream assets are rebuilt
+      // only after the user confirms this newly generated outline.
+      setConfirmedSuperOutline(null);
+      setConfirmedBlueprintVolumeId(null);
+      setCurrentVolumePreview('');
+      setCurrentVolumeRequirement('');
+      setCurrentStep(0);
+      saveCreationState(0);
       setCurrentSuperOutline(null);
       prepareOutlineStream({
         outlineId: 0,
@@ -1603,10 +1918,14 @@ const checkSuperOutline = async () => {
         templateId: selectedTemplateId || values.templateId,
         volumeTemplateId: selectedVolumeTemplateId ?? values.volumeTemplateId,
         outlineWordLimit: values.outlineWordLimit || 2000,
-        volumeCount: values.volumeCount || 5,
+        volumeCount: 1,
+        currentVolumeOnly: true,
+        generationMode: 'current_volume',
         targetChapters: values.targetChapters || 300,
         wordsPerChapter: values.wordsPerChapter || 2000,
         targetWords: values.targetWords || 1000000,
+        currentVolumeId,
+        currentVolumeNumber,
         model: selectedOutlineModel
       };
       localStorage.setItem(`novel_${novelId}_generation_params`, JSON.stringify(generationParams));
@@ -1624,21 +1943,23 @@ const checkSuperOutline = async () => {
           basicIdea: values.basicIdea,
           targetWordCount: values.targetWords || 1000000,
           targetChapterCount: values.targetChapters || 300,
+          regenerationRequirement: values.regenerationRequirement,
+          regenerationMode: values.regenerationMode || 'fresh',
           templateId: generationParams.templateId,
           outlineWordLimit: generationParams.outlineWordLimit,
-          volumeCount: generationParams.volumeCount
+          volumeCount: 1,
+          currentVolumeOnly: true,
+          currentVolumeId,
+          currentVolumeNumber,
+          generationMode: 'current_volume'
         }, {
           model: selectedOutlineModel
         }))
       });
 
-      if (!sseResp.ok) {
-        const errorText = await sseResp.text();
-        throw new Error(`服务器错误 (${sseResp.status}): ${errorText}`);
-      }
+      await assertSSEStreamResponse(sseResp, '生成全书大纲');
 
-      const reader = (sseResp as any).body?.getReader();
-      if (!reader) throw new Error('浏览器不支持流式读取');
+      const reader = sseResp.body!.getReader();
 
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
@@ -1697,6 +2018,7 @@ const checkSuperOutline = async () => {
       setIsGenerating(false);
     } finally {
       // 防止状态残留
+      setIsGeneratingOutline(false);
       setLoading(false);
       setIsGenerating(false);
     }
@@ -1825,6 +2147,7 @@ const saveCreationState = (step: number) => {
         const stageToStepMap: Record<string, number> = {
           'OUTLINE_PENDING': 0,
           'OUTLINE_CONFIRMED': 1,
+          'OUTLINE_READY': 1,
           'VOLUMES_GENERATED': 2,
           'DETAILED_OUTLINE_GENERATED': 2,
           'WRITING_IN_PROGRESS': 2,
@@ -1860,15 +2183,14 @@ const saveCreationState = (step: number) => {
     let newStep = currentStep;
 
     // 改进的状态判断逻辑
-    // 确认大纲后直接跳到步骤2，跳过步骤1（生成卷蓝图页面）
     if (!hasConfirmedOutline) {
       // 没有确认的大纲，停留在第一步（确认大纲）
       newStep = 0;
       console.log('[updateProcessStep] 无已确认大纲 -> 步骤0');
     } else if (hasConfirmedOutline && !hasVolumes) {
-      // 有确认的大纲但没有卷，正在生成卷中，停留在步骤0显示进度
-      newStep = 0;
-      console.log('[updateProcessStep] 有大纲但无卷（生成中） -> 步骤0');
+      // 大纲已确认但第一卷尚未确认，停留在第一卷预览步骤。
+      newStep = 1;
+      console.log('[updateProcessStep] 有大纲但无卷 -> 步骤1（第一卷预览）');
     } else if (hasConfirmedOutline && hasVolumes) {
       // 有大纲和卷，直接进入步骤2（写作阶段）
       newStep = 2;
@@ -1976,19 +2298,17 @@ const regenerateSuperOutline = async () => {
           // 使用之前保存的模板ID和大纲字数限制
           templateId: savedParams.templateId,
           outlineWordLimit: savedParams.outlineWordLimit || 2000,
-          volumeCount: savedParams.volumeCount || 5
+          volumeCount: 1,
+          currentVolumeOnly: true,
+          generationMode: 'current_volume'
         }, {
           model: outlineModel
         }))
       });
 
-      if (!sseResp.ok) {
-        const errorText = await sseResp.text();
-        throw new Error(`服务器错误 (${sseResp.status}): ${errorText}`);
-      }
+      await assertSSEStreamResponse(sseResp, '重新生成全书大纲');
 
-      const reader = (sseResp as any).body?.getReader();
-      if (!reader) throw new Error('浏览器不支持流式读取');
+      const reader = sseResp.body!.getReader();
 
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
@@ -2046,7 +2366,7 @@ const enterWriting = (volume: NovelVolume) => {
   // 开始创作（跳转到新的写作工作室）
   const startWritingFromFirstVolume = () => {
     if (volumes.length === 0) {
-      message.warning('请先生成卷规划');
+      message.warning('请先生成当前卷蓝图');
       return;
     }
 
@@ -2066,7 +2386,7 @@ const enterWriting = (volume: NovelVolume) => {
   };
 
   return (
-    <div className="volume-management-page">
+    <div className="volume-management-page volume-management-page--foundation">
       {/* 顶部操作区已按需求删除，避免占用视野 */}
 
       {/* 顶部统计信息 */}
@@ -2075,8 +2395,61 @@ const enterWriting = (volume: NovelVolume) => {
 
       {/* 卷列表的展示仅保留在第二步与第三步中，避免重复 */}
 
-      {/* 第一步：生成大纲 */}
-      {currentStep === 0 && (
+      {/* 全书大纲确认后，依次生成看点预测、角色档案和第一卷蓝图。 */}
+      {Number(novelId) > 0 && (
+        <NovelOutlineSetup
+          novelId={Number(novelId)}
+          model={selectedOutlineModel}
+          initialIdea={currentSuperOutline?.basicIdea || novel?.description || (location.state as LocationState | null)?.initialIdea || ''}
+          defaultTargetChapters={(novel as any)?.targetTotalChapters || 300}
+          defaultWordsPerChapter={(novel as any)?.wordsPerChapter || 2000}
+          outlineContent={(currentSuperOutline as any)?.plotStructure || (currentSuperOutline as any)?.outline || ''}
+          outlineGenerating={isGeneratingOutline}
+          outlineConfirmed={Boolean(confirmedSuperOutline || currentSuperOutline?.status === 'CONFIRMED' || currentStep > 0)}
+          outlineConfirming={isConfirmingOutline}
+          onGenerateOutline={async (values: OutlineGenerationInput) => {
+            const targetWords = values.targetChapters * values.wordsPerChapter;
+            outlineForm.setFieldsValue({ ...values, targetWords, volumeCount: 1 });
+            await handleGenerateVolumes({
+              ...values,
+              targetWords,
+              volumeCount: 1,
+            });
+          }}
+          onSaveOutline={saveOutlineContent}
+          onConfirmOutline={confirmSuperOutline}
+          blueprintContent={currentVolumePreview}
+          blueprintRequirement={currentVolumeRequirement}
+          blueprintGenerating={isGeneratingCurrentVolumePreview}
+          blueprintConfirmed={confirmedBlueprintVolumeId !== null}
+          blueprintVolumeNumber={selectedVolumeNumber}
+          onBlueprintRequirementChange={setCurrentVolumeRequirement}
+          onInvalidateBlueprint={() => {
+            setConfirmedBlueprintVolumeId(null);
+            setCurrentVolumePreview('');
+            setCurrentVolumeRequirement('');
+          }}
+          onOpenSettings={openWorkflowSettings}
+          onGenerateBlueprint={(requirement = '', mode = 'fresh') => {
+            const blueprintSelection = getBlueprintVolumeSelection();
+            return streamCurrentVolumeBlueprint(requirement, {
+              model: selectedOutlineModel,
+              regenerationMode: mode,
+              currentVolumeId: blueprintSelection.id || undefined,
+              currentVolumeNumber: blueprintSelection.number,
+            });
+          }}
+          onStartWriting={() => {
+            if (!confirmedBlueprintVolumeId) return;
+            navigate(`/novels/${novelId}/writing-studio`, {
+              state: { initialVolumeId: confirmedBlueprintVolumeId, sessionData: null }
+            });
+          }}
+        />
+      )}
+
+      {/* Legacy outline screen retained temporarily while the volume entry is migrated. */}
+      {false && currentStep === 0 && (
         <Card
           title={
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -2155,12 +2528,12 @@ const enterWriting = (volume: NovelVolume) => {
                   fontSize: '18px',
                   fontVariantNumeric: 'tabular-nums'
                 }}>
-                  {taskProgress.percentage}%
+                  {taskProgress?.percentage ?? 0}%
                 </div>
               </div>
               
               <Progress
-                percent={taskProgress.percentage}
+                percent={taskProgress?.percentage ?? 0}
                 status="active"
                 strokeColor={{ '0%': '#6366f1', '100%': '#8b5cf6' }}
                 showInfo={false}
@@ -2181,7 +2554,7 @@ const enterWriting = (volume: NovelVolume) => {
                 border: '1px solid #f1f5f9'
               }}>
                 <RobotOutlined style={{ color: '#6366f1' }} />
-                {taskProgress.message}
+                {taskProgress?.message || '正在生成'}
               </div>
             </div>
           )}
@@ -2348,7 +2721,7 @@ const enterWriting = (volume: NovelVolume) => {
                     开始创作前，请先设定参数
                   </Title>
                   <Text style={{ fontSize: 14, color: '#64748b', display: 'block', marginBottom: 20 }}>
-                    系统将根据参数生成故事大纲与分卷规划。
+                    系统将根据参数生成故事大纲与当前卷蓝图。
                   </Text>
                   <Alert
                     type="info"
@@ -2373,6 +2746,7 @@ const enterWriting = (volume: NovelVolume) => {
                         setLoading(false);
                         setIsGenerating(false);
                         // 打开配置弹窗
+                        setSettingsOnly(false);
                         setQuickStartVisible(true);
                         loadOutlineTemplates();
                         loadVolumeTemplates();
@@ -2536,10 +2910,10 @@ const enterWriting = (volume: NovelVolume) => {
                   }}
                 >
                   <div style={{ fontSize: '15px', fontWeight: 600, color: '#134e4a', marginBottom: 8 }}>
-                    拆分卷模板
+                    当前卷蓝图模板
                   </div>
                   <div style={{ fontSize: '13px', color: '#4b5563', marginBottom: 14, lineHeight: 1.7 }}>
-                    只影响本次确认后的拆分卷规划，不会重新生成当前大纲。
+                    只影响本次确认后的当前卷蓝图，不会重新生成当前大纲。
                   </div>
                   <OutlineTemplateSelect
                     value={selectedVolumeTemplateId}
@@ -2552,7 +2926,7 @@ const enterWriting = (volume: NovelVolume) => {
                     }}
                   />
                   <div className="vm-template-hint">
-                    {selectedVolumeTemplate?.description || '未选择时使用系统默认拆分卷提示词。'}
+                    {selectedVolumeTemplate?.description || '未选择时使用系统默认当前卷蓝图提示词。'}
                   </div>
                 </div>
               )}
@@ -2654,8 +3028,86 @@ const enterWriting = (volume: NovelVolume) => {
                     </Card>
       )}
 
-      {/* 第一步：生成卷规划（有大纲但没有卷） */}
-      {currentStep === 1 && volumes.length === 0 && (
+      {/* 第一步：第一卷蓝图预览。生成结果在确认前不会写入卷表。 */}
+      {false && currentStep === 1 && volumes.length === 0 && (
+        <div style={{ maxWidth: 1240, margin: '0 auto', padding: '20px 20px 32px' }}>
+          <Card
+            title={null}
+            style={{ borderRadius: 8, border: '1px solid #d9e2ec', overflow: 'hidden' }}
+            bodyStyle={{ padding: 0 }}
+          >
+            <div style={{ padding: '22px 24px', borderBottom: '1px solid #d9e2ec', display: 'flex', alignItems: 'center', gap: 12 }}>
+              <BookOutlined style={{ fontSize: 20, color: '#1677ff' }} />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 16, fontWeight: 600, color: '#1f2937' }}>第一卷蓝图</div>
+                <div style={{ fontSize: 13, color: '#64748b', marginTop: 2 }}>
+                  {isGeneratingCurrentVolumePreview ? 'AI 正在实时规划本卷故事与单元剧情' : '确认后保存第一卷并进入写作'}
+                </div>
+              </div>
+              {isGeneratingCurrentVolumePreview && <Tag color="processing">生成中</Tag>}
+              {!isGeneratingCurrentVolumePreview && currentVolumePreview.trim() && <Tag color="success">待确认</Tag>}
+            </div>
+
+            <div style={{ padding: '24px 30px' }}>
+              {currentVolumePreview.trim() ? (
+                <div className="first-volume-preview-markdown" style={{ minHeight: 320, maxHeight: '52vh', overflow: 'auto', padding: '0 8px' }}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{currentVolumePreview}</ReactMarkdown>
+                </div>
+              ) : (
+                <div style={{ minHeight: 280, display: 'grid', placeItems: 'center', color: '#64748b' }}>
+                  {isGeneratingCurrentVolumePreview ? '正在生成第一卷蓝图...' : '第一卷蓝图尚未生成'}
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding: '20px 30px 26px', borderTop: '1px solid #d9e2ec' }}>
+              <TextArea
+                value={currentVolumeRequirement}
+                onChange={(event) => setCurrentVolumeRequirement(event.target.value)}
+                placeholder="输入本次希望调整的方向，例如：开局更紧凑、加强某个角色、降低升级节奏"
+                autoSize={{ minRows: 3, maxRows: 5 }}
+                disabled={isGeneratingCurrentVolumePreview || isConfirmingCurrentVolumePreview}
+                maxLength={1200}
+                showCount
+              />
+              <Space style={{ marginTop: 14, width: '100%', justifyContent: 'flex-end' }}>
+                <Button
+                  icon={<ReloadOutlined spin={isGeneratingCurrentVolumePreview} />}
+                  onClick={() => {
+                    const blueprintSelection = getBlueprintVolumeSelection();
+                    return streamCurrentVolumeBlueprint(currentVolumeRequirement, {
+                      currentVolumeId: blueprintSelection.id || undefined,
+                      currentVolumeNumber: blueprintSelection.number,
+                    });
+                  }}
+                  loading={isGeneratingCurrentVolumePreview}
+                  disabled={isConfirmingCurrentVolumePreview}
+                >
+                  {currentVolumePreview.trim() ? '按要求重新生成' : `生成第${selectedVolumeNumber}卷`}
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<CheckCircleOutlined />}
+                  onClick={() => {
+                    const blueprintSelection = getBlueprintVolumeSelection();
+                    void persistCurrentVolumeBlueprint(currentVolumePreview, undefined, {
+                      currentVolumeId: blueprintSelection.id || undefined,
+                      currentVolumeNumber: blueprintSelection.number,
+                    });
+                  }}
+                  loading={isConfirmingCurrentVolumePreview}
+                  disabled={isGeneratingCurrentVolumePreview || !currentVolumePreview.trim()}
+                >
+                  开始创作
+                </Button>
+              </Space>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* 已由上方的预览流程替代，保留旧版轮询界面以避免一次性删除大段历史代码。 */}
+      {false && currentStep === 1 && volumes.length === 0 && (
         <Card
           title={null}
           style={{
@@ -2672,7 +3124,7 @@ const enterWriting = (volume: NovelVolume) => {
             padding: '40px 20px'
           }}>
             {/* 生成中状态 */}
-            {(isConfirmingOutline || (taskProgress && taskProgress.percentage > 0)) ? (
+            {(isConfirmingOutline || (taskProgress?.percentage ?? 0) > 0) ? (
               <div>
                 {/* 精简的顶部提示 */}
                 <div style={{ 
@@ -2692,10 +3144,10 @@ const enterWriting = (volume: NovelVolume) => {
             </div>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: '16px', fontWeight: 600, marginBottom: '2px' }}>
-                      AI 正在为您生成卷规划
+                      AI 正在为您生成当前卷蓝图
                     </div>
                     <div style={{ fontSize: '13px', opacity: 0.9 }}>
-                      请稍候，正在智能规划章节结构...
+                      请稍候，正在规划本卷故事与单元剧情...
                     </div>
                   </div>
                   <div className="vm-generating-live-dot" style={{
@@ -2745,7 +3197,7 @@ const enterWriting = (volume: NovelVolume) => {
                         生成进度
                       </div>
                       <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                        AI 正在实时生成卷规划
+                        AI 正在实时生成当前卷蓝图
                       </div>
                     </div>
                     <div style={{
@@ -2782,7 +3234,7 @@ const enterWriting = (volume: NovelVolume) => {
                       color: '#334155',
                       fontWeight: 500
                     }}>
-                      {taskProgress?.message || '正在分析大纲并生成卷规划...'}
+                      {taskProgress?.message || '正在分析大纲并生成当前卷蓝图...'}
                     </div>
                     
                     {/* 取消按钮 */}
@@ -2802,8 +3254,8 @@ const enterWriting = (volume: NovelVolume) => {
                     <Alert
                       type="info"
                       showIcon
-                      message="卷规划生成中"
-                      description="系统正在根据您确认的大纲划分卷与章节结构，通常需要 1-2 分钟，请耐心等待。"
+                      message="当前卷蓝图生成中"
+                      description="系统正在根据您确认的大纲规划本卷故事与单元剧情，通常需要 1-2 分钟，请耐心等待。"
                       style={{ marginTop: 24, borderRadius: 12 }}
                     />
                   </div>
@@ -2827,10 +3279,10 @@ const enterWriting = (volume: NovelVolume) => {
                   <BarChartOutlined style={{ fontSize: 54, color: 'white' }} />
                 </div>
                 <Title level={2} style={{ marginBottom: '16px', color: '#1f2937', fontSize: '32px' }}>
-                  准备生成卷规划
+                  准备生成当前卷蓝图
                 </Title>
                 <Text style={{ fontSize: '16px', color: '#6b7280', display: 'block', marginBottom: '24px' }}>
-                  AI 将根据您确认的大纲智能生成详细的卷规划
+                  AI 将根据您确认的大纲生成详细的当前卷蓝图
                 </Text>
                 
               <div style={{
@@ -2849,9 +3301,9 @@ const enterWriting = (volume: NovelVolume) => {
                     </div>
                     <div style={{ paddingLeft: '20px' }}>
                       • 分析大纲内容和结构<br/>
-                      • 智能划分卷和章节<br/>
-                      • 生成每卷的详细规划<br/>
-                      • 确保情节连贯完整
+                      • 生成当前卷大致故事<br/>
+                      • 设计本卷单元剧情<br/>
+                      • 保留后续卷方向和钩子
                     </div>
                   </div>
                 </div>
@@ -2862,7 +3314,7 @@ const enterWriting = (volume: NovelVolume) => {
       )}
 
       {/* 第二步：卷列表和写作 */}
-      {currentStep === 2 && volumes.length > 0 && (
+      {false && currentStep === 2 && volumes.length > 0 && (
         <div style={{ position: 'relative', paddingBottom: '100px' }}>
           <Card
             title={null}
@@ -2887,26 +3339,35 @@ const enterWriting = (volume: NovelVolume) => {
                       卷列表
                     </Title>
                     <Text type="secondary" style={{ fontSize: '12px', color: '#64748b', fontWeight: 500 }}>
-                      共 {volumes.length} 卷，点击卡片查看详情
+                      已生成 {volumes.length} 个卷蓝图，当前先写当前卷
                     </Text>
                   </div>
                 </div>
                 <div className="volume-list-actions">
-                  <Tooltip title={isRegeneratingVolumes ? '正在重新生成卷规划' : '重新生成卷规划'}>
+                  <Tooltip title={isRegeneratingVolumes ? '正在重新生成当前卷蓝图' : '重新生成当前卷蓝图'}>
                     <Button
-                      aria-label={isRegeneratingVolumes ? '正在重新生成卷规划' : '重新生成卷规划'}
+                      aria-label={isRegeneratingVolumes ? '正在重新生成当前卷蓝图' : '重新生成当前卷蓝图'}
                       className="volume-list-refresh-button"
                       icon={<ReloadOutlined spin={isRegeneratingVolumes} />}
                       loading={isRegeneratingVolumes}
                       disabled={isRegeneratingVolumes}
                       onClick={async (e) => {
                         e.stopPropagation();
+                        const sortedVolumes = [...volumes].sort((a, b) => {
+                          const numberDiff = Number(a.volumeNumber || 0) - Number(b.volumeNumber || 0);
+                          if (numberDiff !== 0) return numberDiff;
+                          return Number(a.chapterStart || 0) - Number(b.chapterStart || 0);
+                        });
+                        const regenerationTarget = sortedVolumes[sortedVolumes.length - 1];
+                        if (!regenerationTarget?.id) {
+                          message.warning('未找到可重新生成的当前卷');
+                          return;
+                        }
                         Modal.confirm({
-                          title: '重新生成卷规划',
-                          content: '确定要重新生成所有卷的规划吗？这将清除现有卷及其章纲数据，并基于当前大纲重新拆分卷。',
+                          title: `重新生成${regenerationTarget.title || `第${regenerationTarget.volumeNumber}卷`}蓝图`,
+                          content: '只会原位更新当前卷蓝图，并清理本卷尚未写作部分的旧章纲。其他卷、已写正文和已写章节对应的章纲都会保留。',
                           okText: '确认重新生成',
                           cancelText: '取消',
-                          okButtonProps: { danger: true },
                           onOk: async () => {
                             try {
                               setIsRegeneratingVolumes(true);
@@ -2929,7 +3390,10 @@ const enterWriting = (volume: NovelVolume) => {
                               const response = await api.post(
                                 `/volumes/${novelId}/generate-from-outline`,
                                 withAIConfig({
-                                  volumeCount: volumes.length,
+                                  currentVolumeOnly: true,
+                                  generationMode: 'current_volume',
+                                  volumeCount: 1,
+                                  replaceVolumeId: Number(regenerationTarget.id),
                                   ...(volumeTemplateId ? { volumeTemplateId } : {})
                                 }, {
                                   model: selectedOutlineModel
@@ -2938,7 +3402,7 @@ const enterWriting = (volume: NovelVolume) => {
 
                               if (response.data?.taskId) {
                                 const taskId = response.data.taskId;
-                                setRegenerateProgress({ percentage: 10, message: '已提交任务，正在清理旧数据...' });
+                                setRegenerateProgress({ percentage: 10, message: '已提交任务，正在保留已写内容并重生成蓝图...' });
 
                                 // 开始轮询任务状态
                                 const pollInterval = setInterval(async () => {
@@ -2952,7 +3416,7 @@ const enterWriting = (volume: NovelVolume) => {
                                       setFakeProgress(prev => Math.max(prev, realProgress));
                                       setRegenerateProgress({
                                         percentage: Math.max(fakeProgress, realProgress),
-                                        message: task.message || '正在重新生成卷规划...'
+                                        message: task.message || '正在重新生成当前卷蓝图...'
                                       });
                                     }
 
@@ -2961,7 +3425,7 @@ const enterWriting = (volume: NovelVolume) => {
                                       clearInterval(fakeProgressInterval);
                                       setFakeProgress(100);
                                       setRegenerateProgress({ percentage: 100, message: '重新生成完成！' });
-                                      message.success('卷规划重新生成完成');
+                                      message.success('当前卷蓝图重新生成完成');
 
                                       // 延迟一下再刷新，让用户看到100%
                                       setTimeout(() => {
@@ -2976,7 +3440,7 @@ const enterWriting = (volume: NovelVolume) => {
                                       setIsRegeneratingVolumes(false);
                                       setRegenerateProgress(null);
                                       setFakeProgress(0);
-                                      message.error('卷规划生成失败: ' + (task.error || '未知错误'));
+                                      message.error('当前卷蓝图生成失败: ' + (task.error || '未知错误'));
                                     }
                                   } catch (err) {
                                     console.error('轮询任务状态失败:', err);
@@ -3006,7 +3470,7 @@ const enterWriting = (volume: NovelVolume) => {
                                 }, 1000);
                               }
                             } catch (error: any) {
-                              console.error('重新生成卷规划失败:', error);
+                              console.error('重新生成当前卷蓝图失败:', error);
                               setIsRegeneratingVolumes(false);
                               setRegenerateProgress(null);
                               setFakeProgress(0);
@@ -3314,7 +3778,7 @@ const enterWriting = (volume: NovelVolume) => {
                     fontWeight: 600,
                     fontSize: '24px'
                   }}>
-                    正在重新生成卷规划
+                    正在重新生成当前卷蓝图
                   </Title>
                   <Text type="secondary" style={{ 
                     display: 'block', 
@@ -3439,7 +3903,7 @@ const enterWriting = (volume: NovelVolume) => {
           >
             <TextArea
               rows={6}
-              placeholder="请详细描述您的小说构思，包括故事背景、主要角色、核心冲突、独特设定等...&#10;&#10;描述越详细，生成的卷规划越精准！"
+              placeholder="请详细描述您的小说构思，包括故事背景、主要角色、核心冲突、独特设定等...&#10;&#10;描述越详细，后续当前卷蓝图越精准！"
               showCount
               maxLength={2000}
             />
@@ -3533,23 +3997,13 @@ const enterWriting = (volume: NovelVolume) => {
             <InputNumber />
           </Form.Item>
 
-          <Form.Item
-            name="volumeCount"
-            label="预期卷数"
-            rules={[{ required: true, message: '请选择卷数' }]}
-            initialValue={5}
-          >
-            <InputNumber
-              min={3}
-              max={8}
-              style={{ width: '100%' }}
-                placeholder="建议3-8卷，默认5卷"
-            />
+          <Form.Item name="volumeCount" hidden initialValue={1}>
+            <InputNumber />
           </Form.Item>
 
           <Form.Item
             label="生成模型"
-            tooltip="用于本次大纲与分卷规划生成"
+            tooltip="用于本次大纲与当前卷蓝图生成"
           >
             <AIModelSelect
               value={selectedOutlineModel}
@@ -3566,22 +4020,23 @@ const enterWriting = (volume: NovelVolume) => {
         </Form>
       </Modal>
 
-      {/* 快速开始模态框 - 配置创作参数 - 苹果简约风格 */}
+      {/* 大纲生成参数。 */}
       <Modal
         title={null}
         open={quickStartVisible}
         onCancel={() => {
           setQuickStartVisible(false);
-          if (isGeneratingOutline) {
+          if (!settingsOnly && isGeneratingOutline) {
             setIsGeneratingOutline(false);
             setLoading(false);
             setIsGenerating(false);
             message.info('已取消大纲生成');
           }
+          setSettingsOnly(false);
         }}
-        onOk={() => outlineForm.submit()}
-        confirmLoading={isGeneratingOutline}
-        okText={isGeneratingOutline ? '生成中...' : '开始生成'}
+        onOk={() => settingsOnly ? saveWorkflowSettings() : outlineForm.submit()}
+        confirmLoading={settingsOnly ? false : isGeneratingOutline}
+        okText={settingsOnly ? '保存设置' : isGeneratingOutline ? '生成中...' : '开始生成'}
         cancelText="取消"
         width={580}
         centered
@@ -3631,7 +4086,7 @@ const enterWriting = (volume: NovelVolume) => {
               margin: 0,
               lineHeight: 1.6
             }}>
-              用于生成故事大纲与分卷规划，后续流程仍可继续调整。
+              用于生成故事大纲与当前卷蓝图，后续流程仍可继续调整。
             </p>
           </div>
 
@@ -3639,6 +4094,10 @@ const enterWriting = (volume: NovelVolume) => {
             form={outlineForm}
             layout="vertical"
             onFinish={(values) => {
+              if (settingsOnly) {
+                saveWorkflowSettings();
+                return;
+              }
               handleGenerateVolumes(values);
               setQuickStartVisible(false);
             }}
@@ -3702,6 +4161,51 @@ const enterWriting = (volume: NovelVolume) => {
               </Col>
             </Row>
 
+            <Form.Item
+              name="currentVolumeId"
+              label={
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#334155' }}>选择卷</span>
+                   <Tooltip title="选择本次要生成或调整蓝图的卷；已写正文的卷不支持重新生成蓝图">
+                    <InfoCircleOutlined style={{ color: '#94a3b8', fontSize: '13px' }} />
+                  </Tooltip>
+                </div>
+              }
+            >
+              <OutlineTemplateSelect
+                value={selectedVolumeId}
+                options={volumeSelectionOptions}
+                loading={loading}
+                showDefaultOption={false}
+                placeholder="请选择要生成的卷"
+                onChange={(value) => {
+                  const nextId = Number(value || 0);
+                  const target = volumes.find((volume) => Number(volume.id) === nextId);
+                  const nextNumber = Number(target?.volumeNumber || 1);
+                  setSelectedVolumeId(nextId);
+                  setSelectedVolumeNumber(nextNumber);
+                  outlineForm.setFieldsValue({
+                    currentVolumeId: nextId,
+                    currentVolumeNumber: nextNumber,
+                  });
+                  saveGenerationParams({
+                    currentVolumeId: nextId,
+                    currentVolumeNumber: nextNumber,
+                  });
+                  if (target?.id) {
+                    setConfirmedBlueprintVolumeId(Number(target.id));
+                    setCurrentVolumePreview(target.contentOutline || '');
+                  } else {
+                    setConfirmedBlueprintVolumeId(null);
+                    setCurrentVolumePreview('');
+                  }
+                }}
+              />
+              <div className="vm-template-hint">
+                 {volumes.length > 0 ? '已生成的卷可直接选择继续创作；只有尚未写正文的卷支持重新生成蓝图。' : '当前尚未生成卷蓝图，将从第1卷开始。'}
+              </div>
+            </Form.Item>
+
             {/* 统计显示 - 苹果风格优化 */}
             <div style={{
               display: 'flex',
@@ -3746,34 +4250,18 @@ const enterWriting = (volume: NovelVolume) => {
               <InputNumber />
             </Form.Item>
 
-            <Form.Item
-              name="volumeCount"
-              label={
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#334155' }}>规划分卷数</span>
-                  <Tooltip title="将整本小说划分为几大卷">
-                    <InfoCircleOutlined style={{ color: '#94a3b8', fontSize: '13px' }} />
-                  </Tooltip>
-                </div>
-              }
-              rules={[{ required: true, message: '请选择卷数' }]}
-              initialValue={5}
-            >
-              <InputNumber
-                min={3}
-                max={8}
-                style={{ width: '100%', borderRadius: '8px' }}
-                placeholder="建议3-8卷，默认5卷"
-                addonAfter={<span style={{ color: '#64748b' }}>卷</span>}
-                size="large"
-              />
+            <Form.Item name="volumeCount" hidden initialValue={1}>
+              <InputNumber />
+            </Form.Item>
+            <Form.Item name="currentVolumeNumber" hidden initialValue={1}>
+              <InputNumber />
             </Form.Item>
             <Form.Item
               name="volumeTemplateId"
               label={
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#334155' }}>拆分卷模板</span>
-                  <Tooltip title="确认大纲后，将使用这里选定的模板来拆分卷规划">
+                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#334155' }}>当前卷蓝图模板</span>
+                  <Tooltip title="确认大纲后，将使用这里选定的模板来生成当前卷蓝图">
                     <InfoCircleOutlined style={{ color: '#94a3b8', fontSize: '13px' }} />
                   </Tooltip>
                 </div>
@@ -3791,7 +4279,7 @@ const enterWriting = (volume: NovelVolume) => {
               />
 
               <div className="vm-template-hint">
-                {selectedVolumeTemplate?.description || '会在确认大纲后用于拆分卷规划，未选择时使用系统默认模板。'}
+                {selectedVolumeTemplate?.description || '会在确认大纲后用于当前卷蓝图，未选择时使用系统默认模板。'}
               </div>
             </Form.Item>
             {/* 模板选择器 - 使用原生 select（更稳定，避免某些环境下 antd Select 无法展开） */}
@@ -3831,7 +4319,7 @@ const enterWriting = (volume: NovelVolume) => {
               label={
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                   <span style={{ fontSize: '14px', fontWeight: 600, color: '#334155' }}>生成模型</span>
-                  <Tooltip title="用于本次大纲与分卷规划生成">
+                  <Tooltip title="用于本次大纲与当前卷蓝图生成">
                     <InfoCircleOutlined style={{ color: '#94a3b8', fontSize: '13px' }} />
                   </Tooltip>
                 </div>
@@ -3863,7 +4351,7 @@ const enterWriting = (volume: NovelVolume) => {
           <Alert
             type="info"
             showIcon
-            message="这些参数将影响大纲与分卷规划的生成效果，后续流程仍可继续调整。"
+            message="这些参数将影响大纲与当前卷蓝图的生成效果，后续流程仍可继续调整。"
             style={{ marginTop: 16, borderRadius: 12 }}
           />
         </div>
@@ -4105,7 +4593,7 @@ const enterWriting = (volume: NovelVolume) => {
       </Modal>
 
       {/* 浮动操作按钮 */}
-      {volumes.length > 0 && (
+      {false && volumes.length > 0 && (
         <FloatButton.Group
           shape="circle"
           style={{ right: 24, bottom: 24 }}
@@ -4214,12 +4702,12 @@ const enterWriting = (volume: NovelVolume) => {
                     borderRadius: '8px',
                     border: '1px solid #99f6e4'
                   }}>
-                    <div style={{ fontSize: '13px', color: '#666', marginBottom: 4 }}>拆分卷模板：</div>
+                    <div style={{ fontSize: '13px', color: '#666', marginBottom: 4 }}>当前卷蓝图模板：</div>
                     <div style={{ fontSize: '14px', color: '#0f766e', fontWeight: 500 }}>
                       {volumeTemplate?.name || '系统默认'}
                     </div>
                     <div style={{ fontSize: '12px', color: '#666', marginTop: 4 }}>
-                      {volumeTemplate?.description || '用于确认大纲后的拆分卷规划。'}
+                      {volumeTemplate?.description || '用于确认大纲后的当前卷蓝图。'}
                     </div>
                   </div>
                 </div>
@@ -4249,14 +4737,12 @@ const enterWriting = (volume: NovelVolume) => {
                   const targetChapters = (novel as any)?.targetTotalChapters || savedParams.targetChapters || 300;
                   const wordsPerChapter = (novel as any)?.wordsPerChapter || savedParams.wordsPerChapter || 2000;
                   const targetWords = (novel as any)?.totalWordTarget || savedParams.targetWords || (targetChapters * wordsPerChapter);
-                  const volumeCount = (novel as any)?.plannedVolumeCount || savedParams.volumeCount || 5;
-
                   outlineForm.setFieldsValue({
                     basicIdea,
                     targetChapters,
                     wordsPerChapter,
                     targetWords,
-                    volumeCount,
+                    volumeCount: 1,
                     templateId: savedParams.templateId,
                     volumeTemplateId: savedParams.volumeTemplateId
                   });
@@ -4275,6 +4761,7 @@ const enterWriting = (volume: NovelVolume) => {
                 }
 
                 setOutlineGenerationVisible(false);
+                setSettingsOnly(false);
                 setQuickStartVisible(true);
                 loadOutlineTemplates();
                 loadVolumeTemplates();
@@ -4293,16 +4780,3 @@ const enterWriting = (volume: NovelVolume) => {
 };
 
 export default VolumeManagementPage;
-
-
-
-
-
-
-
-
-
-
-
-
-

@@ -4,6 +4,7 @@ import { PlusOutlined, RocketOutlined, RightOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { shortStoryService, ShortNovel } from '../../services/shortStoryService';
 import dayjs from 'dayjs';
+import '../FactoryListPage.css';
 
 const { Title } = Typography;
 
@@ -39,13 +40,17 @@ const ShortStoryListPage: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-        <Title level={2}>短篇小说工厂</Title>
+    <div className="factory-list-page">
+      <div className="factory-list-header">
+        <div>
+          <Title level={2}>短篇小说工厂</Title>
+          <p>从灵感到成稿，管理每一个短篇创作项目。</p>
+        </div>
         <Button 
           type="primary" 
           icon={<PlusOutlined />} 
           size="large"
+          className="factory-create-btn"
           onClick={() => navigate('/short-stories/create')}
         >
           新建短篇
@@ -53,12 +58,14 @@ const ShortStoryListPage: React.FC = () => {
       </div>
 
       <List
+        className="factory-list-grid"
         grid={{ gutter: 16, xs: 1, sm: 2, md: 3, lg: 3, xl: 4, xxl: 4 }}
         dataSource={novels}
         loading={loading}
         renderItem={item => (
           <List.Item>
             <Card 
+              className="factory-list-card"
               hoverable
               onClick={() => navigate(`/short-stories/${item.id}`)}
               actions={[

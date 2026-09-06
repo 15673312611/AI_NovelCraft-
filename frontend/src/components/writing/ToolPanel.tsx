@@ -1,9 +1,8 @@
 import React, { useEffect, useState, useMemo } from 'react'
-import { Button, Checkbox, Input, Modal, message, Slider } from 'antd'
+import { Button, Checkbox, Input, Modal, message, Slider, Switch } from 'antd'
 import type { ReferenceFile } from '@/services/referenceFileService'
 import type { NovelDocument } from '@/services/documentService'
 import type { NovelFolder } from '@/services/folderService'
-import type { OutlineContextMode } from '@/services/novelService'
 import {
   getWritingStyleTemplates,
   getUserCustomTemplates,
@@ -14,6 +13,7 @@ import {
 } from '@/services/promptTemplateService'
 import creditService, { type AIModel } from '@/services/creditService'
 import type { AiGenerator } from '@/services/aiGeneratorService'
+import TomatoPublisherModal, { type TomatoPublisherChapter } from './TomatoPublisherModal'
 import {
   CopyOutlined,
   SwapOutlined,
@@ -28,9 +28,11 @@ import {
   AppstoreOutlined,
   UserOutlined,
   SendOutlined,
+  StopOutlined,
   ThunderboltFilled,
   HistoryOutlined,
   NodeIndexOutlined,
+  RocketOutlined,
 } from '@ant-design/icons'
 import './ToolPanel.css'
 
@@ -105,9 +107,6 @@ interface ToolPanelProps {
   generators?: AiGenerator[]
   generatorId?: number | null
   onGeneratorChange?: (id: number | null) => void
-  outlineContextMode?: OutlineContextMode
-  outlineContextModeSaving?: boolean
-  onOutlineContextModeChange?: (mode: OutlineContextMode) => void
 
   // 模型选择
   selectedModel?: string
@@ -119,6 +118,9 @@ interface ToolPanelProps {
 
   // 额外上下文（目前不在本组件内直接使用）
   novelId?: number
+  novelTitle?: string
+  chapters?: TomatoPublisherChapter[]
+  onLoadChapter?: (chapterId: number) => Promise<TomatoPublisherChapter>
   currentChapterNumber?: number | null
   currentVolumeId?: number | null
   currentVolumeNumber?: number | null
@@ -130,6 +132,29 @@ interface ToolPanelProps {
   // 顶部工具栏
   onShowGraph?: () => void
   onShowHistory?: () => void
+  batchGenerationEnabled?: boolean
+  onBatchGenerationEnabledChange?: (enabled: boolean) => void
+  batchGenerationConfigVisible?: boolean
+  batchGenerationPreparing?: boolean
+  batchGenerationRunning?: boolean
+  batchGenerationStart?: number | null
+  batchGenerationTargetCount?: number
+  batchGenerationCount?: number
+  batchGenerationProgress?: {
+    current: number
+    total: number
+    chapterNumber: number | null
+    status: string
+  }
+  onBatchGenerationCountChange?: (count: number) => void
+  onStartBatchGeneration?: () => void
+  onCancelBatchGenerationSetup?: () => void
+  onStopBatchGeneration?: () => void
+
+  // 模式切换
+  assistantMode?: 'generate' | 'agent'
+  onAssistantModeChange?: (mode: 'generate' | 'agent') => void
+  showAgentMode?: boolean
 }
 
 const ToolPanel: React.FC<ToolPanelProps> = ({
@@ -149,9 +174,6 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   documentsMap = {},
   aiHistory = [],
   onClearAIHistory,
-  outlineContextMode = 'FULL',
-  outlineContextModeSaving = false,
-  onOutlineContextModeChange,
   selectedModel = '',
   onModelChange,
   temperature: propTemperature = 1.0,
@@ -159,10 +181,32 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   novelId,
   onShowGraph,
   onShowHistory,
+  batchGenerationEnabled = false,
+  onBatchGenerationEnabledChange,
+  batchGenerationConfigVisible = false,
+  batchGenerationPreparing = false,
+  batchGenerationRunning = false,
+  batchGenerationStart = null,
+  batchGenerationTargetCount = 0,
+  batchGenerationCount = 1,
+  batchGenerationProgress,
+  onBatchGenerationCountChange,
+  onStartBatchGeneration,
+  onCancelBatchGenerationSetup,
+  onStopBatchGeneration,
+  novelTitle = '',
+  chapters = [],
+  onLoadChapter,
+  currentChapterNumber,
+  assistantMode = 'generate',
+  onAssistantModeChange,
+  showAgentMode = true,
 }) => {
   const [isLinkedModalVisible, setIsLinkedModalVisible] = useState(false)
   const [isWritingStyleModalVisible, setIsWritingStyleModalVisible] = useState(false)
   const [isModelModalVisible, setIsModelModalVisible] = useState(false)
+  const [settingsVisible, setSettingsVisible] = useState(false)
+  const [tomatoPublisherVisible, setTomatoPublisherVisible] = useState(false)
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false)
   const [localTemperature, setLocalTemperature] = useState<number>(propTemperature)
   const [searchKeyword, setSearchKeyword] = useState('')
@@ -435,6 +479,24 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
     <div className="tool-panel-container">
       {/* 顶部工具栏 */}
       <div className="tool-panel-toolbar">
+        {onAssistantModeChange && showAgentMode && (
+          <div className="tp-mode-switch">
+            <button
+              type="button"
+              className={`tp-mode-btn ${assistantMode === 'generate' ? 'active' : ''}`}
+              onClick={() => onAssistantModeChange('generate')}
+            >
+              生成
+            </button>
+            <button
+              type="button"
+              className={`tp-mode-btn ${assistantMode === 'agent' ? 'active' : ''}`}
+              onClick={() => onAssistantModeChange('agent')}
+            >
+              Agent
+            </button>
+          </div>
+        )}
         {onShowGraph && (
           <button className="tp-tool-btn" onClick={onShowGraph} title="图谱">
             <NodeIndexOutlined className="tp-tool-icon" />
@@ -445,32 +507,166 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
           <HistoryOutlined className="tp-tool-icon" />
           <span>历史</span>
         </button>
-        {onOutlineContextModeChange && (
-          <div className="tp-outline-mode">
-            <span className="tp-outline-mode-label">大纲</span>
-            <div className="tp-outline-mode-segment" role="group" aria-label="大纲上下文模式">
-              <button
-                type="button"
-                className={`tp-outline-mode-option ${outlineContextMode === 'SIMPLIFIED' ? 'active' : ''}`}
-                onClick={() => onOutlineContextModeChange('SIMPLIFIED')}
-                disabled={isGenerating || outlineContextModeSaving}
-                title="精简大纲：更省上下文，生成更稳"
-              >
-                精简
-              </button>
-              <button
-                type="button"
-                className={`tp-outline-mode-option ${outlineContextMode === 'FULL' ? 'active' : ''}`}
-                onClick={() => onOutlineContextModeChange('FULL')}
-                disabled={isGenerating || outlineContextModeSaving}
-                title="完整大纲：更利于把握整体风格，但更占上下文"
-              >
-                完整
-              </button>
-            </div>
-          </div>
-        )}
+        <button
+          className={`tp-tool-btn ${batchGenerationEnabled ? 'tp-tool-btn-active' : ''}`}
+          onClick={() => setSettingsVisible(true)}
+          title="写作设置"
+        >
+          <SettingOutlined className="tp-tool-icon" />
+          <span>设置</span>
+        </button>
       </div>
+
+      <Modal
+        title="写作设置"
+        open={settingsVisible}
+        onCancel={() => setSettingsVisible(false)}
+        footer={null}
+        width={560}
+        centered
+        destroyOnClose
+        className="tp-writing-settings-modal"
+      >
+        <div className="tp-settings-modal-intro">
+          <div className="tp-settings-modal-icon">
+            <SettingOutlined />
+          </div>
+          <div>
+            <div className="tp-settings-title">写作工作台设置</div>
+            <div className="tp-settings-desc">管理批量写作与外部发布工具，设置会跟随当前浏览器保留。</div>
+          </div>
+        </div>
+        <div className="tp-settings-list">
+          <div className="tp-settings-item">
+            <div className="tp-settings-copy">
+              <div className="tp-settings-title">自动批量生成</div>
+              <div className="tp-settings-desc">
+                开启后，点击“开始生成”会先确认本次生成数量，并逐章等待正文、概要和图谱处理完成。
+              </div>
+            </div>
+            <Switch
+              checked={batchGenerationEnabled}
+              onChange={onBatchGenerationEnabledChange}
+              aria-label="开启批量生成"
+            />
+          </div>
+          <button
+            type="button"
+            className="tp-plugin-entry"
+            onClick={() => {
+              setSettingsVisible(false)
+              setTomatoPublisherVisible(true)
+            }}
+          >
+            <span className="tp-plugin-entry-icon"><RocketOutlined /></span>
+            <span className="tp-plugin-entry-copy">
+              <strong>自动发布番茄</strong>
+              <small>同步章节、选择发布范围、记录已发布进度</small>
+            </span>
+            <span className="tp-plugin-entry-arrow">进入 <span aria-hidden="true">›</span></span>
+          </button>
+        </div>
+      </Modal>
+
+      <TomatoPublisherModal
+        open={tomatoPublisherVisible}
+        onClose={() => setTomatoPublisherVisible(false)}
+        novelId={novelId || 0}
+        novelTitle={novelTitle}
+        chapters={chapters}
+        currentChapterNumber={currentChapterNumber}
+        onLoadChapter={onLoadChapter}
+      />
+
+      {batchGenerationRunning && (
+        <div className="tp-batch-status" role="status" aria-live="polite">
+          <div className="tp-batch-status-head">
+            <span className="tp-batch-status-dot" />
+            <strong>自动批量生成中</strong>
+            <span className="tp-batch-status-count">
+              {batchGenerationProgress?.current ?? 0} / {batchGenerationProgress?.total ?? 0} 章
+            </span>
+          </div>
+          <div className="tp-batch-status-main">
+            第 {batchGenerationProgress?.chapterNumber ?? '-'} 章 · {batchGenerationProgress?.status || '正在处理...'}
+          </div>
+          <div className="tp-batch-status-track">
+            <span
+              style={{
+                width: `${batchGenerationProgress?.total
+                  ? Math.min(100, Math.round(((batchGenerationProgress.current || 0) / batchGenerationProgress.total) * 100))
+                  : 0}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <Modal
+        title={null}
+        open={batchGenerationConfigVisible && !batchGenerationRunning}
+        onCancel={onCancelBatchGenerationSetup}
+        footer={null}
+        width={460}
+        centered
+        destroyOnClose
+        className="tp-batch-config-modal"
+        getContainer={() => document.body}
+        zIndex={1300}
+      >
+        <div className="tp-batch-config-dialog">
+          <div className="tp-batch-config-hero">
+            <div className="tp-batch-config-orbit tp-batch-config-orbit-one" />
+            <div className="tp-batch-config-orbit tp-batch-config-orbit-two" />
+            <div className="tp-batch-config-hero-icon"><ThunderboltFilled /></div>
+          </div>
+          <div className="tp-batch-config-title">自动批量生成</div>
+          <div className="tp-batch-config-subtitle">
+            从第 {batchGenerationStart ?? '-'} 章开始，共有 {batchGenerationTargetCount} 章可用章纲
+          </div>
+          {batchGenerationPreparing ? (
+            <div className="tp-batch-config-loading-box">
+              <span className="tp-batch-loading-ring" />
+              <span>正在读取当前卷章纲...</span>
+            </div>
+          ) : (
+            <>
+              <div className="tp-batch-config-field">
+                <div>
+                  <strong>本次生成数量</strong>
+                  <span>可生成 1 - {Math.max(1, batchGenerationTargetCount)} 章</span>
+                </div>
+                <Input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, batchGenerationTargetCount)}
+                  value={batchGenerationCount}
+                  onChange={(event) => {
+                    const next = Number(event.target.value) || 1
+                    onBatchGenerationCountChange?.(
+                      Math.min(Math.max(1, next), Math.max(1, batchGenerationTargetCount)),
+                    )
+                  }}
+                  suffix="章"
+                  className="tp-batch-config-input"
+                />
+              </div>
+              <div className="tp-batch-config-note">
+                每完成一章的正文、概要和图谱后，才会继续下一章。生成过程中，底部“开始生成”按钮会变为停止按钮。
+              </div>
+              <div className="tp-batch-config-actions">
+                <button type="button" className="tp-batch-config-cancel" onClick={onCancelBatchGenerationSetup}>
+                  先不生成
+                </button>
+                <button type="button" className="tp-batch-config-start" onClick={onStartBatchGeneration}>
+                  确认开始生成
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </Modal>
+
       {/* AI 对话区域 */}
       <div className="ai-chat-area">
         {/* 历史生成入口 */}
@@ -669,13 +865,21 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
 
           <div className="bottom-right-group">
             <Button
-              type="primary"
-              onClick={onSendAIRequest}
-              loading={isGenerating}
-              className="premium-send-btn"
+              type={batchGenerationRunning ? 'default' : 'primary'}
+              danger={batchGenerationRunning}
+              onClick={batchGenerationRunning ? onStopBatchGeneration : onSendAIRequest}
+              disabled={batchGenerationPreparing}
+              loading={batchGenerationPreparing || (isGenerating && !batchGenerationRunning)}
+              className={`premium-send-btn ${batchGenerationRunning ? 'premium-send-btn-stop' : ''}`}
+              title={batchGenerationRunning ? '停止生成' : '开始生成'}
+              aria-label={batchGenerationRunning ? '停止生成' : '开始生成'}
             >
-              {!isGenerating && <SendOutlined />}
-              <span>{isGenerating ? '生成中...' : '开始生成'}</span>
+              {batchGenerationRunning ? <StopOutlined /> : (!isGenerating && <SendOutlined />)}
+              <span>
+                {batchGenerationRunning
+                  ? '停止生成'
+                  : (batchGenerationPreparing ? '正在读取章纲...' : (isGenerating ? '生成中...' : '开始生成'))}
+              </span>
             </Button>
           </div>
         </div>

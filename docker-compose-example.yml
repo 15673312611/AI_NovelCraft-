@@ -1,0 +1,32 @@
+services:
+  # 后端服务
+  backend:
+    image: your-registry/ai_novel-backend:latest
+    container_name: novel-backend
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      # 请修改为你的MySQL服务器地址
+      SPRING_DATASOURCE_URL: jdbc:mysql://your-mysql-host:3306/ai_novel?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&useUnicode=true&characterEncoding=utf8
+      SPRING_DATASOURCE_USERNAME: your_username
+      SPRING_DATASOURCE_PASSWORD: your_password
+    networks:
+      - novel-network
+    restart: unless-stopped
+
+  # 前端服务
+  frontend:
+    image: your-registry/ai_novel-frontend:latest
+    container_name: novel-frontend
+    ports:
+      - "8701:80"
+    depends_on:
+      - backend
+    networks:
+      - novel-network
+    restart: unless-stopped
+
+networks:
+  novel-network:
+    driver: bridge

@@ -19,7 +19,9 @@
       "Bash(git status)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
-      "Bash(ls)"
+      "Bash(ls)",
+      "PowerShell(Get-ChildItem \"D:\\\\code\\\\novel-creation-system\\\\novel-creation-system\" -Depth 3 | Select-Object FullName, PSIsContainer | Where-Object { $_.PSIsContainer } | Select-Object FullName)",
+      "Bash(npx tsc *)"
     ]
   }
 }

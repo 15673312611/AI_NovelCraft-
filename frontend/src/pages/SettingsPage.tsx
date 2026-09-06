@@ -7,6 +7,27 @@ import './SettingsPage.css'
 
 const { Title, Text } = Typography
 
+const toNumber = (value: unknown, fallback = 0): number => {
+	const num = Number(value)
+	return Number.isFinite(num) ? num : fallback
+}
+
+const formatPoint = (value: unknown, precision = 4): string => {
+	return toNumber(value).toFixed(precision)
+}
+
+const getCompatValue = (record: Record<string, any>, camelKey: string, snakeKey: string) => {
+	return record[camelKey] ?? record[snakeKey]
+}
+
+const formatDateTime = (value: unknown): string => {
+	if (!value) {
+		return '-'
+	}
+	const date = new Date(String(value))
+	return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString('zh-CN')
+}
+
 const formatTransactionDescription = (record: CreditTransaction) => {
 	const description = record.description?.trim()
 	if (!description) {
@@ -105,7 +126,7 @@ const SettingsPage: React.FC = () => {
 			dataIndex: 'createdAt',
 			key: 'createdAt',
 			width: 180,
-			render: (val: string) => new Date(val).toLocaleString('zh-CN')
+			render: (val: string, record: CreditTransaction) => formatDateTime(val ?? (record as any).created_at)
 		},
 		{
 			title: '类型',
@@ -132,35 +153,40 @@ const SettingsPage: React.FC = () => {
 			dataIndex: 'amount',
 			key: 'amount',
 			width: 120,
-			render: (val: number) => (
-				<span style={{ color: val >= 0 ? '#52c41a' : '#ff4d4f', fontWeight: 500 }}>
-					{val >= 0 ? '+' : ''}{val.toFixed(4)}
-				</span>
-			)
+			render: (val: number) => {
+				const amount = toNumber(val)
+				return (
+					<span style={{ color: amount >= 0 ? '#52c41a' : '#ff4d4f', fontWeight: 500 }}>
+						{amount >= 0 ? '+' : ''}{formatPoint(amount)}
+					</span>
+				)
+			}
 		},
 		{
 			title: '余额',
 			dataIndex: 'balanceAfter',
 			key: 'balanceAfter',
 			width: 120,
-			render: (val: number) => val.toFixed(4)
+			render: (val: number, record: CreditTransaction) => formatPoint(val ?? (record as any).balance_after)
 		},
 		{
 			title: '模型',
 			dataIndex: 'modelId',
 			key: 'modelId',
 			width: 150,
-			render: (modelId: string) => modelId || '-'
+			render: (modelId: string, record: CreditTransaction) => modelId || (record as any).model_id || '-'
 		},
 		{
 			title: '字数',
 			key: 'tokens',
 			width: 150,
 			render: (_: any, record: CreditTransaction) => {
-				if (record.inputTokens || record.outputTokens) {
+				const inputTokens = toNumber(getCompatValue(record as any, 'inputTokens', 'input_tokens'))
+				const outputTokens = toNumber(getCompatValue(record as any, 'outputTokens', 'output_tokens'))
+				if (inputTokens || outputTokens) {
 					return (
 						<span>
-							入:{record.inputTokens || 0} / 出:{record.outputTokens || 0}
+							入:{inputTokens} / 出:{outputTokens}
 						</span>
 					)
 				}

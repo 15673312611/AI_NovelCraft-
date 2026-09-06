@@ -27,7 +27,7 @@ ehthumbs.db
 Thumbs.db
 
 # Logs
-logs/
+/logs/
 *.log
 *.log.*
 
@@ -73,6 +73,10 @@ buildNumber.properties
 # Database
 *.db
 *.sqlite
+ai_novel_*_mysql_data_*
+ai_novel_*_mysql_data_*/
+*备份*.sql
+*.sql.zip
 
 # Environment variables
 .env
@@ -84,9 +88,30 @@ buildNumber.properties
 # Temporary files
 *.tmp
 *.temp
+.tmp*
+*.tmp*
+.claude/
+.gemini/
+test_regex.go
+
+# Go binaries and build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+**/.gopath/
+**/.go-build/
+**/.gocache/
+**/gocache/
+admin-go/release/
+admin-go/backend/admin-go/
 
 # Text files (prompts, outputs, etc.)
 *.txt
+!backend-go/internal/service/prompts/*.txt
 
 # Configuration files with sensitive data
 application.yml

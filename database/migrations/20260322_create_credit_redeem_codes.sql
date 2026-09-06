@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS `credit_redeem_codes` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `code` VARCHAR(64) NOT NULL COMMENT 'Redeem code',
+  `name` VARCHAR(120) NOT NULL COMMENT 'Redeem code name',
+  `credits` DECIMAL(12,4) NOT NULL DEFAULT 0 COMMENT 'Granted credits',
+  `description` VARCHAR(500) DEFAULT NULL COMMENT 'Description',
+  `status` VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/DISABLED/USED/EXPIRED',
+  `expires_at` DATETIME DEFAULT NULL COMMENT 'Expiration time',
+  `used_by` BIGINT DEFAULT NULL COMMENT 'Most recent user id',
+  `used_at` DATETIME DEFAULT NULL COMMENT 'Most recent redeem time',
+  `used_count` INT NOT NULL DEFAULT 0 COMMENT 'Global usage count',
+  `max_total_uses` INT DEFAULT NULL COMMENT 'Global usage limit, NULL means unlimited',
+  `max_uses_per_user` INT NOT NULL DEFAULT 1 COMMENT 'Per-user usage limit',
+  `created_by` BIGINT DEFAULT NULL COMMENT 'Admin id',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_credit_redeem_codes_code` (`code`),
+  KEY `idx_credit_redeem_codes_status` (`status`),
+  KEY `idx_credit_redeem_codes_expires_at` (`expires_at`),
+  KEY `idx_credit_redeem_codes_used_by` (`used_by`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Redeem codes';

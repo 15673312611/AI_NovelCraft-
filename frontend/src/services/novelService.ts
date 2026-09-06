@@ -21,6 +21,7 @@ export interface Novel {
   wordsPerChapter?: number
   plannedVolumeCount?: number
   totalWordTarget?: number
+  coverImageUrl?: string
 }
 
 interface CreateNovelRequest {

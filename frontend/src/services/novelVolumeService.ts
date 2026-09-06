@@ -27,6 +27,31 @@ export interface VolumeGuidanceRequest {
   userInput: string;
 }
 class NovelVolumeService {
+  private normalizeVolume(raw: any): NovelVolume {
+    const toNumber = (value: unknown, fallback = 0): number => {
+      const parsed = Number(value)
+      return Number.isFinite(parsed) ? parsed : fallback
+    }
+    const chapterStart = toNumber(raw?.chapterStart ?? raw?.chapter_start)
+    const chapterEnd = toNumber(raw?.chapterEnd ?? raw?.chapter_end)
+    const explicitChapterCount = toNumber(raw?.chapterCount ?? raw?.chapter_count)
+
+    return {
+      ...raw,
+      id: String(raw?.id ?? ''),
+      novelId: String(raw?.novelId ?? raw?.novel_id ?? ''),
+      volumeNumber: toNumber(raw?.volumeNumber ?? raw?.volume_number ?? raw?.number),
+      chapterStart,
+      chapterEnd,
+      chapterCount:
+        explicitChapterCount > 0
+          ? explicitChapterCount
+          : chapterEnd >= chapterStart && chapterStart > 0
+          ? chapterEnd - chapterStart + 1
+          : undefined,
+    } as NovelVolume
+  }
+
 
   private unwrapResponse<T>(res: any): T {
     console.log('NovelVolumeService - unwrapResponse 输入:', res);
@@ -55,7 +80,13 @@ class NovelVolumeService {
    */
   async getVolumesByNovelId(novelId: string): Promise<NovelVolume[]> {
     const res = await api.get(`/volumes/novel/${novelId}`);
-    return this.unwrapResponse<NovelVolume[]>(res);
+    const data: any = this.unwrapResponse<any>(res)
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.content)
+      ? data.content
+      : []
+    return list.map((item: any) => this.normalizeVolume(item))
   }
 
   /**
@@ -63,7 +94,8 @@ class NovelVolumeService {
    */
   async getVolumeDetail(volumeId: string): Promise<any> {
     const res = await api.get(`/volumes/detail/${volumeId}`);
-    return this.unwrapResponse<any>(res);
+    const data: any = this.unwrapResponse<any>(res)
+    return data ? this.normalizeVolume(data) : data
   }
 
   /**

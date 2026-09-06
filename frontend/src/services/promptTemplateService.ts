@@ -3,10 +3,13 @@ import api from './api'
 export interface PromptTemplate {
   id: number
   name: string
-  content: string
+  // 列表接口不返回提示词正文；仅在读取本人自定义模板详情时可能存在。
+  content?: string
   type: string
   category: string
   description: string
+  promptKey?: string
+  variables?: string
   isActive: boolean
   isDefault?: boolean
   usageCount: number
@@ -25,6 +28,18 @@ export const getWritingStyleTemplates = async (category?: string): Promise<Promp
     },
   })
   return response.data
+}
+
+const unwrapTemplates = (response: any): PromptTemplate[] => {
+  if (Array.isArray(response)) return response
+  if (Array.isArray(response?.data)) return response.data
+  return []
+}
+
+export const getPromptTemplateByKey = async (promptKey: string): Promise<PromptTemplate | null> => {
+  const response = await api.get('/prompt-templates/public')
+  const templates = unwrapTemplates(response)
+  return templates.find(template => template.promptKey === promptKey) ?? null
 }
 
 /**

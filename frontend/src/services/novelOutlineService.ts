@@ -44,6 +44,7 @@ class NovelOutlineService {
       if (response && response.plotStructure && response.plotStructure.trim()) {
         console.log('[getOutlineByNovelId] 使用 novel_outlines 表数据，status:', response.status);
         return {
+          id: response.id,
           novelId: String(response.novelId || novelId),
           outline: response.plotStructure,
           status: response.status || 'DRAFT',

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useSelector, useDispatch } from 'react-redux'
 import { message, Input, Tooltip, Modal } from 'antd'
+import { CrownFilled, FolderOpenFilled, ToolFilled, UserOutlined } from '@ant-design/icons'
 import { RootState, AppDispatch } from '@/store'
 import { getProfile, logout } from '@/store/slices/authSlice'
 import { 
@@ -20,8 +21,16 @@ import {
   WalletIcon,
   ClockIcon,
   ClipboardDocumentIcon,
-  ChatBubbleLeftRightIcon
+  ChatBubbleOvalLeftEllipsisIcon
 } from '@heroicons/react/24/outline'
+import {
+  HomeIcon as HomeSolidIcon,
+  BookOpenIcon as BookOpenSolidIcon,
+  BoltIcon as BoltSolidIcon,
+  FilmIcon as FilmSolidIcon,
+  SparklesIcon as SparklesSolidIcon,
+  Cog6ToothIcon as CogSolidIcon,
+} from '@heroicons/react/24/solid'
 import { creditService, UserCreditInfo } from '@/services/creditService'
 import NotificationCenter from '@/components/NotificationCenter'
 import RechargeModal from '@/components/RechargeModal'
@@ -32,6 +41,8 @@ type RechargePaymentMessage = {
   payStatus: 'success' | 'fail'
   orderNo?: string
 }
+
+const CONTACT_WECHAT_ID = 'soe303'
 
 const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate()
@@ -44,6 +55,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
   const [redeemCode, setRedeemCode] = useState('')
   const [redeemLoading, setRedeemLoading] = useState(false)
   const [contactModalVisible, setContactModalVisible] = useState(false)
+  const [contactQrLoadFailed, setContactQrLoadFailed] = useState(false)
   const [rechargeModalVisible, setRechargeModalVisible] = useState(false)
 
   useEffect(() => {
@@ -166,6 +178,11 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
     }
   }
 
+  const copyContactWechat = () => {
+    navigator.clipboard.writeText(CONTACT_WECHAT_ID)
+    message.success('客服微信已复制')
+  }
+
   // 兑换码兑换
   const handleRedeem = async () => {
     if (!redeemCode.trim()) {
@@ -196,6 +213,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
     if (path.startsWith('/short-stories')) return '短篇工厂'
     if (path.startsWith('/video-scripts')) return '剧本工厂'
     if (path.startsWith('/ai-')) return 'AI 助手'
+    if (path.startsWith('/book-dissection')) return '拆书工具'
     if (path.startsWith('/profile')) return '个人中心'
     if (path.startsWith('/settings')) return '设置'
     return '工作台'
@@ -221,32 +239,37 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
   }
 
   const navItems = [
-    { name: '首页', path: '/', icon: HomeIcon },
-    { name: '我的小说', path: '/novels', icon: BookOpenIcon },
-    { name: '短篇工厂', path: '/short-stories', icon: BoltIcon },
-    { name: '剧本工厂', path: '/video-scripts', icon: FilmIcon },
+    { name: '首页', path: '/', icon: HomeSolidIcon },
+    { name: '我的小说', path: '/novels', icon: BookOpenSolidIcon },
+    { name: '短篇工厂', path: '/short-stories', icon: BoltSolidIcon },
+    { name: '剧本工厂', path: '/video-scripts', icon: FilmSolidIcon },
   ]
 
   const toolItems = [
-    { name: '生成器', path: '/ai-generators', icon: SparklesIcon },
-    { name: '提示词库', path: '/prompt-library', icon: CommandLineIcon },
+    { name: '生成器', path: '/ai-generators', icon: SparklesSolidIcon },
+    { name: '提示词库', path: '/prompt-library', icon: FolderOpenFilled },
+    { name: '拆书工具', path: '/book-dissection', icon: ToolFilled },
+    // Skill Center 暂时不启用，先隐藏导航入口。
   ]
 
   const sidebarUserItems = [
-    { name: '个人资料', path: '/profile', icon: UserIcon },
-    { name: '设置', path: '/settings', icon: Cog6ToothIcon },
+    { name: '个人资料', path: '/profile', icon: UserOutlined },
+    { name: '设置', path: '/settings', icon: CogSolidIcon },
   ]
 
   const NavItem = ({ item }: { item: any }) => {
-    const isActive = location.pathname === item.path
+    const isActive = item.path === '/'
+      ? location.pathname === '/'
+      : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`)
     return (
-      <div 
+      <button
+        type="button"
         className={`nav-item ${isActive ? 'active' : ''}`}
         onClick={() => navigate(item.path)}
       >
         <item.icon />
         <span>{item.name}</span>
-      </div>
+      </button>
     )
   }
 
@@ -255,8 +278,10 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
       {/* Sidebar */}
       <aside className="modern-sidebar">
         <div className="sidebar-logo">
-          <SparklesIcon style={{ width: 28, height: 28 }} />
-          <span>NovelCraft</span>
+          <span className="sidebar-logo-mark" aria-hidden="true">
+            <SparklesIcon />
+          </span>
+          <span className="sidebar-logo-name">NovelCraft</span>
         </div>
 
         <nav className="sidebar-nav">
@@ -301,14 +326,29 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
             <img 
               src="/img/wx.png" 
               alt="微信二维码" 
+              onError={() => setContactQrLoadFailed(true)}
               style={{ 
                 width: '200px', 
                 height: '200px', 
                 borderRadius: '8px',
-                display: 'block'
+                display: contactQrLoadFailed ? 'none' : 'block'
               }} 
             />
+            {contactQrLoadFailed && (
+              <div className="contact-qr-fallback">
+                <div className="contact-qr-fallback-title">二维码暂时无法加载</div>
+                <div>请手动添加客服微信</div>
+              </div>
+            )}
           </div>
+          <button
+            type="button"
+            className="contact-wechat-id"
+            onClick={copyContactWechat}
+          >
+            <span>客服微信：{CONTACT_WECHAT_ID}</span>
+            <ClipboardDocumentIcon style={{ width: 16, height: 16 }} />
+          </button>
           <div style={{ fontSize: '14px', color: '#64748b', lineHeight: '1.6' }}>
             遇到问题？<br/>
             请添加客服微信获取实时技术支持
@@ -330,10 +370,10 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
       <main className="modern-main">
         <header className="modern-header">
           <div className="header-left">
-            <div className="header-title">
-              <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>NovelCraft</span>
-              <span style={{ color: 'var(--border-color)', margin: '0 4px' }}>/</span>
-              <span>{getPageTitle()}</span>
+            <div className="header-title" aria-label={`当前位置：NovelCraft，${getPageTitle()}`}>
+              <span className="header-product-name">NovelCraft</span>
+              <span className="header-title-separator" aria-hidden="true">/</span>
+              <span className="header-current-page">{getPageTitle()}</span>
             </div>
           </div>
 
@@ -344,7 +384,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
               className="header-recharge-btn"
               onClick={() => setRechargeModalVisible(true)}
             >
-              <WalletIcon style={{ width: 18 }} />
+              <CrownFilled aria-hidden="true" />
               <span>充值</span>
             </button>
 
@@ -352,7 +392,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
               className="header-contact-btn"
               onClick={() => setContactModalVisible(true)}
             >
-              <ChatBubbleLeftRightIcon style={{ width: 18 }} />
+              <ChatBubbleOvalLeftEllipsisIcon style={{ width: 18 }} />
               <span>联系客服</span>
             </button>
             

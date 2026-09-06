@@ -30,6 +30,7 @@ export interface ChapterImportPreviewChapter {
 export interface ChapterImportPreviewResponse {
   fileName?: string
   fileType?: string
+  detectedNovelTitle?: string
   detectedChapterCount: number
   totalWordCount: number
   oversizedCount: number

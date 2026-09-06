@@ -316,6 +316,20 @@
   color: #2563eb;
 }
 
+/* Reference workspace treatment */
+.profile-page-v2 { min-height: 0; padding: 0; background: transparent; }
+.profile-container-v2 { max-width: 1200px; }
+.profile-header-v2 { margin-bottom: 30px; }
+.profile-header-v2 h1 { color: #1e293b; font-size: 32px; letter-spacing: 0; }
+.profile-grid-v2 { gap: 20px; }
+.profile-card-v2 { border-color: rgba(222, 227, 242, 0.9); border-radius: 18px; background: rgba(255, 255, 255, 0.88); box-shadow: 0 8px 22px rgba(30, 41, 59, 0.06); }
+.profile-info-row { border-radius: 10px; background: rgba(245, 246, 255, 0.72); }
+.profile-info-row:hover { background: #f3f1ff; }
+.profile-avatar-v2 { box-shadow: 0 7px 18px rgba(79, 70, 229, 0.24); }
+.profile-submit-btn-v2 { border-radius: 22px !important; background: linear-gradient(135deg, #6366f1, #4f46e5) !important; box-shadow: 0 8px 18px rgba(79, 70, 229, 0.22) !important; }
+.profile-input-v2.ant-input-affix-wrapper-focused, .profile-input-v2:focus { border-color: #818cf8 !important; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1) !important; }
+.profile-tips-v2 { border-radius: 12px; background: rgba(243, 241, 255, 0.76); color: #5b54df; }
+
 /* 响应式 */
 @media (max-width: 900px) {
   .profile-grid-v2 {

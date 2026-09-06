@@ -13,6 +13,11 @@ interface MousePoint {
   t: number
 }
 
+const unwrapCaptchaToken = (response: any): string => {
+  const token = response?.token ?? response?.data?.token
+  return typeof token === 'string' ? token : ''
+}
+
 const ClickCaptcha: React.FC<CaptchaProps> = ({ onSuccess, onClose }) => {
   const [status, setStatus] = useState<'loading' | 'ready' | 'verifying' | 'success' | 'error'>('loading')
   const [token, setToken] = useState('')
@@ -48,7 +53,11 @@ const ClickCaptcha: React.FC<CaptchaProps> = ({ onSuccess, onClose }) => {
     
     try {
       const res: any = await api.post('/auth/email/captcha/token')
-      setToken(res.token)
+      const nextToken = unwrapCaptchaToken(res)
+      if (!nextToken) {
+        throw new Error('验证码初始化失败，请刷新后重试')
+      }
+      setToken(nextToken)
       setStatus('ready')
     } catch (e: any) {
       setErrorMsg(e.message || '加载失败')
@@ -63,6 +72,9 @@ const ClickCaptcha: React.FC<CaptchaProps> = ({ onSuccess, onClose }) => {
     const clickTime = Date.now() - pageLoadTimeRef.current
     
     try {
+      if (!token) {
+        throw new Error('缺少验证token，请重试')
+      }
       await api.post('/auth/email/captcha/verify', {
         token,
         mouseTrack: mouseTrackRef.current,

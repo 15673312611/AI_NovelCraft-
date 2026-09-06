@@ -8,6 +8,7 @@ const GeneratorListPage: React.FC = () => {
   const [generators, setGenerators] = useState<AiGenerator[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeCategory, setActiveCategory] = useState<string>('all');
 
   useEffect(() => {
     loadGenerators();
@@ -28,27 +29,43 @@ const GeneratorListPage: React.FC = () => {
   };
 
   const handleGeneratorClick = (generator: AiGenerator) => {
-    // Chuyển đến trang AI chat với generator ID
     navigate(`/ai-chat?generatorId=${generator.id}`);
   };
 
-  const getIconEmoji = (iconName: string): string => {
-    const iconMap: { [key: string]: string } = {
-      'document': '📄',
-      'document-text': '📝',
-      'cursor-click': '👆',
-      'list-bullet': '📋',
-      'rocket': '🚀',
-      'user': '👤',
-      'light-bulb': '💡',
-      'document-duplicate': '📑',
-      'chat-bubble': '💬',
+  const getVisual = (iconName: string, category: string) => {
+    const iconMap: Record<string, { iconClass: string; decoClass: string }> = {
+      document: { iconClass: 'fa-solid fa-book-atlas', decoClass: 'fa-solid fa-book' },
+      'document-text': { iconClass: 'fa-solid fa-file-pen', decoClass: 'fa-solid fa-pen-nib' },
+      'cursor-click': { iconClass: 'fa-solid fa-hand-pointer', decoClass: 'fa-solid fa-hand-sparkles' },
+      'list-bullet': { iconClass: 'fa-solid fa-list-check', decoClass: 'fa-solid fa-sitemap' },
+      rocket: { iconClass: 'fa-solid fa-rocket', decoClass: 'fa-solid fa-rocket' },
+      user: { iconClass: 'fa-solid fa-user-astronaut', decoClass: 'fa-solid fa-users' },
+      'light-bulb': { iconClass: 'fa-regular fa-lightbulb', decoClass: 'fa-solid fa-lightbulb' },
+      'document-duplicate': { iconClass: 'fa-solid fa-file-lines', decoClass: 'fa-solid fa-align-left' },
+      'chat-bubble': { iconClass: 'fa-solid fa-comment-dots', decoClass: 'fa-solid fa-robot' },
+      image: { iconClass: 'fa-solid fa-wand-magic-sparkles', decoClass: 'fa-solid fa-image' },
     };
-    return iconMap[iconName] || '✨';
+    const toneMap: Record<string, string> = {
+      document: 'purple',
+      'document-text': 'orange',
+      'cursor-click': 'pink',
+      'list-bullet': 'blue',
+      rocket: 'purple',
+      user: 'pink',
+      'light-bulb': 'orange',
+      'document-duplicate': 'blue',
+      'chat-bubble': 'slate',
+      image: 'pink',
+    };
+    return {
+      ...(iconMap[iconName] || { iconClass: 'fa-solid fa-comment-dots', decoClass: 'fa-solid fa-robot' }),
+      tone: toneMap[iconName] || (category === 'general' ? 'slate' : 'purple'),
+    };
   };
 
   const getCategoryLabel = (category: string): string => {
     const categoryMap: { [key: string]: string } = {
+      'visual': '视觉',
       'planning': '规划',
       'writing': '写作',
       'character': '角色',
@@ -57,17 +74,92 @@ const GeneratorListPage: React.FC = () => {
     return categoryMap[category] || category;
   };
 
+  const WorkshopHeader = () => (
+    <div className="workshop-header">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16 }}>
+        <div>
+          <h1 className="workshop-title">
+            <i className="workshop-magic-icon fa-solid fa-hat-wizard" aria-hidden="true" />
+            AI写作工坊
+          </h1>
+          <p className="workshop-subtitle">AI赋能创作，从小说构思、正文撰写到商业封面一站式生成</p>
+        </div>
+
+        {/* 快捷进入封面工坊 */}
+        <button
+          type="button"
+          onClick={() => navigate('/cover-generator')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 20px',
+            background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%)',
+            color: '#ffffff',
+            border: 'none',
+            borderRadius: '14px',
+            cursor: 'pointer',
+            fontWeight: 700,
+            fontSize: '14px',
+            boxShadow: '0 8px 20px rgba(168, 85, 247, 0.35)',
+            transition: 'all 0.3s ease',
+          }}
+          onMouseOver={(e) => {
+            e.currentTarget.style.transform = 'translateY(-2px)';
+            e.currentTarget.style.boxShadow = '0 12px 26px rgba(168, 85, 247, 0.45)';
+          }}
+          onMouseOut={(e) => {
+            e.currentTarget.style.transform = 'translateY(0)';
+            e.currentTarget.style.boxShadow = '0 8px 20px rgba(168, 85, 247, 0.35)';
+          }}
+        >
+          <i className="fa-solid fa-wand-magic-sparkles" />
+          <span>小说封面工坊</span>
+        </button>
+      </div>
+
+      {/* 分类过滤 */}
+      <div style={{ display: 'flex', gap: 8, marginTop: 24, flexWrap: 'wrap' }}>
+        {[
+          { key: 'all', label: '全部工具' },
+          { key: 'visual', label: '🎨 视觉封面' },
+          { key: 'planning', label: '📖 剧情规划' },
+          { key: 'writing', label: '✍️ 正文写作' },
+          { key: 'character', label: '🎭 角色塑造' },
+          { key: 'general', label: '💡 通用灵感' },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setActiveCategory(tab.key)}
+            style={{
+              padding: '6px 16px',
+              borderRadius: '20px',
+              border: '1px solid',
+              borderColor: activeCategory === tab.key ? '#7c3aed' : '#e2e8f0',
+              background: activeCategory === tab.key ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(168, 85, 247, 0.15) 100%)' : '#ffffff',
+              color: activeCategory === tab.key ? '#7c3aed' : '#64748b',
+              fontWeight: activeCategory === tab.key ? 700 : 500,
+              fontSize: '13px',
+              cursor: 'pointer',
+              transition: 'all 0.2s ease',
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   if (loading) {
     return (
       <div className="generator-list-page">
         <div className="generator-container">
-          <div className="generator-header">
-            <h1>ai</h1>
-            <p>让创作更简单</p>
-          </div>
+          <WorkshopHeader />
           <div className="loading-container">
             <div style={{ fontSize: '24px', marginBottom: '16px' }}>✨</div>
-            <div>正在加载生成器...</div>
+            <div>正在加载工坊工具...</div>
           </div>
         </div>
       </div>
@@ -78,10 +170,7 @@ const GeneratorListPage: React.FC = () => {
     return (
       <div className="generator-list-page">
         <div className="generator-container">
-          <div className="generator-header">
-            <h1>ai</h1>
-            <p>让创作更简单</p>
-          </div>
+          <WorkshopHeader />
           <div className="error-container">
             <div style={{ fontSize: '48px', marginBottom: '20px' }}>😔</div>
             <h3>加载失败</h3>
@@ -98,16 +187,6 @@ const GeneratorListPage: React.FC = () => {
                 cursor: 'pointer',
                 fontWeight: '500',
                 fontSize: '15px',
-                transition: 'all 0.3s ease',
-                boxShadow: '0 4px 12px rgba(102, 126, 234, 0.3)',
-              }}
-              onMouseOver={(e) => {
-                e.currentTarget.style.transform = 'translateY(-2px)';
-                e.currentTarget.style.boxShadow = '0 6px 20px rgba(102, 126, 234, 0.4)';
-              }}
-              onMouseOut={(e) => {
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = '0 4px 12px rgba(102, 126, 234, 0.3)';
               }}
             >
               重新加载
@@ -118,50 +197,99 @@ const GeneratorListPage: React.FC = () => {
     );
   }
 
-  if (generators.length === 0) {
-    return (
-      <div className="generator-list-page">
-        <div className="generator-container">
-          <div className="generator-header">
-            <h1>ai</h1>
-            <p>让创作更简单</p>
-          </div>
-          <div className="empty-container">
-            <div style={{ fontSize: '64px', marginBottom: '20px' }}>📝</div>
-            <div>暂无可用的生成器</div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const filteredGenerators = generators.filter((g) => {
+    if (activeCategory === 'all') return true;
+    return g.category === activeCategory;
+  });
+
+  const showCoverCard = activeCategory === 'all' || activeCategory === 'visual';
 
   return (
     <div className="generator-list-page">
       <div className="generator-container">
-        <div className="generator-header">
-          <h1>AI写作工坊</h1>
-          <p>AI赋能创作，让灵感永不枯竭</p>
-        </div>
+        <WorkshopHeader />
 
         <div className="generator-grid">
-          {generators.map((generator) => (
-            <div
-              key={generator.id}
+          {/* 置顶专属卡片：小说封面生成 */}
+          {showCoverCard && (
+            <button
+              type="button"
               className="generator-card"
-              onClick={() => handleGeneratorClick(generator)}
+              onClick={() => navigate('/cover-generator')}
+              style={{
+                background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(253, 244, 255, 0.9) 100%)',
+                border: '1.5px solid rgba(217, 70, 239, 0.35)',
+                boxShadow: '0 8px 24px rgba(217, 70, 239, 0.12)',
+              }}
             >
-              <div className="generator-icon">
-                {getIconEmoji(generator.icon)}
-              </div>
-              <div className="generator-content">
-                <h3>{generator.name}</h3>
-                <p>{generator.description}</p>
-                <span className={`generator-category-badge ${generator.category}`}>
-                  {getCategoryLabel(generator.category)}
+              <i className="generator-card-deco fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+              <span className="generator-card-header">
+                <span
+                  className="generator-icon"
+                  style={{
+                    background: 'linear-gradient(135deg, #ec4899 0%, #a855f7 50%, #6366f1 100%)',
+                    boxShadow: '0 6px 16px rgba(236, 72, 153, 0.35)',
+                  }}
+                >
+                  <i className="fa-solid fa-paintbrush" aria-hidden="true" />
                 </span>
-              </div>
-            </div>
-          ))}
+                <span
+                  style={{
+                    background: 'linear-gradient(135deg, #ec4899 0%, #a855f7 100%)',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.5px',
+                  }}
+                >
+                  NEW 热门
+                </span>
+              </span>
+              <span className="generator-content">
+                <strong style={{ color: '#9333ea' }}>小说封面生成</strong>
+                <span>输入小说名称与简介，一键批量生成商业级精美小说封面，支持多风格与多模型</span>
+              </span>
+              <span className="generator-card-footer">
+                <span
+                  className="generator-category-badge"
+                  style={{ background: '#fdf4ff', color: '#d946ef', fontWeight: 700 }}
+                >
+                  视觉设计
+                </span>
+              </span>
+            </button>
+          )}
+
+          {filteredGenerators.map((generator) => {
+            const visual = getVisual(generator.icon, generator.category);
+            return (
+              <button
+                key={generator.id}
+                type="button"
+                className="generator-card"
+                onClick={() => handleGeneratorClick(generator)}
+              >
+                <i className={`generator-card-deco ${visual.decoClass}`} aria-hidden="true" />
+                <span className="generator-card-header">
+                  <span className={`generator-icon tone-${visual.tone}`}>
+                    <i className={visual.iconClass} aria-hidden="true" />
+                  </span>
+                </span>
+                <span className="generator-content">
+                  <strong>{generator.name}</strong>
+                  <span>{generator.description}</span>
+                </span>
+                <span className="generator-card-footer">
+                  <span className={`generator-category-badge ${generator.category}`}>
+                    {getCategoryLabel(generator.category)}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -169,4 +297,3 @@ const GeneratorListPage: React.FC = () => {
 };
 
 export default GeneratorListPage;
-

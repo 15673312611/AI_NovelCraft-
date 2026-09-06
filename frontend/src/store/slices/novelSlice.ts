@@ -10,6 +10,7 @@ interface Novel {
   creationStage?: string  // 创作阶段：OUTLINE_PENDING, OUTLINE_CONFIRMED, VOLUMES_GENERATED, DETAILED_OUTLINE_GENERATED, WRITING_IN_PROGRESS, WRITING_COMPLETED
   wordCount: number
   chapterCount: number
+  coverImageUrl?: string
   createdAt: string
   updatedAt: string
 }

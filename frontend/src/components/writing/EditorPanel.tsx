@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react'
 import { message, Modal, Input, Button, Spin } from 'antd'
-import { SearchOutlined, FormOutlined, HighlightOutlined, BarChartOutlined, BulbOutlined, FileTextOutlined, HistoryOutlined, SafetyCertificateOutlined, DeleteOutlined, FontSizeOutlined, AppstoreOutlined } from '@ant-design/icons'
+import { SearchOutlined, FormOutlined, HighlightOutlined, BarChartOutlined, BulbOutlined, FileTextOutlined, HistoryOutlined, SafetyCertificateOutlined, DeleteOutlined, FontSizeOutlined, AppstoreOutlined, UndoOutlined, RedoOutlined } from '@ant-design/icons'
 import type { NovelDocument } from '@/services/documentService'
 import rewriteService from '@/services/rewriteService'
 import aiService from '@/services/aiService'
@@ -9,6 +9,17 @@ import api from '@/services/api'
 import { checkAIConfig, AI_CONFIG_ERROR_MESSAGE } from '@/utils/aiRequest'
 import './EditorPanel.css'
 
+type ContentHistoryMode = 'typing' | 'replace' | 'transaction'
+
+type ContentHistorySnapshot = {
+  content: string
+  selectionStart: number
+  selectionEnd: number
+}
+
+const MAX_CONTENT_HISTORY_ENTRIES = 50
+const TYPING_HISTORY_GROUP_WINDOW = 700
+
 
 export interface EditorPanelProps {
   document?: NovelDocument | null
@@ -16,13 +27,18 @@ export interface EditorPanelProps {
   onChangeContent: (content: string) => void
   onSave?: (document: NovelDocument) => Promise<void>
   onTitleChange?: (title: string) => void
-  onShowOutline?: () => void
+  onShowNovelOutline?: () => void
   onShowVolumeOutline?: () => void
   onShowVolumePlanning?: () => void
   onShowSummary?: () => void
   onShowHistory?: () => void
   onReviewManuscript?: () => void
   onRemoveAITrace?: () => void
+  onContinueFromPosition?: (request: {
+    position: number
+    prefix: string
+    suffix: string
+  }) => void
   lastSaveTime?: string
   isSaving?: boolean
   chapterNumber?: number | null
@@ -33,13 +49,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   loading = false,
   onChangeContent,
   onSave: _onSave,
-  onShowOutline,
+  onShowNovelOutline,
   onShowHistory,
   onShowVolumeOutline,
   onShowVolumePlanning,
   onShowSummary,
   onReviewManuscript,
   onRemoveAITrace,
+  onContinueFromPosition,
   onTitleChange,
   lastSaveTime,
   isSaving = false,
@@ -83,6 +100,31 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   const [matches, setMatches] = useState<Array<{ start: number; end: number }>>([])
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [searchPanelPosition, setSearchPanelPosition] = useState({ top: 0, left: 0 })
+  const [contextMenu, setContextMenu] = useState<{
+    top: number
+    left: number
+    position: number
+    prefix: string
+    suffix: string
+  } | null>(null)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
+  const historyCurrentRef = useRef<ContentHistorySnapshot>({
+    content: '',
+    selectionStart: 0,
+    selectionEnd: 0,
+  })
+  const historyPastRef = useRef<ContentHistorySnapshot[]>([])
+  const historyFutureRef = useRef<ContentHistorySnapshot[]>([])
+  const historyDocumentIdRef = useRef<number | null | undefined>(undefined)
+  const historyLastEditRef = useRef<{
+    mode: ContentHistoryMode
+    timestamp: number
+    transactionId?: number
+  } | null>(null)
+  const historyTransactionSequenceRef = useRef(0)
+  const activeHistoryTransactionRef = useRef<number | null>(null)
+  const [canUndo, setCanUndo] = useState(false)
+  const [canRedo, setCanRedo] = useState(false)
 
   // AI纠错相关状态
   const [proofreadModalVisible, setProofreadModalVisible] = useState(false)
@@ -106,9 +148,157 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   const [isAnalyzingSuggestions, setIsAnalyzingSuggestions] = useState(false)
   const [suggestions, setSuggestions] = useState<Array<SmartSuggestion & { applied?: boolean }>>([])
 
+  const syncHistoryControls = () => {
+    setCanUndo(historyPastRef.current.length > 0)
+    setCanRedo(historyFutureRef.current.length > 0)
+  }
+
+  const resetContentHistory = (nextContent: string) => {
+    historyCurrentRef.current = {
+      content: nextContent,
+      selectionStart: 0,
+      selectionEnd: 0,
+    }
+    historyPastRef.current = []
+    historyFutureRef.current = []
+    historyLastEditRef.current = null
+    activeHistoryTransactionRef.current = null
+    syncHistoryControls()
+  }
+
+  const beginContentHistoryTransaction = () => {
+    const transactionId = historyTransactionSequenceRef.current + 1
+    historyTransactionSequenceRef.current = transactionId
+    activeHistoryTransactionRef.current = transactionId
+    historyLastEditRef.current = null
+    return transactionId
+  }
+
+  const endContentHistoryTransaction = (transactionId: number) => {
+    if (activeHistoryTransactionRef.current === transactionId) {
+      activeHistoryTransactionRef.current = null
+      historyLastEditRef.current = null
+    }
+  }
+
+  const commitEditorContent = (nextContent: string, mode: ContentHistoryMode = 'replace') => {
+    const textarea = textareaRef.current
+    const current = {
+      ...historyCurrentRef.current,
+      selectionStart: Math.min(
+        textarea?.selectionStart ?? historyCurrentRef.current.selectionStart,
+        historyCurrentRef.current.content.length,
+      ),
+      selectionEnd: Math.min(
+        textarea?.selectionEnd ?? historyCurrentRef.current.selectionEnd,
+        historyCurrentRef.current.content.length,
+      ),
+    }
+    if (nextContent === current.content) return
+
+    const now = Date.now()
+    const lastEdit = historyLastEditRef.current
+    const transactionId = activeHistoryTransactionRef.current
+    const shouldMergeTyping =
+      mode === 'typing'
+      && lastEdit?.mode === 'typing'
+      && now - lastEdit.timestamp <= TYPING_HISTORY_GROUP_WINDOW
+    const shouldMergeTransaction =
+      mode === 'transaction'
+      && transactionId !== null
+      && lastEdit?.mode === 'transaction'
+      && lastEdit.transactionId === transactionId
+
+    if (!shouldMergeTyping && !shouldMergeTransaction) {
+      historyPastRef.current = [...historyPastRef.current, current].slice(-MAX_CONTENT_HISTORY_ENTRIES)
+      historyFutureRef.current = []
+    }
+
+    historyCurrentRef.current = {
+      ...current,
+      content: nextContent,
+    }
+    historyLastEditRef.current = {
+      mode,
+      timestamp: now,
+      ...(mode === 'transaction' && transactionId !== null ? { transactionId } : {}),
+    }
+    syncHistoryControls()
+    setContent(nextContent)
+    onChangeContent(nextContent)
+  }
+
+  const restoreHistorySnapshot = (snapshot: ContentHistorySnapshot) => {
+    historyCurrentRef.current = snapshot
+    historyLastEditRef.current = null
+    activeHistoryTransactionRef.current = null
+    syncHistoryControls()
+    setContent(snapshot.content)
+    onChangeContent(snapshot.content)
+    setSelectionInfo(null)
+    setShowPolishButton(false)
+
+    window.setTimeout(() => {
+      const textarea = textareaRef.current
+      if (!textarea) return
+      const start = Math.max(0, Math.min(snapshot.selectionStart, snapshot.content.length))
+      const end = Math.max(start, Math.min(snapshot.selectionEnd, snapshot.content.length))
+      textarea.focus()
+      textarea.setSelectionRange(start, end)
+    }, 0)
+  }
+
+  const handleUndo = () => {
+    const past = historyPastRef.current
+    if (past.length === 0) return
+
+    const previous = past[past.length - 1]
+    historyPastRef.current = past.slice(0, -1)
+    historyFutureRef.current = [historyCurrentRef.current, ...historyFutureRef.current]
+      .slice(0, MAX_CONTENT_HISTORY_ENTRIES)
+    restoreHistorySnapshot(previous)
+  }
+
+  const handleRedo = () => {
+    const future = historyFutureRef.current
+    if (future.length === 0) return
+
+    const next = future[0]
+    historyFutureRef.current = future.slice(1)
+    historyPastRef.current = [...historyPastRef.current, historyCurrentRef.current]
+      .slice(-MAX_CONTENT_HISTORY_ENTRIES)
+    restoreHistorySnapshot(next)
+  }
+
   useEffect(() => {
+    const documentId = document?.id ?? null
+    const nextContent = document?.content || ''
+
+    if (historyDocumentIdRef.current !== documentId) {
+      historyDocumentIdRef.current = documentId
+      resetContentHistory(nextContent)
+    } else if (nextContent !== historyCurrentRef.current.content) {
+      // A chapter can first arrive without正文 and be hydrated later, or be
+      // replaced by the chapter generator outside this component. Treat an
+      // empty-to-generated hydration as a new baseline so Ctrl+Z cannot erase
+      // the original generated chapter back to an empty string.
+      if (historyCurrentRef.current.content === '' && nextContent.trim() !== '') {
+        resetContentHistory(nextContent)
+      } else {
+        historyPastRef.current = [...historyPastRef.current, historyCurrentRef.current]
+          .slice(-MAX_CONTENT_HISTORY_ENTRIES)
+        historyFutureRef.current = []
+        historyCurrentRef.current = {
+          ...historyCurrentRef.current,
+          content: nextContent,
+        }
+        historyLastEditRef.current = null
+        syncHistoryControls()
+      }
+    }
+
     if (document) {
-      setContent(document.content || '')
+      setContent(nextContent)
       // 切换章节时重新测量标题宽度
       setTimeout(() => measureTitleWidth(document.title || ''), 0)
     } else {
@@ -119,12 +309,41 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     setPolishModalVisible(false)
     setPolishInstructions('')
     setPolishResult(null)
+    setContextMenu(null)
   }, [document])
+
+  useEffect(() => {
+    if (!contextMenu) return
+
+    const closeContextMenu = (event: MouseEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) {
+        setContextMenu(null)
+      }
+    }
+    const closeOnKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setContextMenu(null)
+      }
+    }
+    const closeOnScroll = () => setContextMenu(null)
+    const closeOnResize = () => setContextMenu(null)
+
+    window.document.addEventListener('mousedown', closeContextMenu)
+    window.document.addEventListener('scroll', closeOnScroll, true)
+    window.addEventListener('resize', closeOnResize)
+    window.document.addEventListener('keydown', closeOnKeyDown)
+
+    return () => {
+      window.document.removeEventListener('mousedown', closeContextMenu)
+      window.document.removeEventListener('scroll', closeOnScroll, true)
+      window.removeEventListener('resize', closeOnResize)
+      window.document.removeEventListener('keydown', closeOnKeyDown)
+    }
+  }, [contextMenu])
 
   const handleContentChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const newContent = e.target.value
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent, 'typing')
     setSelectionInfo(null)
     setShowPolishButton(false)
   }
@@ -203,6 +422,29 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     updateSelection()
   }
 
+  const handleEditorContextMenu = (event: React.MouseEvent<HTMLTextAreaElement>) => {
+    if (!onContinueFromPosition || loading) {
+      return
+    }
+
+    event.preventDefault()
+    const textarea = event.currentTarget
+    const start = textarea.selectionStart ?? 0
+    const end = textarea.selectionEnd ?? start
+    const position = Math.max(start, end)
+    const currentContent = textarea.value
+    const menuWidth = 220
+    const menuHeight = 92
+
+    setContextMenu({
+      top: Math.min(event.clientY, Math.max(8, window.innerHeight - menuHeight - 8)),
+      left: Math.min(event.clientX, Math.max(8, window.innerWidth - menuWidth - 8)),
+      position,
+      prefix: currentContent.slice(0, position),
+      suffix: currentContent.slice(position),
+    })
+  }
+
   const handlePolishSubmit = async () => {
     if (!selectionInfo) {
       message.warning('请重新选中需要润色的内容')
@@ -263,6 +505,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     const finalRequirements = userReq ? `${baseRule}\n修改要求：${userReq}` : baseRule
 
     setIsSmartEditing(true)
+    const historyTransactionId = beginContentHistoryTransaction()
     try {
       let accumulated = ''
 
@@ -275,8 +518,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         },
         (chunk) => {
           accumulated += chunk
-          setContent(accumulated)
-          onChangeContent(accumulated)
+          commitEditorContent(accumulated, 'transaction')
         },
         (errorMessage) => {
           message.error(errorMessage || '智能修改失败')
@@ -285,8 +527,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         () => {
           setIsSmartEditing(false)
           if (accumulated.trim()) {
-            setContent(accumulated)
-            onChangeContent(accumulated)
+            commitEditorContent(accumulated, 'transaction')
             message.success('智能修改完成')
           } else {
             message.warning('AI未返回修改结果')
@@ -298,6 +539,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       console.error('AI智能修改失败:', error)
       message.error(error?.message || '智能修改失败，请稍后重试')
       setIsSmartEditing(false)
+    } finally {
+      endContentHistoryTransaction(historyTransactionId)
     }
   }
 
@@ -312,8 +555,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     const { start, end } = selectionInfo
     const replaced = content.substring(0, start) + polishResult + content.substring(end)
-    setContent(replaced)
-    onChangeContent(replaced)
+    commitEditorContent(replaced)
 
     const newEnd = start + polishResult.length
     setSelectionInfo({ start, end: newEnd, text: polishResult })
@@ -450,8 +692,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       corrected +
       content.substring(actualPosition + original.length)
 
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent)
 
     const newErrors = [...proofreadErrors]
     newErrors[index] = { ...error, applied: true }
@@ -489,8 +730,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     }
 
     if (appliedCount > 0) {
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
 
       // 标记所有为已应用
       const newErrors = proofreadErrors.map(err => ({ ...err, applied: true }))
@@ -612,8 +852,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       newContent = content.substring(0, actualPosition) + suggested + content.substring(actualPosition)
     }
 
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent)
 
     const newSuggestions = [...suggestions]
     newSuggestions[index] = { ...suggestion, applied: true }
@@ -667,8 +906,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     }
 
     if (appliedCount > 0) {
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
 
       // 标记所有为已应用
       const newSuggestions = suggestions.map(sug => ({ ...sug, applied: true }))
@@ -734,6 +972,18 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.ctrlKey || e.metaKey) {
       switch (e.key.toLowerCase()) {
+        case 'z':
+          e.preventDefault()
+          if (e.shiftKey) {
+            handleRedo()
+          } else {
+            handleUndo()
+          }
+          break
+        case 'y':
+          e.preventDefault()
+          handleRedo()
+          break
         case 'f':
           e.preventDefault()
           {
@@ -774,8 +1024,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     const selectedText = content.substring(start, end)
     const newText = content.substring(0, start) + before + selectedText + after + content.substring(end)
 
-    setContent(newText)
-    onChangeContent(newText)
+    commitEditorContent(newText)
 
     // 恢复光标位置
     setTimeout(() => {
@@ -846,13 +1095,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       ).join('\n')
 
       const newContent = content.substring(0, start) + indentedText + content.substring(end)
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
     } else {
       // 在光标位置插入段落缩进
       const newContent = content.substring(0, start) + '　　' + content.substring(start)
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
       // 设置光标位置
       setTimeout(() => {
         textarea.selectionStart = textarea.selectionEnd = start + 2
@@ -872,8 +1119,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     if (selectedText) {
       const dialogText = `"${selectedText}"`
       const newContent = content.substring(0, start) + dialogText + content.substring(end)
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
       setTimeout(() => {
         textarea.selectionStart = textarea.selectionEnd = start + dialogText.length
         textarea.focus()
@@ -881,8 +1127,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     } else {
       const dialogText = '""'
       const newContent = content.substring(0, start) + dialogText + content.substring(start)
-      setContent(newContent)
-      onChangeContent(newContent)
+      commitEditorContent(newContent)
       setTimeout(() => {
         textarea.selectionStart = textarea.selectionEnd = start + 1
         textarea.focus()
@@ -896,8 +1141,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     const start = textarea.selectionStart
     const newContent = content.substring(0, start) + '\n\n　　' + content.substring(start)
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent)
     setTimeout(() => {
       textarea.selectionStart = textarea.selectionEnd = start + 3
       textarea.focus()
@@ -918,8 +1162,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         const selected = source.substring(start, end)
         const formatted = formatChineseSentences(selected)
         const newContent = source.substring(0, start) + formatted + source.substring(end)
-        setContent(newContent)
-        onChangeContent(newContent)
+        commitEditorContent(newContent)
         setTimeout(() => {
           textarea.selectionStart = start
           textarea.selectionEnd = start + formatted.length
@@ -927,16 +1170,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         }, 0)
       } else {
         const formatted = formatChineseSentences(source)
-        setContent(formatted)
-        onChangeContent(formatted)
+        commitEditorContent(formatted)
         setTimeout(() => {
           textarea.focus()
         }, 0)
       }
     } else {
       const formatted = formatChineseSentences(source)
-      setContent(formatted)
-      onChangeContent(formatted)
+      commitEditorContent(formatted)
     }
     message.success('格式化完成')
   }
@@ -1145,8 +1386,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     if (matches.length === 0) return
     const match = matches[currentMatchIndex]
     const newContent = content.substring(0, match.start) + replaceText + content.substring(match.end)
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent)
 
     // 重新搜索
     setTimeout(() => handleSearch(), 100)
@@ -1162,8 +1402,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       newContent = newContent.substring(0, match.start) + replaceText + newContent.substring(match.end)
     }
 
-    setContent(newContent)
-    onChangeContent(newContent)
+    commitEditorContent(newContent)
     setMatches([])
     setCurrentMatchIndex(0)
     message.success(`已替换 ${matches.length} 处`)
@@ -1355,7 +1594,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
                 <DeleteOutlined />
                 <span>AI消痕</span>
               </button>
-              <button className="outline-btn" onClick={onShowOutline}>
+              <button className="outline-btn" onClick={onShowNovelOutline}>
                 <FileTextOutlined style={{ marginRight: 4, fontSize: 13 }} />
                 <span>大纲</span>
               </button>
@@ -1381,6 +1620,30 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
             <div className="toolbar-label">
               <FormOutlined style={{ marginRight: 6 }} />
               格式工具
+            </div>
+            <div className="editor-history-actions" aria-label="编辑历史">
+              <button
+                type="button"
+                className="format-btn editor-history-btn"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title="撤销（Ctrl+Z）"
+                aria-label="撤销（Ctrl+Z）"
+              >
+                <UndoOutlined />
+                <span>撤销</span>
+              </button>
+              <button
+                type="button"
+                className="format-btn editor-history-btn"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title="重做（Ctrl+Y 或 Ctrl+Shift+Z）"
+                aria-label="重做（Ctrl+Y 或 Ctrl+Shift+Z）"
+              >
+                <RedoOutlined />
+                <span>重做</span>
+              </button>
             </div>
             <button className="format-btn" onClick={handleIndent}>段落缩进</button>
             <button className="format-btn" onClick={handleDialogQuote}>对话引号</button>
@@ -1519,13 +1782,41 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
               onKeyUp={handleKeyUp}
               onMouseUp={handleMouseUp}
               onSelect={handleSelect}
-              placeholder="在此输入内容，支持 Markdown 格式...&#10;&#10;例如：&#10;# 标题&#10;**粗体** *斜体*&#10;- 列表项&#10;&#10;快捷键：Ctrl+B 粗体，Ctrl+I 斜体，Ctrl+K 链接"
+              onContextMenu={handleEditorContextMenu}
+              placeholder="在此输入内容，支持 Markdown 格式...&#10;&#10;例如：&#10;# 标题&#10;**粗体** *斜体*&#10;- 列表项&#10;&#10;快捷键：Ctrl+B 粗体，Ctrl+I 斜体，Ctrl+K 链接，Ctrl+Z 撤销，Ctrl+Y / Ctrl+Shift+Z 重做"
               spellCheck={false}
             />
             {/* 文本覆盖层 - 显示选中文本和按钮 */}
             <div ref={overlayRef} className="editor-overlay">
               {renderOverlayContent()}
             </div>
+            {contextMenu && onContinueFromPosition && (
+              <div
+                ref={contextMenuRef}
+                className="editor-context-menu"
+                style={{ top: contextMenu.top, left: contextMenu.left }}
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <div className="editor-context-menu-label">正文操作</div>
+                <button
+                  type="button"
+                  className="editor-context-menu-action"
+                  onClick={() => {
+                    const target = contextMenu
+                    setContextMenu(null)
+                    onContinueFromPosition({
+                      position: target.position,
+                      prefix: target.prefix,
+                      suffix: target.suffix,
+                    })
+                  }}
+                >
+                  <FormOutlined />
+                  <span>从这里续写</span>
+                  <span className="editor-context-menu-arrow">›</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       ) : (

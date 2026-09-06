@@ -1,8 +1,18 @@
 import axios, { AxiosRequestConfig, AxiosResponse } from 'axios'
 import { formatErrorMessage } from '@/utils/errorHandler'
+import { expireAuthSession } from './authSession'
 
 const TOKEN_STORAGE_KEY = 'token'
 const RENEWED_TOKEN_HEADER = 'x-auth-token'
+
+// These endpoints must remain usable with an expired/stale browser token.
+// Some deployments reject an invalid Authorization header before reaching the
+// public handler, which otherwise makes registration impossible after a token
+// expires.
+const isPublicAuthUrl = (url = '') => {
+  const path = url.split('?')[0]
+  return /\/auth\/(login|register|email(?:\/|$)|wechat(?:\/|$))/.test(path)
+}
 
 type ApiClient = {
   get: <T = any>(url: string, config?: AxiosRequestConfig) => Promise<T>
@@ -28,7 +38,7 @@ const api: ApiClient = (axios.create({
 api.interceptors.request.use(
   (config: any) => {
     const token = localStorage.getItem(TOKEN_STORAGE_KEY)
-    if (token && config.headers) {
+    if (token && config.headers && !isPublicAuthUrl(config.url || '')) {
       config.headers.Authorization = `Bearer ${token}`
     }
     return config
@@ -45,7 +55,14 @@ api.interceptors.response.use(
     if (renewedToken) {
       localStorage.setItem(TOKEN_STORAGE_KEY, renewedToken)
     }
-    return response.data
+    const payload: any = response.data
+    const businessCode = payload ? Number(payload.code) : 0
+    if (payload && Number.isFinite(businessCode) && businessCode >= 400) {
+      const businessError: any = new Error(payload.message || '请求失败')
+      businessError.response = { status: businessCode, data: payload }
+      return Promise.reject(businessError)
+    }
+    return payload
   },
   (error: any) => {
     if (error.response) {
@@ -57,12 +74,12 @@ api.interceptors.response.use(
 
       switch (status) {
         case 401:
-          // 只有在不是登录/注册页面时才自动跳转
-          if (!window.location.pathname.includes('/login') && 
-              !window.location.pathname.includes('/register')) {
+          // Decide from the failed API, not the current page. A stale token on
+          // the register page must not be sent to public email endpoints, but a
+          // protected request should still clear that token immediately.
+          if (!isPublicAuthUrl(error.config?.url || '')) {
             console.error('认证失败，请重新登录')
-            localStorage.removeItem(TOKEN_STORAGE_KEY)
-            window.location.href = '/login'
+            expireAuthSession()
           }
           break
         case 403:

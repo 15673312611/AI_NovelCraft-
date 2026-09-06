@@ -159,11 +159,12 @@ export const generateVolumeChapterOutlines = async (
 }
 
 /**
- * 重新生成“下一批”细纲（仅覆盖未写正文的章节范围）。
+ * 重新生成指定范围的细纲。仅更新细纲，不会改动已写正文。
  */
 export const regenerateVolumeChapterOutlines = async (
   volumeId: number,
-  count?: number,
+  startInVolume: number,
+  endInVolume: number,
   model?: string,
   userRequirement?: string
 ): Promise<{
@@ -173,9 +174,9 @@ export const regenerateVolumeChapterOutlines = async (
   batchStartInVolume?: number
   batchEndInVolume?: number
 }> => {
-  const body: any = {}
-  if (typeof count === 'number' && Number.isFinite(count)) {
-    body.count = count
+  const body: any = {
+    startInVolume,
+    endInVolume,
   }
   const trimmedRequirement = userRequirement?.trim()
   if (trimmedRequirement) {

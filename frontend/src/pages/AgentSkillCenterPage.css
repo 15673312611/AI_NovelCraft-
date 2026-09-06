@@ -1,0 +1,95 @@
+.agent-skill-center-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.agent-skill-center-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 24px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #f8fbff 0%, #ffffff 100%);
+}
+
+.agent-skill-center-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.agent-skill-center-subtitle {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #64748b;
+  line-height: 1.6;
+}
+
+.agent-skill-center-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agent-skill-center-section-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.agent-skill-center-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.agent-skill-center-card {
+  border-radius: 8px;
+}
+
+.agent-skill-center-desc {
+  min-height: 44px;
+  color: #475569;
+}
+
+.agent-skill-center-meta,
+.agent-skill-center-row,
+.agent-skill-center-switches,
+.agent-skill-center-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.agent-skill-center-row {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.agent-skill-center-loading {
+  padding: 24px;
+  color: #64748b;
+}
+
+.agent-skill-center-drawer-actions {
+  justify-content: flex-end;
+  margin-top: 24px;
+}
+
+@media (max-width: 960px) {
+  .agent-skill-center-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-skill-center-hero {
+    flex-direction: column;
+  }
+}

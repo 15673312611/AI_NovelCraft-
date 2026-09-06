@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Modal, Button, Tag, message, Spin, Alert } from 'antd'
-import { CheckCircleOutlined } from '@ant-design/icons'
+import { Modal, Button, message, Spin, Alert } from 'antd'
+import { AlipayCircleOutlined, ArrowRightOutlined, CheckOutlined, CloseOutlined, EditOutlined, SafetyCertificateOutlined, WalletOutlined, WechatOutlined } from '@ant-design/icons'
 import { creditService, CreditPackage, RechargeConfig, RechargeOrder, RechargePayType } from '@/services/creditService'
 import './RechargeModal.css'
 
@@ -206,6 +206,19 @@ const RechargeModal: React.FC<RechargeModalProps> = ({ visible, onCancel, onSucc
   }
 
   const availablePayTypes = config?.supportedPayTypes || []
+  const selectedPackage = packages.find(item => item.id === selectedPackageId) || null
+
+  const formatCredits = (credits?: number) => {
+    const value = Number(credits || 0)
+    if (value >= 10000) return `${(value / 10000).toFixed(value % 10000 === 0 ? 0 : 1)}万`
+    return value.toLocaleString()
+  }
+
+  const getPaymentIcon = (type: RechargePayType) => {
+    if (type === 'alipay') return <AlipayCircleOutlined />
+    if (type === 'wxpay') return <WechatOutlined />
+    return <WalletOutlined />
+  }
 
   return (
     <Modal
@@ -213,105 +226,91 @@ const RechargeModal: React.FC<RechargeModalProps> = ({ visible, onCancel, onSucc
       open={visible}
       onCancel={onCancel}
       footer={null}
-      width={720}
+      width={1080}
       centered
       className="pro-recharge-modal"
+      closeIcon={<CloseOutlined />}
     >
-      <div className="pro-recharge-content">
-        <div className="pro-recharge-header">
-          <h2>充值中心</h2>
-          <p>选择字数包并完成在线支付</p>
-        </div>
+      <div className="recharge-shell">
+        <div className="recharge-accent-bar" aria-hidden="true"><span /><span /><span /></div>
+        <div className="recharge-layout">
+          <aside className="recharge-aside">
+            <div className="recharge-aside-mark"><EditOutlined /></div>
+            <h2>给下一章，<br />留出更多<em>可能</em></h2>
+            <p>每一个字数包，都是你笔下世界继续生长的空间。</p>
+            <div className="recharge-paper-stack" aria-hidden="true">
+              <div className="recharge-paper recharge-paper-one" />
+              <div className="recharge-paper recharge-paper-two"><span>NC.</span></div>
+            </div>
+            <div className="recharge-aside-footer"><SafetyCertificateOutlined /><span>支付加密保护 · 字数实时到账</span></div>
+          </aside>
 
-        {loading ? (
-          <div className="loading-container">
-            <Spin size="large" />
-          </div>
-        ) : (
-          <>
-            {!config?.enabled && (
-              <Alert
-                type="warning"
-                showIcon
-                message={config?.reason || '在线充值未开启'}
-                style={{ marginBottom: 16 }}
-              />
-            )}
+          <main className="recharge-main">
+            <header className="recharge-heading">
+              <div className="recharge-eyebrow">充值中心</div>
+              <h1>选择你的创作字数</h1>
+              <p>一次购买，永久有效。未使用字数不会过期。</p>
+            </header>
 
-            <div className="packages-grid">
-              {packages.map(pkg => (
-                <div
-                  key={pkg.id}
-                  className={`package-card ${selectedPackageId === pkg.id ? 'selected' : ''}`}
-                  onClick={() => setSelectedPackageId(pkg.id)}
-                >
-                  <div className="package-header">
-                    <div className="package-name">{pkg.name}</div>
-                    {pkg.sortOrder === 1 && <Tag color="gold">热门</Tag>}
+            {loading ? (
+              <div className="recharge-loading-state"><Spin size="large" /></div>
+            ) : (
+              <>
+                {!config?.enabled && <Alert type="warning" showIcon message={config?.reason || '在线充值未开启'} className="recharge-alert" />}
+
+                <div className="recharge-plan-list" role="radiogroup" aria-label="充值套餐">
+                  {packages.map((pkg, index) => {
+                    const selected = selectedPackageId === pkg.id
+                    return (
+                      <button
+                        key={pkg.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`recharge-plan ${selected ? 'selected' : ''}`}
+                        onClick={() => setSelectedPackageId(pkg.id)}
+                      >
+                        <span className="recharge-plan-topline">
+                          <span className="recharge-plan-name">{pkg.name}</span>
+                          {index > 0 && <span className="recharge-plan-badge">{index === packages.length - 1 ? '最划算' : '推荐'}</span>}
+                          <span className="recharge-plan-check"><CheckOutlined /></span>
+                        </span>
+                        <span className="recharge-word-count">{formatCredits(pkg.credits)}<small>字</small></span>
+                        <span className="recharge-plan-price"><sup>¥</sup>{pkg.price}</span>
+                        <span className="recharge-plan-desc">{pkg.description || '官方字数包套餐'}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <section className="recharge-purchase-panel">
+                  <div className="recharge-payment-row">
+                    <div className="recharge-payment-label"><strong>支付方式</strong><span>选择后将打开安全支付页面</span></div>
+                    <div className="recharge-payment-options" role="radiogroup" aria-label="支付方式">
+                      {availablePayTypes.map(type => (
+                        <button key={type} type="button" role="radio" aria-checked={payType === type} className={`recharge-payment-option ${payType === type ? 'active' : ''}`} onClick={() => setPayType(type)}>
+                          {getPaymentIcon(type)}<span>{payTypeLabel[type] || type}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="package-credits">
-                    <span className="amount">{(pkg.credits / 10000).toFixed(0)}</span>
-                    <span className="unit"> 万字</span>
-                  </div>
-                  <div className="package-price">
-                    <span className="currency">¥</span>
-                    <span className="value">{pkg.price}</span>
-                  </div>
-                  <div className="package-desc">{pkg.description || '官方字数包套餐'}</div>
-                  {selectedPackageId === pkg.id && (
-                    <div className="selected-badge">
-                      <CheckCircleOutlined />
+
+                  {currentOrder && (
+                    <div className="recharge-order-status">
+                      <div><strong>当前订单: {currentOrder.orderNo}</strong><span>状态: {getStatusText(currentOrder.status)}{currentOrder.expiredAt ? `，过期时间: ${new Date(currentOrder.expiredAt).toLocaleString('zh-CN')}` : ''}</span></div>
+                      <Button loading={checking} onClick={() => checkOrderStatus(currentOrder.orderNo)}>我已支付，立即检查</Button>
                     </div>
                   )}
-                </div>
-              ))}
-            </div>
 
-            <div className="pay-type-row">
-              <span className="pay-type-label">支付方式</span>
-              <div className="pay-type-actions">
-                {availablePayTypes.map(type => (
-                  <button
-                    key={type}
-                    type="button"
-                    className={`pay-type-btn ${payType === type ? 'active' : ''}`}
-                    onClick={() => setPayType(type)}
-                  >
-                    {payTypeLabel[type] || type}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {currentOrder && (
-              <div className="order-status-box">
-                <div>
-                  <div className="order-title">当前订单: {currentOrder.orderNo}</div>
-                  <div className="order-meta">
-                    状态: <strong>{getStatusText(currentOrder.status)}</strong>
-                    {currentOrder.expiredAt ? `，过期时间: ${new Date(currentOrder.expiredAt).toLocaleString('zh-CN')}` : ''}
+                  <div className="recharge-checkout-row">
+                    <div className="recharge-summary"><div><span>本次购买</span><strong>¥{selectedPackage?.price || '0.00'}</strong></div><p><SafetyCertificateOutlined />{selectedPackage ? `${selectedPackage.name} · 支付成功后立即到账` : '请选择字数套餐'}</p></div>
+                    <Button className="recharge-submit-button" type="primary" onClick={handleRecharge} disabled={!selectedPackageId || !config?.enabled} loading={submitting}><span>确认并去支付</span><i><ArrowRightOutlined /></i></Button>
                   </div>
-                </div>
-                <Button loading={checking} onClick={() => checkOrderStatus(currentOrder.orderNo)}>
-                  我已支付，立即检查
-                </Button>
-              </div>
+                </section>
+              </>
             )}
-
-            <div className="recharge-actions">
-              <Button
-                type="primary"
-                size="large"
-                className="recharge-btn"
-                onClick={handleRecharge}
-                disabled={!selectedPackageId || !config?.enabled}
-                loading={submitting}
-              >
-                立即充值
-              </Button>
-            </div>
-          </>
-        )}
+          </main>
+        </div>
       </div>
     </Modal>
   )

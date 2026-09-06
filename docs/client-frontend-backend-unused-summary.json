@@ -1,0 +1,43 @@
+{
+  "generatedAt": "2026-03-09T05:38:34.493Z",
+  "summary": {
+    "frontend_reachable_files": 111,
+    "frontend_unused_service_methods": 65,
+    "frontend_internal_only_methods": 2,
+    "frontend_unused_exported_interfaces": 41,
+    "frontend_orphan_file_candidates": 36,
+    "backend_endpoints_total_client_scope": 248,
+    "backend_endpoints_unused_by_frontend": 89,
+    "frontend_backend_double_unused_candidates": 4
+  },
+  "doubleUnusedList": [
+    {
+      "method": "DELETE",
+      "path": "/novels/*/analysis/*",
+      "frontendMethod": "chapterAnalysisService.deleteAnalysis",
+      "frontendFile": "frontend/src/services/chapterAnalysisService.ts",
+      "frontendLine": 41
+    },
+    {
+      "method": "GET",
+      "path": "/novels/*/analysis",
+      "frontendMethod": "chapterAnalysisService.getAnalysesByNovelId",
+      "frontendFile": "frontend/src/services/chapterAnalysisService.ts",
+      "frontendLine": 29
+    },
+    {
+      "method": "GET",
+      "path": "/novels/*/analysis/*",
+      "frontendMethod": "chapterAnalysisService.getAnalysisById",
+      "frontendFile": "frontend/src/services/chapterAnalysisService.ts",
+      "frontendLine": 35
+    },
+    {
+      "method": "POST",
+      "path": "/novels/*/analysis",
+      "frontendMethod": "chapterAnalysisService.createAnalysis",
+      "frontendFile": "frontend/src/services/chapterAnalysisService.ts",
+      "frontendLine": 23
+    }
+  ]
+}

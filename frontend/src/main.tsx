@@ -6,7 +6,10 @@ import { ConfigProvider, theme, App as AntdApp } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
 import { store } from './store'
+import { installAuthFetchGuard } from './services/authSession'
 import './index.css'
+
+installAuthFetchGuard()
 
 const customTheme = {
   algorithm: theme.defaultAlgorithm,

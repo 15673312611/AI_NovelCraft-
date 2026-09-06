@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react'
-import { Tree, Button, Input, Tooltip, Checkbox, Slider } from 'antd'
+import { Tree, Button, Input, Tooltip } from 'antd'
 import {
   FolderAddOutlined,
   FileAddOutlined,
@@ -52,11 +52,6 @@ interface FileTreeProps {
   onRenameFolder?: (folder: NovelFolder, newName: string) => void
   onRenameDocument?: (document: NovelDocument, newName: string) => void
   onRenameChapter?: (chapter: Chapter, newName: string) => void
-  analysisMode?: boolean
-  onAnalysisModeClose?: () => void
-  onAnalysisTypeSelect?: (analysisType: string) => void
-  totalChapters?: number
-  onStartAnalysis?: (params: { analysisType: string; startChapter: number; endChapter: number }) => void
   onBackToList?: () => void
 }
 
@@ -93,11 +88,6 @@ const FileTree: React.FC<FileTreeProps> = ({
   onRenameFolder,
   onRenameDocument,
   onRenameChapter,
-  analysisMode = false,
-  onAnalysisModeClose,
-  onAnalysisTypeSelect,
-  totalChapters,
-  onStartAnalysis,
   onBackToList,
 }) => {
   const [searchKeyword, setSearchKeyword] = useState('')
@@ -113,19 +103,6 @@ const FileTree: React.FC<FileTreeProps> = ({
     }
   }
 
-  const ANALYSIS_TYPES = [
-    { key: 'golden_three', name: '黄金三章', description: '黄金三章分析' },
-    { key: 'main_plot', name: '主线剧情', description: '核心故事线发展' },
-    { key: 'sub_plot', name: '支线剧情', description: '辅助故事线分析' },
-    { key: 'theme', name: '主题分析', description: '深层主题与意义' },
-    { key: 'character', name: '角色分析', description: '人物塑造与发展' },
-    { key: 'worldbuilding', name: '世界设定', description: '背景环境与规则' },
-    { key: 'writing_style', name: '写作风格与技巧', description: '文笔风格和叙事技法' },
-  ]
-  // 拆解设置状态
-  const maxChapters = Math.max(1, (totalChapters as number | undefined) || chapters.length || 1)
-  const [range, setRange] = useState<[number, number]>([1, Math.min(2, maxChapters)])
-  const [selectedAnalysisTypeKey, setSelectedAnalysisTypeKey] = useState<string>('golden_three')
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([])
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
     visible: false,
@@ -581,64 +558,7 @@ const FileTree: React.FC<FileTreeProps> = ({
       </div>
       
       <div className="file-tree-toolbar">
-        {analysisMode ? (
-          <div className="analysis-config-panel">
-            <div className="analysis-header">
-              <div className="analysis-title">小说章节拆解设置</div>
-              <Button type="text" size="small" onClick={() => onAnalysisModeClose?.()}>关闭</Button>
-            </div>
-            <div className="analysis-note">
-              <div className="note-title">建议拆解100万字以内，字数越多，分析越耗时。</div>
-              <div className="note-sub">每个维度每拆解10万字约耗费5000字</div>
-            </div>
-            <div className="chapter-range">
-              <div className="range-title">章节拆解范围</div>
-              <div className="range-inputs">
-                <Input
-                  value={range[0]}
-                  onChange={(e) => {
-                    const v = Math.max(1, Math.min(Number(e.target.value) || 1, range[1]))
-                    setRange([v, range[1]])
-                  }}
-                />
-                <div className="range-slider">
-                  <Slider
-                    range
-                    min={1}
-                    max={maxChapters}
-                    value={range as any}
-                    onChange={(val: any) => setRange(val as [number, number])}
-                  />
-                </div>
-                <Input
-                  value={range[1]}
-                  onChange={(e) => {
-                    const v = Math.min(maxChapters, Math.max(Number(e.target.value) || 1, range[0]))
-                    setRange([range[0], v])
-                  }}
-                />
-              </div>
-              <div className="range-summary">选择范围：第 {range[0]} 章 - 第 {range[1]} 章（总计 {range[1]-range[0]+1} 章）</div>
-            </div>
-            <div className="analysis-actions">
-              <div className="analysis-hint">一次仅拆解一个维度，结果更加聚焦</div>
-              <Button
-                type="primary"
-                disabled={!selectedAnalysisTypeKey}
-                onClick={() => {
-                  if (!selectedAnalysisTypeKey) return
-                  onStartAnalysis?.({
-                    analysisType: selectedAnalysisTypeKey,
-                    startChapter: range[0],
-                    endChapter: range[1],
-                  })
-                }}
-              >
-                开始拆解
-              </Button>
-            </div>
-          </div>
-        ) : searchMode ? (
+        {searchMode ? (
           <div className="file-tree-search-wrapper">
             <Input
               className="file-tree-search-input"
@@ -680,7 +600,7 @@ const FileTree: React.FC<FileTreeProps> = ({
           ) : (
             <div className="file-tree-toolbar-actions">
               <div className="file-tree-toolbar-secondary">
-                <Tooltip title="搜索">
+                <Tooltip title="搜索" overlayClassName="file-tree-tooltip">
                   <Button
                     type="text"
                     icon={<SearchOutlined />}
@@ -707,7 +627,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                 >
                   新增章节
                 </Button>
-                <Tooltip title="新建文档">
+                <Tooltip title="新建文档" overlayClassName="file-tree-tooltip">
                   <Button
                     type="text"
                     icon={<FileAddOutlined />}
@@ -747,7 +667,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                     }}
                   />
                 </Tooltip>
-                <Tooltip title="新建文件夹">
+                <Tooltip title="新建文件夹" overlayClassName="file-tree-tooltip">
                   <Button
                     type="text"
                     icon={<FolderAddOutlined />}
@@ -758,7 +678,7 @@ const FileTree: React.FC<FileTreeProps> = ({
             </div>
           )}
       </div>
-      {!searchMode && !analysisMode && (
+      {!searchMode && (
         <Tree
           className="file-tree"
           treeData={treeData}
@@ -821,7 +741,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                   )}
                   {!isEditing && (
                     <span className="file-tree-node-actions">
-                      <Tooltip title={isMainContent ? "新增章节" : "新增文档"}>
+                      <Tooltip title={isMainContent ? "新增章节" : "新增文档"} overlayClassName="file-tree-tooltip">
                         <Button
                           type="text"
                           size="small"
@@ -934,37 +854,6 @@ const FileTree: React.FC<FileTreeProps> = ({
             return <span className="file-tree-node-title">{node.title}</span>
           }}
         />
-      )}
-      {analysisMode && (
-        <div className="analysis-types-list">
-          {ANALYSIS_TYPES.map((type) => {
-            const checked = selectedAnalysisTypeKey === type.key
-            return (
-              <div
-                key={type.key}
-                className={`analysis-type-card ${checked ? 'selected' : ''}`}
-                onClick={() => {
-                  setSelectedAnalysisTypeKey(type.key)
-                  onAnalysisTypeSelect?.(type.key)
-                }}
-              >
-                <Checkbox
-                  checked={checked}
-                  onChange={(e) => {
-                    e.stopPropagation()
-                    setSelectedAnalysisTypeKey(type.key)
-                    onAnalysisTypeSelect?.(type.key)
-                  }}
-                />
-                <div className="analysis-type-info">
-                  <div className="analysis-type-name">{type.name}</div>
-                  <div className="analysis-type-desc">{type.description}</div>
-                </div>
-                <div className="analysis-type-arrow">→</div>
-              </div>
-            )
-          })}
-        </div>
       )}
       {searchMode && (
         <div className="file-tree-search-results">

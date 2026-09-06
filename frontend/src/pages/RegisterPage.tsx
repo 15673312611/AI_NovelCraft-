@@ -9,6 +9,37 @@ import api from '@/services/api'
 import { authService } from '@/services/authService'
 import './RegisterPage.css'
 
+const registrationEmailMessage = '仅支持 QQ、163、126、139、189、沃邮箱等常用国内邮箱，不支持海外邮箱'
+const registrationEmailPattern = /^[a-zA-Z0-9][a-zA-Z0-9._%+-]*@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/
+const allowedRegistrationEmailDomains = new Set([
+  'qq.com',
+  'foxmail.com',
+  'vip.qq.com',
+  '163.com',
+  '126.com',
+  'yeah.net',
+  'vip.163.com',
+  'sina.com',
+  'sina.cn',
+  'sohu.com',
+  '139.com',
+  '189.cn',
+  'wo.cn',
+  '21cn.com',
+  'aliyun.com',
+  'tom.com',
+  'eyou.com',
+  '263.net',
+  'china.com',
+])
+
+const isAllowedRegistrationEmail = (value: string) => {
+  const email = value.trim().toLowerCase()
+  if (!registrationEmailPattern.test(email)) return false
+  const at = email.lastIndexOf('@')
+  return at > 0 && allowedRegistrationEmailDomains.has(email.slice(at + 1))
+}
+
 const RegisterPage: React.FC = () => {
   const navigate = useNavigate()
   const dispatch = useDispatch<AppDispatch>()
@@ -41,14 +72,13 @@ const RegisterPage: React.FC = () => {
   const handleClickSendCode = () => {
     const email = form.getFieldValue('email')
     if (!email) return message.error('请先输入邮箱')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return message.error('邮箱格式不正确')
+    if (!isAllowedRegistrationEmail(email)) return message.error(registrationEmailMessage)
     setShowCaptcha(true)
   }
 
   const handleCaptchaSuccess = async (captchaToken: string) => {
     setShowCaptcha(false)
     const email = form.getFieldValue('email')
-    
     try {
       setSendingCode(true)
       await api.post('/auth/email/send-code', { email, type: 'REGISTER', captchaToken })
@@ -84,14 +114,12 @@ const RegisterPage: React.FC = () => {
 
   return (
     <div className="register-page">
-      {/* 滑块验证 */}
       {showCaptcha && (
-        <SliderCaptcha 
-          onSuccess={handleCaptchaSuccess} 
-          onClose={() => setShowCaptcha(false)} 
+        <SliderCaptcha
+          onSuccess={handleCaptchaSuccess}
+          onClose={() => setShowCaptcha(false)}
         />
       )}
-
       {/* 左侧视觉区 */}
       <div className="register-visual">
         <div className="visual-shapes">
@@ -196,9 +224,16 @@ const RegisterPage: React.FC = () => {
 
             <Form.Item
               name="email"
+              extra={registrationEmailMessage}
               rules={[
                 { required: true, message: '请输入邮箱' },
                 { type: 'email', message: '邮箱格式不正确' },
+                {
+                  validator: (_, value) => {
+                    if (!value || isAllowedRegistrationEmail(value)) return Promise.resolve()
+                    return Promise.reject(new Error(registrationEmailMessage))
+                  },
+                },
               ]}
             >
               <Input placeholder="邮箱地址" />

@@ -4,6 +4,7 @@ import { PlusOutlined, RocketOutlined, RightOutlined, VideoCameraOutlined } from
 import { useNavigate } from 'react-router-dom';
 import { videoScriptService, VideoScript } from '../../services/videoScriptService';
 import dayjs from 'dayjs';
+import '../FactoryListPage.css';
 
 const { Title } = Typography;
 
@@ -79,17 +80,21 @@ const VideoScriptListPage: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-        <Title level={2}>
+    <div className="factory-list-page">
+      <div className="factory-list-header">
+        <div>
+          <Title level={2}>
           <VideoCameraOutlined /> 剧本工厂
-        </Title>
-        <Button type="primary" icon={<PlusOutlined />} size="large" onClick={() => navigate('/video-scripts/create')}>
+          </Title>
+          <p>管理系列脚本，从设定到分集内容保持全程清晰。</p>
+        </div>
+        <Button className="factory-create-btn" type="primary" icon={<PlusOutlined />} size="large" onClick={() => navigate('/video-scripts/create')}>
           新建系列
         </Button>
       </div>
 
       <List
+        className="factory-list-grid"
         grid={{ gutter: 16, xs: 1, sm: 2, md: 3, lg: 3, xl: 4, xxl: 4 }}
         dataSource={scripts}
         loading={loading}
@@ -98,6 +103,7 @@ const VideoScriptListPage: React.FC = () => {
           return (
             <List.Item>
               <Card
+                className="factory-list-card"
                 hoverable
                 onClick={() => navigate(`/video-scripts/${item.id}`)}
                 actions={[

@@ -74,88 +74,6 @@
   background: #f8fafc;
 }
 
-/* 章节拆解设置面板 */
-.analysis-config-panel {
-  padding: 8px 8px 0 8px;
-}
-
-.analysis-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.analysis-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: #1f2937;
-}
-
-.analysis-note {
-  background: #fff7e6;
-  border: 1px solid #ffe58f;
-  color: #ad6800;
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-}
-
-.analysis-note .note-title {
-  font-size: 13px;
-  margin-bottom: 4px;
-}
-.analysis-note .note-sub {
-  font-size: 12px;
-  opacity: 0.9;
-}
-
-.chapter-range {
-  background: #ffffff;
-  border: 1px solid #e8e8e8;
-  border-radius: 8px;
-  padding: 12px;
-  margin-bottom: 12px;
-}
-
-.chapter-range .range-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #374151;
-  margin-bottom: 8px;
-}
-
-.range-inputs {
-  display: grid;
-  grid-template-columns: 64px 1fr 64px;
-  gap: 10px;
-  align-items: center;
-}
-
-.range-slider {
-  padding: 0 6px;
-}
-
-.range-summary {
-  margin-top: 8px;
-  font-size: 12px;
-  color: #64748b;
-}
-
-.analysis-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding-top: 10px;
-  flex-wrap: wrap;
-}
-.analysis-hint {
-  font-size: 12px;
-  color: #94a3b8;
-  line-height: 1.4;
-}
-
 .file-tree-search-wrapper {
   display: flex;
   align-items: center;
@@ -368,6 +286,18 @@
   background-color: #eff6ff;
 }
 
+.file-tree-tooltip .ant-tooltip-inner {
+  color: #111827 !important;
+  background: #ffffff !important;
+  border: 1px solid #d1d5db;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+
+.file-tree-tooltip .ant-tooltip-arrow::before {
+  background: #ffffff !important;
+  border: 1px solid #d1d5db;
+}
+
 .file-tree-empty {
   padding: 32px 16px;
   text-align: center;
@@ -439,93 +369,6 @@
 .search-result-meta {
   font-size: 12px;
   color: #64748b;
-}
-
-/* 分析类型列表 */
-.analysis-types-list {
-  padding: 8px 8px 12px 8px;
-  overflow-y: auto;
-  flex: 1;
-}
-
-.analysis-type-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  margin-bottom: 8px;
-  background: #ffffff;
-  border: 1px solid #eaeaea;
-  border-radius: 12px;
-  cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  position: relative;
-}
-
-.analysis-type-card:hover,
-.analysis-type-card.selected {
-  background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
-  border-color: #dbe7ff;
-  transform: translateX(4px);
-}
-
-/* 左侧高亮条（替代图标，更加优雅克制） */
-.analysis-type-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 18%;
-  width: 3px;
-  height: 64%;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #1677ff, #36cfc9);
-  opacity: 0;
-  transition: opacity .25s ease;
-}
-.analysis-type-card:hover::before,
-.analysis-type-card.selected::before {
-  opacity: 1;
-}
-
-.analysis-type-card:hover .analysis-type-icon,
-.analysis-type-card.selected .analysis-type-icon {
-  background: linear-gradient(135deg, #1677ff 0%, #36cfc9 100%);
-}
-
-.analysis-type-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.analysis-type-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: #1f2937;
-  margin-bottom: 4px;
-}
-
-.analysis-type-desc {
-  font-size: 12px;
-  color: #86909c;
-  line-height: 1.5;
-}
-
-.analysis-type-arrow {
-  font-size: 18px;
-  color: #c0c6d0;
-  flex-shrink: 0;
-  transition: all 0.25s;
-}
-
-.analysis-type-card:hover .analysis-type-arrow,
-.analysis-type-card.selected .analysis-type-arrow {
-  color: #1890ff;
-  transform: translateX(4px);
-}
-
-/* Checkbox 与文本间距更舒适 */
-.analysis-type-card .ant-checkbox {
-  margin-right: 6px;
 }
 
 /* 自定义右键菜单 */

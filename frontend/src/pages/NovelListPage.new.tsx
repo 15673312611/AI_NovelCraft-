@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Button, Input, Empty, Spin, Modal, message, Tag, Form, Select } from 'antd'
-import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, DownOutlined, ClockCircleOutlined, NodeIndexOutlined } from '@ant-design/icons'
+import { Button, Input, Empty, Spin, Modal, message, Form, Select } from 'antd'
+import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, DownOutlined, ClockCircleOutlined, NodeIndexOutlined, EllipsisOutlined, ArrowRightOutlined, MoonFilled, PictureOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useDispatch, useSelector } from 'react-redux'
 import { AppDispatch, RootState } from '@/store'
 import { fetchNovels, deleteNovel, updateNovel } from '@/store/slices/novelSlice'
-import NovelCardIcon from '@/components/common/NovelCardIcon'
 import GraphDataModal from '@/components/graph/GraphDataModal'
 import novelVolumeService, { NovelVolume } from '@/services/novelVolumeService'
 import './NovelListPage.modern.css'
@@ -32,6 +31,7 @@ const NovelListPage: React.FC = () => {
 
   const [graphModalVisible, setGraphModalVisible] = useState(false)
   const [selectedNovelForGraph, setSelectedNovelForGraph] = useState<{ id: number; title: string } | null>(null)
+  const [openCardMenuId, setOpenCardMenuId] = useState<number | null>(null)
 
 
   // 初始加载
@@ -216,6 +216,20 @@ const NovelListPage: React.FC = () => {
     }
   }
 
+  const getNovelStatus = (novel: any) => {
+    if (novel.creationStage === 'WRITING_COMPLETED') return { label: '已完结', className: 'completed' }
+    if (novel.creationStage === 'OUTLINE_PENDING' || novel.creationStage === 'OUTLINE_CONFIRMED') {
+      return { label: '大纲构思', className: 'draft' }
+    }
+    return { label: '连载中', className: '' }
+  }
+
+  const formatWordCount = (wordCount?: number) => {
+    const count = Number(wordCount || 0)
+    if (count >= 10000) return `${(count / 10000).toFixed(1)}万字`
+    return `${count.toLocaleString()}字`
+  }
+
   return (
     <div className="modern-novel-list">
       <div className="page-bg-decoration"></div>
@@ -223,8 +237,8 @@ const NovelListPage: React.FC = () => {
       {/* 顶部标题区 */}
       <div className="page-header-modern">
         <div className="page-title-group">
-          <h1>我的作品</h1>
-          <p>这里是你创造的所有世界，继续书写传奇。</p>
+          <h1>我的小说</h1>
+          <p><MoonFilled />这里是你创造的所有宇宙，继续书写属于你的传奇。</p>
         </div>
       </div>
 
@@ -232,7 +246,7 @@ const NovelListPage: React.FC = () => {
       <div className="toolbar-container">
         <div className="search-section">
           <Input
-            placeholder="搜索你的故事..."
+            placeholder="搜索书名、角色或世界观..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             prefix={<SearchOutlined style={{ color: '#94a3b8', fontSize: 18 }} />}
@@ -268,7 +282,7 @@ const NovelListPage: React.FC = () => {
             icon={<PlusOutlined />} 
             onClick={() => navigate('/novels/new')}
           >
-            新建小说
+            构思新书
           </Button>
         </div>
       </div>
@@ -304,94 +318,83 @@ const NovelListPage: React.FC = () => {
                 handleStartWriting(novel)
               }}
             >
-              <div className="card-cover-area">
-                {/* 状态标签 */}
-                {novel.creationStage === 'WRITING_IN_PROGRESS' && (
-                  <div className="status-badge in-progress">进行中</div>
-                )}
-                {novel.creationStage === 'WRITING_COMPLETED' && (
-                  <div className="status-badge completed">已完成</div>
-                )}
-                {(novel.creationStage === 'OUTLINE_PENDING' || novel.creationStage === 'OUTLINE_CONFIRMED') && (
-                  <div className="status-badge draft">草稿</div>
-                )}
-                
-                <span className="novel-icon-placeholder" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <NovelCardIcon />
-                </span>
-              </div>
-
-              {/* 悬浮操作栏 */}
-              <div className="card-hover-actions" onClick={(e) => e.stopPropagation()}>
-                <div 
-                  className="action-btn-mini" 
-                  onClick={(e) => { 
-                    e.preventDefault()
-                    e.stopPropagation()
-                    console.log('编辑按钮被点击', novel)
-                    setEditingNovel(novel)
-                    editForm.setFieldsValue({ title: novel.title, description: novel.description })
-                    setEditModalVisible(true)
-                  }}
-                  title="编辑信息"
-                >
-                  <EditOutlined />
-                </div>
-                <div 
-                  className="action-btn-mini" 
-                  onClick={(e) => { 
-                    e.preventDefault()
-                    e.stopPropagation()
-                    handleViewGraph(novel.id, novel.title)
-                  }}
-                  title="查看图谱"
-                >
-                  <NodeIndexOutlined />
-                </div>
-                <div 
-                  className="action-btn-mini danger" 
-                  onClick={(e) => { 
-                    e.preventDefault()
-                    e.stopPropagation()
-                    handleDeleteNovel(novel.id, novel.title)
-                  }}
-                  title="删除小说"
-                >
-                  <DeleteOutlined />
-                </div>
-              </div>
-
-              <div className="card-content">
-                <h3 className="card-title">{novel.title}</h3>
-                <p className="card-desc">{novel.description || '暂无简介，点击编辑添加...'}</p>
-
-                <div className="card-meta">
-                  <div className="meta-item">
-                    <ClockCircleOutlined style={{ fontSize: 11 }} />
-                    {new Date(novel.updatedAt || novel.createdAt).toLocaleDateString()}
+              <div className="novel-card-inner">
+                <div className="novel-visual">
+                  {(() => {
+                    const status = getNovelStatus(novel)
+                    return <span className={`novel-status ${status.className}`}>{status.label}</span>
+                  })()}
+                  <div className="card-menu-wrap" onClick={(event) => event.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="card-menu"
+                      aria-label="更多操作"
+                      onClick={() => setOpenCardMenuId(openCardMenuId === novel.id ? null : novel.id)}
+                    >
+                      <EllipsisOutlined />
+                    </button>
+                    {openCardMenuId === novel.id && (
+                      <div className="card-menu-popover">
+                        <button type="button" onClick={() => {
+                          navigate(`/cover-generator?novelId=${novel.id}`)
+                          setOpenCardMenuId(null)
+                        }}><PictureOutlined />AI生成封面</button>
+                        <button type="button" onClick={() => {
+                          setEditingNovel(novel)
+                          editForm.setFieldsValue({ title: novel.title, description: novel.description })
+                          setEditModalVisible(true)
+                          setOpenCardMenuId(null)
+                        }}><EditOutlined />编辑信息</button>
+                        <button type="button" onClick={() => {
+                          handleViewGraph(novel.id, novel.title)
+                          setOpenCardMenuId(null)
+                        }}><NodeIndexOutlined />查看图谱</button>
+                        <button type="button" className="danger" onClick={() => {
+                          handleDeleteNovel(novel.id, novel.title)
+                          setOpenCardMenuId(null)
+                        }}><DeleteOutlined />删除小说</button>
+                      </div>
+                    )}
                   </div>
-                  {novel.wordCount > 0 && (
-                    <Tag style={{ margin: 0, border: 'none', background: '#f1f5f9', color: '#64748b', fontSize: '11px' }}>
-                      {(novel.wordCount / 1000).toFixed(1)}k字
-                    </Tag>
-                  )}
-                </div>
-                
-                {/* 进度条 */}
-                {novel.wordCount > 0 && (
-                  <div className="progress-bar-wrapper">
-                    <div className="progress-label">
-                      <span>创作进度</span>
-                      <span>{Math.min(100, Math.floor((novel.wordCount / 100000) * 100))}%</span>
-                    </div>
-                    <div className="progress-bar">
-                      <div 
-                        className="progress-fill" 
-                        style={{ width: `${Math.min(100, (novel.wordCount / 100000) * 100)}%` }}
-                      />
+                  <div className="book-object" aria-hidden="true">
+                    <div className="book-pages" />
+                    <div
+                      className="book-cover"
+                      style={
+                        novel.coverImageUrl || (novel as any).coverImageURL
+                          ? {
+                              backgroundImage: `url(${novel.coverImageUrl || (novel as any).coverImageURL})`,
+                              backgroundSize: 'cover',
+                              backgroundPosition: 'center',
+                            }
+                          : undefined
+                      }
+                    >
+                      {!(novel.coverImageUrl || (novel as any).coverImageURL) && (
+                        <>
+                          <div className="cover-mark">
+                            <span className="cover-kicker">NovelCraft</span>
+                            <span className="cover-symbol"><EditOutlined /></span>
+                          </div>
+                          <div className="cover-lines" />
+                        </>
+                      )}
                     </div>
                   </div>
-                )}
+                  <div className="book-shadow" />
+                </div>
+
+                <div className="novel-info">
+                  <h3 className="novel-title">{novel.title}</h3>
+                  <p className="novel-description">{novel.description || '暂无简介，点击编辑添加...'}</p>
+                  <div className="novel-footer">
+                    <div className="novel-meta">
+                      <span className="meta-item"><FileTextOutlined />{formatWordCount(novel.wordCount)}</span>
+                      <span className="meta-item"><ClockCircleOutlined />{new Date(novel.updatedAt || novel.createdAt).toLocaleDateString()}</span>
+                    </div>
+                    <span className="continue-writing"><ArrowRightOutlined /></span>
+                  </div>
+                </div>
               </div>
             </div>
           ))}

@@ -420,6 +420,25 @@
   padding: 100px 20px;
 }
 
+/* Reference workspace treatment */
+.prompt-library-page,
+.prompt-library-container { min-height: 0; }
+.prompt-page-header { margin-bottom: 30px; }
+.prompt-header-left h1 { color: #1e293b; font-size: 32px; font-weight: 800; letter-spacing: 0; }
+.prompt-create-btn { height: 44px !important; border-radius: 22px !important; background: linear-gradient(135deg, #6366f1, #4f46e5) !important; box-shadow: 0 8px 18px rgba(79, 70, 229, 0.22) !important; }
+.prompt-create-btn:hover { background: linear-gradient(135deg, #5b5ee9, #4338ca) !important; box-shadow: 0 12px 22px rgba(79, 70, 229, 0.3) !important; }
+.prompt-tab-section { margin-bottom: 28px; border-bottom-color: #e8eaf4; }
+.prompt-tab-item.active, .prompt-tab-item:hover { color: #4f46e5; }
+.prompt-tab-item.active::after { background: #5b54df; }
+.prompt-grid { gap: 18px; }
+.prompt-card { min-height: 210px; border-color: rgba(222, 227, 242, 0.9); border-radius: 18px; background: rgba(255, 255, 255, 0.88); box-shadow: 0 8px 22px rgba(30, 41, 59, 0.06); }
+.prompt-card:hover { border-color: rgba(99, 102, 241, 0.35); box-shadow: 0 18px 34px rgba(55, 65, 110, 0.12); transform: translateY(-3px); }
+.prompt-card-title { color: #20283a; }
+.prompt-card-description { color: #778196; }
+.prompt-use-btn { border-radius: 19px !important; background: #4f46e5 !important; }
+.prompt-use-btn:hover { background: #4338ca !important; }
+.create-prompt-card { border-color: #c7c9ef; border-radius: 18px; background: rgba(248, 248, 255, 0.68); }
+
 /* ==========================================
    弹窗样式
    ========================================== */
