@@ -240,7 +240,11 @@ func (s *AIService) StreamMessagesWithConfig(ctx context.Context, userID int64, 
 	result.Cost = s.CalculateCost(model, result.InputChars, result.OutputChars)
 	result.Success = true
 	if err := s.ConfirmConsumption(userID, estimatedCost, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
+		if cancelErr := s.CancelFreeze(userID, estimatedCost); cancelErr != nil {
+			fmt.Printf("[AIService] CancelFreeze after confirm failure error: %v\n", cancelErr)
+		}
 		return result, err
 	}
 	s.recordModelCall(taskDescription, model.ModelID, true, duration, nil)
@@ -429,6 +433,9 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 		if err := s.ConfirmConsumption(userID, primaryEstimate, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
 			result.Success = false
 			result.ErrorMessage = "扣费失败: " + err.Error()
+			if cancelErr := s.CancelFreeze(userID, primaryEstimate); cancelErr != nil {
+				fmt.Printf("[AIService] CancelFreeze after confirm failure error: %v\n", cancelErr)
+			}
 			return result, err
 		}
 		s.recordModelCallAttempt(taskDescription, primary.ModelID, true, duration, nil, "PRIMARY")
@@ -461,6 +468,9 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 	if err := s.ConfirmConsumption(userID, fallbackEstimate, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
+		if cancelErr := s.CancelFreeze(userID, fallbackEstimate); cancelErr != nil {
+			fmt.Printf("[AIService] CancelFreeze after confirm failure error: %v\n", cancelErr)
+		}
 		return result, err
 	}
 	s.recordModelCallAttempt(taskDescription, fallback.ModelID, true, duration, nil, "FALLBACK")
@@ -640,7 +650,9 @@ func (s *AIService) ConfirmConsumption(userID int64, frozenAmount, actualAmount 
 			Balance          float64
 			DailyFreeBalance float64
 		}
-		_ = tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error
+		if err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error; err != nil {
+			return err
+		}
 		if s.schema.ColumnExists("user_credits", "frozen_amount") {
 			if err := tx.Exec(`UPDATE user_credits SET frozen_amount = GREATEST(0, frozen_amount - ?), updated_at = NOW() WHERE user_id = ?`, frozenAmount, userID).Error; err != nil {
 				return err
@@ -657,7 +669,9 @@ func (s *AIService) Consume(userID int64, amount float64, modelID string, inputC
 			Balance          float64
 			DailyFreeBalance float64
 		}
-		_ = tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error
+		if err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error; err != nil {
+			return err
+		}
 		return s.consumeWithTx(tx, userID, amount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description)
 	})
 }
@@ -823,7 +837,7 @@ func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[s
 		if parseErr != nil {
 			return "", parseErr
 		}
-		content = sanitizeStreamChunk(content)
+		content = sanitizeThinkBlocks(content)
 		if content == "" {
 			return "", errors.New("AI服务返回空内容")
 		}
@@ -837,6 +851,10 @@ func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[s
 	var builder strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	// A think block can be split across stream chunks, so per-chunk regex
+	// sanitizing is not enough: the filter keeps state across chunks and
+	// withholds a trailing partial tag until the next chunk arrives.
+	thinkFilter := newStreamThinkFilter()
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -850,7 +868,7 @@ func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[s
 		if chunk == "" {
 			continue
 		}
-		chunk = sanitizeStreamChunk(chunk)
+		chunk = thinkFilter.feed(chunk)
 		if chunk == "" {
 			continue
 		}
@@ -872,7 +890,9 @@ func normalizeChatCompletionsURL(baseURL string) string {
 	if strings.HasSuffix(value, "/chat/completions") {
 		return value
 	}
-	if !strings.Contains(value, "/v1") {
+	// Only treat a trailing "/v1" path segment as an already-versioned base.
+	// strings.Contains(value, "/v1") would misjudge "/v10" or "/v1beta".
+	if !strings.HasSuffix(value, "/v1") {
 		value += "/v1"
 	}
 	return value + "/chat/completions"
@@ -897,7 +917,7 @@ func parseChatContent(data []byte) (string, error) {
 	choice, _ := choices[0].(map[string]any)
 	message, _ := choice["message"].(map[string]any)
 	content, _ := message["content"].(string)
-	return content, nil
+	return sanitizeThinkBlocks(content), nil
 }
 
 func parseStreamChunk(payload string) string {
@@ -970,14 +990,89 @@ func streamTextValue(value any) string {
 	}
 }
 
-func sanitizeStreamChunk(chunk string) string {
-	if chunk == "" {
+func sanitizeThinkBlocks(text string) string {
+	if text == "" {
 		return ""
 	}
-	chunk = regexpThinkClosed.ReplaceAllString(chunk, "")
-	chunk = regexpThinkOpen.ReplaceAllString(chunk, "")
-	chunk = regexpThinkClosePrefix.ReplaceAllString(chunk, "")
-	return chunk
+	text = regexpThinkClosed.ReplaceAllString(text, "")
+	text = regexpThinkOpen.ReplaceAllString(text, "")
+	text = regexpThinkClosePrefix.ReplaceAllString(text, "")
+	return text
+}
+
+// streamThinkFilter removes <think>...</think> blocks from a token stream
+// where the opening and closing tags may arrive in different chunks. It keeps
+// the content before an opening tag, drops everything between the tags, and
+// holds back a trailing partial tag so it can be matched against the next
+// chunk.
+type streamThinkFilter struct {
+	inThink bool
+	carry   string
+}
+
+func newStreamThinkFilter() *streamThinkFilter {
+	return &streamThinkFilter{}
+}
+
+var (
+	thinkOpenTag  = "<" + "think" + ">"
+	thinkCloseTag = "<" + "/" + "think" + ">"
+)
+
+func (f *streamThinkFilter) feed(chunk string) string {
+	data := f.carry + chunk
+	f.carry = ""
+	var out strings.Builder
+	for {
+		if f.inThink {
+			idx := strings.Index(data, thinkCloseTag)
+			if idx < 0 {
+				f.carry = partialTagSuffix(data, thinkCloseTag)
+				return out.String()
+			}
+			data = data[idx+len(thinkCloseTag):]
+			f.inThink = false
+			continue
+		}
+		idx := strings.Index(data, thinkOpenTag)
+		closeIdx := strings.Index(data, thinkCloseTag)
+		if closeIdx >= 0 && (idx < 0 || closeIdx < idx) {
+			// A close tag without a preceding open tag: everything before it
+			// is think content whose open tag was never emitted (same behavior
+			// as the whole-text sanitizer).
+			data = data[closeIdx+len(thinkCloseTag):]
+			continue
+		}
+		if idx < 0 {
+			keep := len(data) - maxInt(partialTagSuffixLen(data, thinkOpenTag), partialTagSuffixLen(data, thinkCloseTag))
+			out.WriteString(data[:keep])
+			f.carry = data[keep:]
+			return out.String()
+		}
+		out.WriteString(data[:idx])
+		data = data[idx+len(thinkOpenTag):]
+		f.inThink = true
+	}
+}
+
+// partialTagSuffixLen returns the length of the longest suffix of data that is
+// a proper prefix of tag, so a tag split across chunks is held back instead of
+// being emitted as plain text.
+func partialTagSuffixLen(data, tag string) int {
+	max := len(tag) - 1
+	if max > len(data) {
+		max = len(data)
+	}
+	for n := max; n > 0; n-- {
+		if data[len(data)-n:] == tag[:n] {
+			return n
+		}
+	}
+	return 0
+}
+
+func partialTagSuffix(data, tag string) string {
+	return data[len(data)-partialTagSuffixLen(data, tag):]
 }
 
 func messagesText(messages []AIMessage) string {

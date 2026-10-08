@@ -138,30 +138,37 @@ func (s *ImportService) ImportChapters(novelID int64, payloads []map[string]any,
 	imported := make([]map[string]any, 0, len(toImport))
 	importedIDs := make([]int64, 0, len(toImport))
 	currentNumber := nextNumber
-	for _, parsedChapter := range toImport {
-		created, err := s.chapter.Create(map[string]any{
-			"novelId":       novelID,
-			"title":         buildImportedTitle(parsedChapter.Title, currentNumber),
-			"content":       parsedChapter.Content,
-			"summary":       parsedChapter.Summary,
-			"status":        "DRAFT",
-			"isPublic":      false,
-			"chapterNumber": currentNumber,
-			"orderNum":      currentNumber,
-		})
-		if err != nil {
-			return nil, err
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		for _, parsedChapter := range toImport {
+			title := buildImportedTitle(parsedChapter.Title, currentNumber)
+			id, createErr := s.chapter.createChapter(tx, map[string]any{
+				"novelId":       novelID,
+				"title":         title,
+				"content":       parsedChapter.Content,
+				"summary":       parsedChapter.Summary,
+				"status":        "DRAFT",
+				"isPublic":      false,
+				"chapterNumber": currentNumber,
+				"orderNum":      currentNumber,
+			})
+			if createErr != nil {
+				return createErr
+			}
+			importedIDs = append(importedIDs, id)
+			imported = append(imported, map[string]any{
+				"id":            id,
+				"chapterNumber": currentNumber,
+				"title":         title,
+				"wordCount":     parsedChapter.WordCount,
+				"wasSplit":      parsedChapter.WasSplit,
+				"sourceTitle":   parsedChapter.SourceTitle,
+			})
+			currentNumber++
 		}
-		importedIDs = append(importedIDs, created.ID)
-		imported = append(imported, map[string]any{
-			"id":            created.ID,
-			"chapterNumber": created.ChapterNumber,
-			"title":         created.Title,
-			"wordCount":     created.WordCount,
-			"wasSplit":      parsedChapter.WasSplit,
-			"sourceTitle":   parsedChapter.SourceTitle,
-		})
-		currentNumber++
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	splitChapterCount := len(toImport) - len(parsed)
 	message := "导入完成。"

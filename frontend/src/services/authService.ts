@@ -20,6 +20,7 @@ interface RegisterRequest {
   email: string
   code?: string
   password: string
+  inviteCode?: string
 }
 
 interface AuthUser {

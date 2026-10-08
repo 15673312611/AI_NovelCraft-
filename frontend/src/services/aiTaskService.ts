@@ -146,10 +146,20 @@ class AITaskService {
 
   /**
    * 获取任务进度
+   * 兼容字段名：后端返回 progress，旧字段名为 progressPercentage
    */
   async getTaskProgress(taskId: number): Promise<any> {
     const response = await api.get(`/ai-tasks/${taskId}/progress`);
-    return response;
+    const progress: any = response;
+    if (
+      progress &&
+      typeof progress === 'object' &&
+      progress.progressPercentage == null &&
+      progress.progress != null
+    ) {
+      progress.progressPercentage = progress.progress;
+    }
+    return progress;
   }
 
   /**
@@ -170,17 +180,38 @@ class AITaskService {
   ): () => void {
     let isPolling = true;
     let timeoutId: NodeJS.Timeout;
+    let emptyResponseCount = 0; // 连续空响应次数（任务可能已被删除）
 
     const poll = async () => {
       if (!isPolling) return;
 
       try {
         const progress = await this.getTaskProgress(taskId);
+
+        // stop() 后 in-flight 请求返回，不再触发回调
+        if (!isPolling) return;
+
+        // 空响应（任务可能已被删除）：连续 3 次后终止
+        if (!progress || progress.status === undefined) {
+          emptyResponseCount++;
+          if (emptyResponseCount >= 3) {
+            isPolling = false;
+            onError('任务进度数据为空，任务可能已被删除');
+            return;
+          }
+          timeoutId = setTimeout(poll, interval);
+          return;
+        }
+
+        emptyResponseCount = 0;
         onProgress(progress);
 
         if (progress.status === 'COMPLETED') {
-          isPolling = false;
           const task = await this.getAITaskById(taskId);
+          // stop() 期间任务详情已返回，不再触发回调
+          if (!isPolling) return;
+          // 置 false 放在回调前：getAITaskById 抛错时仍能重试，最终必达 onComplete/onError
+          isPolling = false;
           onComplete(task);
         } else if (progress.status === 'FAILED' || progress.status === 'CANCELLED') {
           isPolling = false;
@@ -191,7 +222,9 @@ class AITaskService {
         }
       } catch (error: any) {
         console.error('轮询任务进度失败:', error);
-        
+
+        if (!isPolling) return;
+
         // 如果是网络错误，继续尝试
         if (error.message?.includes('网络') || error.message?.includes('Network')) {
           timeoutId = setTimeout(poll, interval * 2); // 网络错误时延长间隔

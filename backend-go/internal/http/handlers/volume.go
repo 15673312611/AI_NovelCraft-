@@ -173,25 +173,41 @@ func (h *VolumeHandler) ListCharacterProfiles(c *gin.Context) {
 	if !requireVolumeOwner(c, h.services, volumeID) {
 		return
 	}
+	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 	result, err := h.services.Volume.GetCharacterProfiles(volumeID)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// 兜底：老卷创建于角色档案改造前，可能没有卷人设。为空时从角色档案快照补种一次，
-	// 兼容新版纯文本角色档案格式（seedFirstVolumeProfiles 已支持）。
-	if count := pickCompatInt(result["count"], 0); count <= 0 && volumeID > 0 {
-		if volume := h.volumeByID(volumeID); volume != nil {
-			novelID := pickCompatInt64(firstNonNil(volume, "novel_id", "novelId"), 0)
-			volumeNumber := pickCompatInt(volume["volume_number"], 1)
-			if novelID > 0 {
-				if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
-					return seedFirstVolumeProfiles(tx, novelID, volumeID, volumeNumber)
-				}); err == nil {
-					result, _ = h.services.Volume.GetCharacterProfiles(volumeID)
-				}
-			}
-		}
+	c.JSON(http.StatusOK, result)
+}
+
+func (h *VolumeHandler) SyncCharacterProfilesFromArchive(c *gin.Context) {
+	volumeID, _ := strconv.ParseInt(c.Param("volumeId"), 10, 64)
+	if !requireVolumeOwner(c, h.services, volumeID) {
+		return
+	}
+	volume := h.volumeByID(volumeID)
+	if volume == nil {
+		response.Error(c, http.StatusNotFound, "分卷不存在")
+		return
+	}
+	novelID := pickCompatInt64(firstNonNil(volume, "novel_id", "novelId"), 0)
+	volumeNumber := pickCompatInt(volume["volume_number"], 1)
+	if novelID <= 0 {
+		response.Error(c, http.StatusBadRequest, "分卷缺少关联小说")
+		return
+	}
+	if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
+		return seedFirstVolumeProfiles(tx, novelID, volumeID, volumeNumber)
+	}); err != nil {
+		response.Error(c, http.StatusInternalServerError, "同步角色档案失败: "+err.Error())
+		return
+	}
+	result, err := h.services.Volume.GetCharacterProfiles(volumeID)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, err.Error())
+		return
 	}
 	c.JSON(http.StatusOK, result)
 }
@@ -285,8 +301,8 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 	if count <= 0 {
 		count = 10
 	}
-	if count > 10 {
-		count = 10
+	if count > 15 {
+		count = 15
 	}
 	startInVolume := h.nextChapterInVolume(volume, regenerate)
 	if regenerate && requestedStart > 0 {
@@ -416,6 +432,19 @@ func (h *VolumeHandler) volumeOutlineParametersMessage(novel, volume, outline ma
 	appendVolumeParameterSection(&builder, "【前置章纲摘要】", previousOutlines)
 	appendVolumeParameterSection(&builder, "【上一章真实正文】", previousChapter)
 	appendVolumeParameterSection(&builder, "【本次用户额外要求】", requirement)
+	batchPrinciples := managedPromptContent(h.services, "volume.chapter_outline.batch_principles.v1")
+	if strings.TrimSpace(batchPrinciples) != "" {
+		batchPrinciples = renderPromptTemplate(batchPrinciples, map[string]any{
+			"batch_start_global": startGlobal,
+		})
+	} else {
+		batchPrinciples = strings.Join([]string{
+			fmt.Sprintf("1. 首章承接：本次批次的第一章（全书第 %d 章）必须紧密承接上一章正文的落脚镜头与未决危机，迅速展开本批次核心矛盾。", startGlobal),
+			"2. 草蛇灰线（SeedBank）：在推进主线冲突的同时，中途章节可漫不经心地随手埋下1个微小异常、未解细节或神秘物品作为线索种子（切忌生硬宣称）；亦可借机呼应推进此前埋下的伏笔种子。",
+			"3. 批次接力棒（Baton）：批次最后一章细纲必须保留强烈的情绪悬念或倒计时危机，并在细纲结尾指明引向下一批次的关键抓手，实现批次间无缝接力。",
+		}, "\n")
+	}
+	appendVolumeParameterSection(&builder, "【批次章纲规划原则（草蛇灰线与接力棒机制）】", batchPrinciples)
 	return builder.String()
 }
 
@@ -449,6 +478,9 @@ func (h *VolumeHandler) volumeOutlineContent(novelID int64, outline map[string]a
 func (h *VolumeHandler) volumeContinuitySnapshot(novelID int64, batchStartGlobal int) string {
 	if novelID <= 0 || batchStartGlobal <= 1 {
 		return ""
+	}
+	if ledgerContent := renderNarrativeLedgerForOutline(h.services.DB, h.services.Schema, novelID, batchStartGlobal); ledgerContent != "" {
+		return ledgerContent
 	}
 	parts := make([]string, 0, 4)
 	if h.services.Schema.TableExists("graph_character_state") {
@@ -638,10 +670,11 @@ func (h *VolumeHandler) persistBatchOutlines(volume map[string]any, outlines []m
 			record["id"] = existingID
 		} else {
 			record["created_at"] = time.Now()
-			if err := h.services.DB.Table("volume_chapter_outlines").Create(record).Error; err != nil {
+			createdID, err := createWithLastInsertID(h.services, "volume_chapter_outlines", record)
+			if err != nil {
 				return nil, err
 			}
-			_ = h.services.DB.Raw("SELECT LAST_INSERT_ID()").Scan(&existingID).Error
+			existingID = createdID
 			record["id"] = existingID
 		}
 		saved = append(saved, record)
@@ -708,7 +741,7 @@ func (h *VolumeHandler) volumeProfilesContext(volumeID int64) string {
 	}
 	rows := make([]map[string]any, 0)
 	_ = h.services.DB.Raw(`
-		SELECT character_name, summary
+		SELECT character_name, summary, COALESCE(description, '') AS description
 		FROM volume_character_profiles
 		WHERE volume_id = ?
 		ORDER BY id ASC
@@ -719,13 +752,63 @@ func (h *VolumeHandler) volumeProfilesContext(volumeID int64) string {
 		if name == "" {
 			continue
 		}
-		builder.WriteString("[")
+		builder.WriteString("【")
 		builder.WriteString(name)
-		builder.WriteString("]\n")
-		appendProfileLine(&builder, "摘要", row["summary"])
-		builder.WriteString("\n")
+		builder.WriteString("】\n")
+		if desc := strings.TrimSpace(asString(row["description"])); desc != "" {
+			builder.WriteString(desc)
+			builder.WriteString("\n\n")
+		} else if summary := strings.TrimSpace(asString(row["summary"])); summary != "" {
+			builder.WriteString(summary)
+			builder.WriteString("\n\n")
+		}
 	}
-	return builder.String()
+	return strings.TrimSpace(builder.String())
+}
+
+func (h *VolumeHandler) volumeProfilesContextWithFallback(volumeID, novelID int64) string {
+	res := h.volumeProfilesContext(volumeID)
+	if strings.TrimSpace(res) != "" {
+		return res
+	}
+	if novelID <= 0 || h.services.Schema == nil || !h.services.Schema.TableExists("novel_character_archives") {
+		return ""
+	}
+	var archives []map[string]any
+	_ = h.services.DB.Raw(`
+		SELECT character_name, COALESCE(summary, '') AS summary, COALESCE(description, '') AS description, COALESCE(current_state, '') AS current_state
+		FROM novel_character_archives
+		WHERE novel_id = ? AND is_active = 1
+		ORDER BY id ASC
+	`, novelID).Scan(&archives).Error
+	if len(archives) == 0 {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString("（前卷传承的活跃角色档案，供本卷继承身份并演变状态）：\n")
+	for _, row := range archives {
+		name := strings.TrimSpace(asString(row["character_name"]))
+		if name == "" {
+			continue
+		}
+		builder.WriteString("【")
+		builder.WriteString(name)
+		builder.WriteString("】")
+		if state := strings.TrimSpace(asString(row["current_state"])); state != "" {
+			builder.WriteString(" [当前状态: ")
+			builder.WriteString(state)
+			builder.WriteString("]")
+		}
+		builder.WriteString("\n")
+		if desc := strings.TrimSpace(asString(row["description"])); desc != "" {
+			builder.WriteString(desc)
+			builder.WriteString("\n\n")
+		} else if summary := strings.TrimSpace(asString(row["summary"])); summary != "" {
+			builder.WriteString(summary)
+			builder.WriteString("\n\n")
+		}
+	}
+	return strings.TrimSpace(builder.String())
 }
 
 func appendProfileLine(builder *strings.Builder, label string, value any) {
@@ -859,7 +942,8 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 	}
 	if strings.TrimSpace(asString(payload["existingProfiles"])) == "" {
 		payload = copyMap(payload)
-		payload["existingProfiles"] = h.volumeProfilesContext(volumeID)
+		novelID := pickCompatInt64(volume["novel_id"], 0)
+		payload["existingProfiles"] = h.volumeProfilesContextWithFallback(volumeID, novelID)
 	}
 	messages := buildVolumeProfilesMessages(h.services, novel, volume, outline, payload)
 	result, err := h.services.AI.CallMessagesWithConfig(ctx, userID, messages, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "volume_character_profiles")
@@ -908,10 +992,11 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 			record["id"] = existingID
 		} else {
 			record["created_at"] = time.Now()
-			if err := h.services.DB.Table("volume_character_profiles").Create(record).Error; err != nil {
+			createdID, err := createWithLastInsertID(h.services, "volume_character_profiles", record)
+			if err != nil {
 				return nil, err
 			}
-			_ = h.services.DB.Raw("SELECT LAST_INSERT_ID()").Scan(&existingID).Error
+			existingID = createdID
 			record["id"] = existingID
 		}
 		saved = append(saved, record)
@@ -921,6 +1006,17 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 			return map[string]any{"volumeId": volumeID, "count": 0, "profiles": []map[string]any{}}, nil
 		}
 		return nil, fmt.Errorf("本卷人设生成为空，请重试")
+	}
+	if !boolFromPayload(payload, "appendOnly", "append_only", "newOnly", "new_only") {
+		savedIDs := make([]int64, 0, len(saved))
+		for _, s := range saved {
+			if id := pickCompatInt64(s["id"], 0); id > 0 {
+				savedIDs = append(savedIDs, id)
+			}
+		}
+		if len(savedIDs) > 0 {
+			_ = h.services.DB.Table("volume_character_profiles").Where("volume_id = ? AND id NOT IN ?", volumeID, savedIDs).Delete(nil).Error
+		}
 	}
 	return map[string]any{"volumeId": volumeID, "count": len(saved), "profiles": saved}, nil
 }
@@ -1065,7 +1161,7 @@ func buildVolumeProfilesMessages(services *service.Services, novel, volume, outl
 	// foundation character archive contract.
 	template := managedPromptContent(services, "foundation.characters.v1")
 	if template == "" {
-		template = `你是资深长篇小说角色统筹。请根据后续消息提供的当前卷上下文生成可用于细纲和正文的人设。只输出严格 JSON 数组，每个对象必须包含 character_name、current_persona、core_motivation、stance_relationships、unfinished_goals、behavior_bottom_line 六个完整中文字符串字段；不要输出 Markdown、解释或代码块。`
+		template = `你是商业长篇小说人物总策划。请根据当前卷蓝图，严格只生成 3~4 个本卷骨架核心角色（主角、核心敌对、核心软肋、关键领路人），边缘配角留给后续细纲涌现。只输出严格 JSON 对象 {"characters": [{"name": "角色名", "summary": "一句话定位与功能", "description": "【定位与身份】...\n【生态职能】...\n【死穴与执念】...\n【读者期待兑现】...\n【弹性退出通道与遗产】...\n【认知反差】..."}]}，不要输出 Markdown、解释或代码块。`
 	}
 	// The managed template is the instruction message; runtime context is sent
 	// separately, so remove template placeholders instead of exposing them.

@@ -472,6 +472,24 @@ const VolumeManagementPage: React.FC = () => {
   const outlineStreamTextRef = useRef('');
   const outlineStreamFrameRef = useRef<number | null>(null);
   const outlineStreamMetaRef = useRef<OutlineStreamMeta | null>(null);
+  const isRegeneratingRef = useRef(false); // 重新生成卷的真实状态（供 setTimeout 闭包读取，避免过期闭包恒为 false）
+  const fakeProgressRef = useRef(0); // 假进度条（供闭包读取真实值）
+  const isMountedRef = useRef(true); // 组件是否仍挂载（轮询完成后的导航/ setState 守卫）
+  const volumePollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null); // 蓝图轮询 interval，卸载时兜底清理
+  const outlineGenerateAbortRef = useRef<AbortController | null>(null); // 大纲生成流的中止控制器
+
+  // 组件卸载时：标记已卸载、清理轮询 interval、中止进行中的大纲生成流
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (volumePollIntervalRef.current) {
+        clearInterval(volumePollIntervalRef.current);
+        volumePollIntervalRef.current = null;
+      }
+      outlineGenerateAbortRef.current?.abort();
+    };
+  }, []);
 
   const cancelOutlineStreamFrame = React.useCallback(() => {
     if (outlineStreamFrameRef.current !== null) {
@@ -1460,7 +1478,11 @@ const checkSuperOutline = async () => {
     const maxConsecutiveErrors = 3; // 最多允许3次连续错误
 
     // 标记正在生成卷（持久化到 localStorage）
-    localStorage.setItem(`novel_${novelId}_generating_volumes`, Date.now().toString());
+    try {
+      localStorage.setItem(`novel_${novelId}_generating_volumes`, Date.now().toString());
+    } catch (error) {
+      console.warn('写入卷生成标记失败', error);
+    }
     console.log('[轮询] 开始轮询当前卷蓝图生成，已设置 localStorage 标记');
     setIsGenerating(true);
 
@@ -1472,10 +1494,17 @@ const checkSuperOutline = async () => {
           clearInterval(intervalId);
           intervalId = null;
         }
+        if (volumePollIntervalRef.current !== null) {
+          volumePollIntervalRef.current = null;
+        }
         setStopPolling(null);
       };
 
       intervalId = setInterval(async () => {
+        if (!isMountedRef.current) {
+          cleanupPolling();
+          return;
+        }
         attempts++;
         try {
           // 更新进度 - 优化为3分钟模拟曲线，前期快后期慢，分段增长
@@ -1598,6 +1627,10 @@ const checkSuperOutline = async () => {
               cleanupPolling();
               clearVolumeGenerationTracking();
               console.log('[轮询] 当前卷蓝图生成完成，已清除生成跟踪');
+              if (!isMountedRef.current) {
+                resolve();
+                return;
+              }
 
               // 当前卷蓝图生成完成，直接跳到步骤2
               setTaskProgress({ percentage: 100, message: '当前卷蓝图生成完成！' });
@@ -1661,6 +1694,7 @@ const checkSuperOutline = async () => {
           reject(new Error('当前卷蓝图生成超时'));
         }
       }, 4000); // 每次轮询间隔4秒
+      volumePollIntervalRef.current = intervalId;
 
       setStopPolling(() => () => {
         cleanupPolling();
@@ -1825,6 +1859,8 @@ const checkSuperOutline = async () => {
 
     setLoading(true);
     setIsGenerating(true);
+    const controller = new AbortController();
+    outlineGenerateAbortRef.current = controller;
     try {
       // 先保存章节总数、字数等小说配置
       if (novel) {
@@ -1938,6 +1974,7 @@ const checkSuperOutline = async () => {
           'Cache-Control': 'no-cache',
           ...(localStorage.getItem('token') ? { 'Authorization': `Bearer ${localStorage.getItem('token')}` } : {})
         },
+        signal: controller.signal,
         body: JSON.stringify(withAIConfig({
           novelId: novelId,
           basicIdea: values.basicIdea,
@@ -2005,18 +2042,23 @@ const checkSuperOutline = async () => {
     } catch (error: any) {
       finalizeOutlineStream();
       console.error('[生成大纲失败]', error);
-      message.error({
-        content: formatAIErrorMessage(error),
-        duration: 5,
-        style: { marginTop: '20vh' }
-      });
-      
+      if (error?.name !== 'AbortError') {
+        message.error({
+          content: formatAIErrorMessage(error),
+          duration: 5,
+          style: { marginTop: '20vh' }
+        });
+      }
+
       // 确保完全重置状态
       setIsGeneratingOutline(false);
       setCurrentSuperOutline(null);
       setLoading(false);
       setIsGenerating(false);
     } finally {
+      if (outlineGenerateAbortRef.current === controller) {
+        outlineGenerateAbortRef.current = null;
+      }
       // 防止状态残留
       setIsGeneratingOutline(false);
       setLoading(false);
@@ -2257,6 +2299,9 @@ const regenerateSuperOutline = async () => {
     setIsGeneratingOutline(true);
     setOutlineGenerationVisible(false);
 
+    const controller = new AbortController();
+    outlineGenerateAbortRef.current = controller;
+
     try {
       // 直接使用之前保存的构思重新生成，不需要用户再次输入
       // 从 currentSuperOutline 或 novel 中获取原始构思
@@ -2290,6 +2335,7 @@ const regenerateSuperOutline = async () => {
           'Cache-Control': 'no-cache',
           ...(localStorage.getItem('token') ? { 'Authorization': `Bearer ${localStorage.getItem('token')}` } : {})
         },
+        signal: controller.signal,
         body: JSON.stringify(withAIConfig({
           novelId: novelId,
           basicIdea: basicIdea, // 使用之前的构思，不携带已生成的大纲内容
@@ -2347,8 +2393,14 @@ const regenerateSuperOutline = async () => {
     } catch (error: any) {
       finalizeOutlineStream();
       console.error('[重新生成大纲失败]', error);
-      message.error(formatAIErrorMessage(error));
       setIsGeneratingOutline(false);
+      if (error?.name !== 'AbortError') {
+        message.error(formatAIErrorMessage(error));
+      }
+    } finally {
+      if (outlineGenerateAbortRef.current === controller) {
+        outlineGenerateAbortRef.current = null;
+      }
     }
   };
 
@@ -3371,19 +3423,20 @@ const enterWriting = (volume: NovelVolume) => {
                           onOk: async () => {
                             try {
                               setIsRegeneratingVolumes(true);
+                              isRegeneratingRef.current = true;
                               setFakeProgress(0);
+                              fakeProgressRef.current = 0;
                               setRegenerateProgress({ percentage: 0, message: '正在提交重新生成任务...' });
 
                               // 启动假进度条动画：每500ms增加5-10%，最多到85%
                               const fakeProgressInterval = setInterval(() => {
-                                setFakeProgress(prev => {
-                                  if (prev >= 85) {
-                                    clearInterval(fakeProgressInterval);
-                                    return prev;
-                                  }
-                                  const increment = Math.floor(Math.random() * 6) + 5; // 5-10%
-                                  return Math.min(prev + increment, 85);
-                                });
+                                if (fakeProgressRef.current >= 85) {
+                                  clearInterval(fakeProgressInterval);
+                                  return;
+                                }
+                                const increment = Math.floor(Math.random() * 6) + 5; // 5-10%
+                                fakeProgressRef.current = Math.min(fakeProgressRef.current + increment, 85);
+                                setFakeProgress(fakeProgressRef.current);
                               }, 500);
 
                               const volumeTemplateId = getSelectedVolumeTemplateId();
@@ -3410,12 +3463,13 @@ const enterWriting = (volume: NovelVolume) => {
                                     const taskResp = await api.get(`/ai-tasks/${taskId}`);
                                     const task = taskResp.data || taskResp;
 
-                                    // 更新进度：使用真实进度和假进度的较大值
+                                    // 更新进度：使用真实进度和假进度的较大值（通过 ref 读取真实假进度值）
                                     if (task.progress !== undefined) {
                                       const realProgress = task.progress;
-                                      setFakeProgress(prev => Math.max(prev, realProgress));
+                                      fakeProgressRef.current = Math.max(fakeProgressRef.current, realProgress);
+                                      setFakeProgress(fakeProgressRef.current);
                                       setRegenerateProgress({
-                                        percentage: Math.max(fakeProgress, realProgress),
+                                        percentage: fakeProgressRef.current,
                                         message: task.message || '正在重新生成当前卷蓝图...'
                                       });
                                     }
@@ -3424,22 +3478,27 @@ const enterWriting = (volume: NovelVolume) => {
                                       clearInterval(pollInterval);
                                       clearInterval(fakeProgressInterval);
                                       setFakeProgress(100);
+                                      fakeProgressRef.current = 100;
                                       setRegenerateProgress({ percentage: 100, message: '重新生成完成！' });
                                       message.success('当前卷蓝图重新生成完成');
 
                                       // 延迟一下再刷新，让用户看到100%
                                       setTimeout(() => {
                                         setIsRegeneratingVolumes(false);
+                                        isRegeneratingRef.current = false;
                                         setRegenerateProgress(null);
                                         setFakeProgress(0);
+                                        fakeProgressRef.current = 0;
                                         loadVolumes();
                                       }, 1000);
                                     } else if (task.status === 'FAILED') {
                                       clearInterval(pollInterval);
                                       clearInterval(fakeProgressInterval);
                                       setIsRegeneratingVolumes(false);
+                                      isRegeneratingRef.current = false;
                                       setRegenerateProgress(null);
                                       setFakeProgress(0);
+                                      fakeProgressRef.current = 0;
                                       message.error('当前卷蓝图生成失败: ' + (task.error || '未知错误'));
                                     }
                                   } catch (err) {
@@ -3447,33 +3506,40 @@ const enterWriting = (volume: NovelVolume) => {
                                   }
                                 }, 2000);
 
-                                // 10分钟后停止轮询
+                                // 10分钟后停止轮询（通过 ref 读取真实状态，避免过期闭包）
                                 setTimeout(() => {
                                   clearInterval(pollInterval);
                                   clearInterval(fakeProgressInterval);
-                                  if (isRegeneratingVolumes) {
+                                  if (isRegeneratingRef.current) {
                                     setIsRegeneratingVolumes(false);
+                                    isRegeneratingRef.current = false;
                                     setRegenerateProgress(null);
                                     setFakeProgress(0);
+                                    fakeProgressRef.current = 0;
                                     message.warning('任务超时，请刷新页面查看结果');
                                   }
                                 }, 600000);
                               } else {
                                 clearInterval(fakeProgressInterval);
                                 setFakeProgress(100);
+                                fakeProgressRef.current = 100;
                                 setRegenerateProgress({ percentage: 100, message: '重新生成完成！' });
                                 setTimeout(() => {
                                   setIsRegeneratingVolumes(false);
+                                  isRegeneratingRef.current = false;
                                   setRegenerateProgress(null);
                                   setFakeProgress(0);
+                                  fakeProgressRef.current = 0;
                                   loadVolumes();
                                 }, 1000);
                               }
                             } catch (error: any) {
                               console.error('重新生成当前卷蓝图失败:', error);
                               setIsRegeneratingVolumes(false);
+                              isRegeneratingRef.current = false;
                               setRegenerateProgress(null);
                               setFakeProgress(0);
+                              fakeProgressRef.current = 0;
                               message.error(formatAIErrorMessage(error));
                             }
                           }

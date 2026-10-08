@@ -56,11 +56,14 @@ api.interceptors.response.use(
       localStorage.setItem(TOKEN_STORAGE_KEY, renewedToken)
     }
     const payload: any = response.data
-    const businessCode = payload ? Number(payload.code) : 0
-    if (payload && Number.isFinite(businessCode) && businessCode >= 400) {
-      const businessError: any = new Error(payload.message || '请求失败')
-      businessError.response = { status: businessCode, data: payload }
-      return Promise.reject(businessError)
+    if (payload && payload.code != null) {
+      const businessCode = typeof payload.code === 'number' ? payload.code : Number(payload.code)
+      // 非数字 code（字符串且无法解析）按业务错误处理，避免 NaN 放行
+      if (!Number.isFinite(businessCode) || businessCode >= 400) {
+        const businessError: any = new Error(payload.message || '请求失败')
+        businessError.response = { status: Number.isFinite(businessCode) ? businessCode : 500, data: payload }
+        return Promise.reject(businessError)
+      }
     }
     return payload
   },

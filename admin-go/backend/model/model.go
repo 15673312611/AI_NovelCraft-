@@ -179,7 +179,9 @@ type AIImageModel struct {
 	DisplayName    string    `gorm:"column:display_name" json:"displayName"`
 	Provider       string    `gorm:"column:provider" json:"provider"`
 	APIBaseURL     string    `gorm:"column:api_base_url" json:"apiBaseUrl"`
-	APIKey         string    `gorm:"column:api_key" json:"apiKey,omitempty"`
+	APIKey         string    `gorm:"column:api_key" json:"-"`
+	// APIKeyMasked is a read-only display hint (e.g. "sk-1***abcd"), populated by handlers; never the raw key.
+	APIKeyMasked   string    `gorm:"-" json:"apiKeyMasked,omitempty"`
 	CostCredits    float64   `gorm:"column:cost_credits" json:"costCredits"`
 	DefaultSize    string    `gorm:"column:default_size" json:"defaultSize"`
 	SupportedSizes string    `gorm:"column:supported_sizes" json:"supportedSizes"`
@@ -381,6 +383,12 @@ type PageResult struct {
 }
 
 func NewPageResult(records interface{}, total int64, page, size int) PageResult {
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 {
+		size = 10
+	}
 	pages := total / int64(size)
 	if total%int64(size) != 0 {
 		pages++
@@ -427,6 +435,12 @@ type SpringPageResult struct {
 }
 
 func NewSpringPageResult(content interface{}, total int64, page, size int) SpringPageResult {
+	if page < 0 {
+		page = 0
+	}
+	if size < 1 {
+		size = 20
+	}
 	pages := total / int64(size)
 	if total%int64(size) != 0 {
 		pages++

@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { App, Layout, Spin, Modal, List, Button, Tag, Drawer, Progress, Input, InputNumber, Tooltip } from 'antd'
 import {
@@ -77,6 +77,7 @@ import {
 } from '@/services/volumeChapterOutlineService'
 import {
   getVolumeCharacterProfiles,
+  syncVolumeCharacterProfiles,
   generateVolumeCharacterProfiles,
   createVolumeCharacterProfile,
   updateVolumeCharacterProfile,
@@ -739,7 +740,11 @@ const WritingStudioPage: React.FC = () => {
   // 章节相关状态
   const [chapters, setChapters] = useState<Chapter[]>([])
   const [selectedChapter, setSelectedChapter] = useState<Chapter | null>(null)
-  
+
+  // 同步当前编辑选择到 ref，供生成完成回调检查用户是否已切换选择（避免强制覆盖）
+  const selectedChapterRef = useRef<Chapter | null>(null)
+  const editingTypeRef = useRef<'chapter' | 'document'>('chapter')
+
   // 文档相关状态
   const [folders, setFolders] = useState<NovelFolder[]>([])
   const [documentsMap, setDocumentsMap] = useState<Record<number, NovelDocument[]>>({})
@@ -747,7 +752,13 @@ const WritingStudioPage: React.FC = () => {
   
   // 编辑类型：'chapter' 或 'document'
   const [editingType, setEditingType] = useState<'chapter' | 'document'>('chapter')
-  
+
+  // 同步当前编辑选择到 ref，供生成完成回调检查用户是否已切换选择（避免强制覆盖）
+  useEffect(() => {
+    selectedChapterRef.current = selectedChapter
+    editingTypeRef.current = editingType
+  }, [selectedChapter, editingType])
+
   // 其他状态
   const [referenceFiles, setReferenceFiles] = useState<ReferenceFile[]>([])
   const [selectedReferenceIds, setSelectedReferenceIds] = useState<number[]>([])
@@ -881,6 +892,11 @@ const WritingStudioPage: React.FC = () => {
   const [isSavingNextVolumeBlueprint, setIsSavingNextVolumeBlueprint] = useState(false)
   const nextVolumeStreamAbortRef = useRef<AbortController | null>(null)
   const nextVolumeGenerationRequestRef = useRef(0)
+  const generateStreamAbortRef = useRef<AbortController | null>(null)
+  const traceRemovalAbortRef = useRef<AbortController | null>(null)
+  const reviewStreamAbortRef = useRef<AbortController | null>(null)
+  const outlineGenerateIntervalRef = useRef<number | null>(null)
+  const outlineGenerateTimeoutRef = useRef<number | null>(null)
 
   const [continuationModalVisible, setContinuationModalVisible] = useState(false)
   const [continuationGenerating, setContinuationGenerating] = useState(false)
@@ -901,6 +917,17 @@ const WritingStudioPage: React.FC = () => {
     return () => {
       nextVolumeStreamAbortRef.current?.abort()
       continuationAbortRef.current?.abort()
+      generateStreamAbortRef.current?.abort()
+      traceRemovalAbortRef.current?.abort()
+      reviewStreamAbortRef.current?.abort()
+      if (outlineGenerateIntervalRef.current !== null) {
+        window.clearInterval(outlineGenerateIntervalRef.current)
+        outlineGenerateIntervalRef.current = null
+      }
+      if (outlineGenerateTimeoutRef.current !== null) {
+        window.clearTimeout(outlineGenerateTimeoutRef.current)
+        outlineGenerateTimeoutRef.current = null
+      }
     }
   }, [])
   const [profileCount, setProfileCount] = useState<number | null>(null)
@@ -911,6 +938,7 @@ const WritingStudioPage: React.FC = () => {
   const [planningOutlinesLoading, setPlanningOutlinesLoading] = useState(false)
   const [profileDetailVisible, setProfileDetailVisible] = useState(false)
   const [profileSaving, setProfileSaving] = useState(false)
+  const [isSyncingProfiles, setIsSyncingProfiles] = useState(false)
   const [profileDeletingId, setProfileDeletingId] = useState<number | null>(null)
   const [editingProfile, setEditingProfile] = useState<VolumeCharacterProfile | null>(null)
   const [outlineDetailVisible, setOutlineDetailVisible] = useState(false)
@@ -1243,9 +1271,11 @@ const WritingStudioPage: React.FC = () => {
   }, [batchGenerationEnabled, novelIdNumber, selectedModel, temperature, writingStyleId])
 
   useEffect(() => {
+    let cancelled = false
+
     const loadInitialData = async () => {
       if (!novelIdNumber) return
-      
+
       try {
         setLoading(true)
         // 同时加载章节、文件夹、参考文件、卷蓝图等
@@ -1257,9 +1287,11 @@ const WritingStudioPage: React.FC = () => {
           getAllGenerators(),
           novelVolumeService.getVolumesByNovelId(novelIdNumber.toString()),
         ])
+        if (cancelled) return
 
         try {
           const novel = await novelService.getNovelById(novelIdNumber)
+          if (cancelled) return
           setNovelTitle(novel.title)
         } catch (e) {
           console.warn('获取小说信息失败', e)
@@ -1280,11 +1312,13 @@ const WritingStudioPage: React.FC = () => {
           try {
             if (!folderList || folderList.length === 0) {
               await initDefaultFolders(novelIdNumber)
+              if (cancelled) return
               finalFolders = await getFoldersByNovelId(novelIdNumber)
             }
 
             if (!chapterList || chapterList.length === 0) {
               finalChapters = await getChaptersByNovel(novelIdNumber)
+              if (cancelled) return
               if (!finalChapters || finalChapters.length === 0) {
                 try {
                   await createChapter(novelIdNumber, {
@@ -1301,12 +1335,14 @@ const WritingStudioPage: React.FC = () => {
                 finalChapters = await getChaptersByNovel(novelIdNumber)
               }
             }
+            if (cancelled) return
             console.log('初始化完成，文件夹数量:', finalFolders.length, '章节数量:', finalChapters.length)
           } catch (err: any) {
             console.error('初始化写作工作室失败', err)
             hasInitialized.current[studioInitKey] = false
           }
         }
+        if (cancelled) return
 
         setChapters(finalChapters)
         setFolders(finalFolders)
@@ -1364,6 +1400,7 @@ const WritingStudioPage: React.FC = () => {
                 content: '',
                 chapterNumber: activeChapterStart,
               })
+              if (cancelled) return
               finalChapters = [...finalChapters, placeholderChapter]
               setChapters(finalChapters)
             } catch (placeholderError: any) {
@@ -1371,6 +1408,7 @@ const WritingStudioPage: React.FC = () => {
               if (errorMessage.includes('章节编号已存在')) {
                 try {
                   finalChapters = await getChaptersByNovel(novelIdNumber)
+                  if (cancelled) return
                   setChapters(finalChapters)
                 } catch (refreshPlaceholderError) {
                   console.warn('刷新已有下一卷起始章节失败', refreshPlaceholderError)
@@ -1381,6 +1419,7 @@ const WritingStudioPage: React.FC = () => {
             }
           }
         }
+        if (cancelled) return
         setIsSearching(false)
         setSearchResults([])
 
@@ -1390,6 +1429,7 @@ const WritingStudioPage: React.FC = () => {
             const sortedChapters = [...finalChapters].sort((a, b) => (b.chapterNumber || 0) - (a.chapterNumber || 0))
             const latestChapter = sortedChapters[0]
             const detail = await getChapterById(latestChapter.id)
+            if (cancelled) return
             setSelectedChapter(detail)
             setEditingType('chapter')
             setSelectedTreeKey(`chapter-${latestChapter.id}`)
@@ -1402,13 +1442,21 @@ const WritingStudioPage: React.FC = () => {
         // 预加载所有文件夹的文档，确保 FileTree 能正确显示内容
         loadAllFoldersDocuments(finalFolders)
       } catch (error: any) {
-        message.error(error?.message || '加载数据失败')
+        if (!cancelled) {
+          message.error(error?.message || '加载数据失败')
+        }
       } finally {
-        setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+        }
       }
     }
 
     loadInitialData()
+
+    return () => {
+      cancelled = true
+    }
   }, [initialVolumeId, novelIdNumber])
 
   const loadFullNovelOutline = async () => {
@@ -2472,22 +2520,17 @@ const WritingStudioPage: React.FC = () => {
 
   const loadFolderDocuments = useCallback(
     async (folderId: number) => {
-      setDocumentsMap((prev) => {
-        // 如果已经有数据，不重复加载，但允许强制刷新（这里先保留旧逻辑）
-        if (prev[folderId]) return prev
-        
-        getDocumentsByFolder(folderId)
-          .then((docs) => {
-            setDocumentsMap((current) => ({ ...current, [folderId]: docs }))
-          })
-          .catch((error: any) => {
-            message.error(error?.message || '加载文件夹文档失败')
-          })
-        
-        return prev
-      })
+      // 如果已经有数据，不重复加载，但允许强制刷新（这里先保留旧逻辑）
+      if (documentsMap[folderId]) return
+
+      try {
+        const docs = await getDocumentsByFolder(folderId)
+        setDocumentsMap((current) => ({ ...current, [folderId]: docs }))
+      } catch (error: any) {
+        message.error(error?.message || '加载文件夹文档失败')
+      }
     },
-    []
+    [documentsMap]
   )
 
   // 批量加载所有文件夹的文档
@@ -3001,6 +3044,9 @@ const WritingStudioPage: React.FC = () => {
     let accumulatedContent = ''
     let hasStreamContent = false
 
+    const controller = new AbortController()
+    generateStreamAbortRef.current = controller
+
     try {
       // 重置所有状态，确保每次生成都是全新的
       setIsGenerating(true)
@@ -3016,6 +3062,13 @@ const WritingStudioPage: React.FC = () => {
         const latestChapters = await getChaptersByNovel(novelIdNumber)
         setChapters(latestChapters)
         if (currentChapterNumber) {
+          // 用户在生成期间切换了编辑对象时，跳过选中项更新，保留用户当前编辑
+          const stillOnTarget =
+            editingTypeRef.current === 'chapter'
+            && selectedChapterRef.current?.chapterNumber === currentChapterNumber
+          if (!stillOnTarget) {
+            return
+          }
           const latestTarget = latestChapters.find((chapter) => chapter.chapterNumber === currentChapterNumber)
           if (latestTarget?.id) {
             const detail = await getChapterById(latestTarget.id)
@@ -3080,6 +3133,7 @@ const WritingStudioPage: React.FC = () => {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(requestBody),
+        signal: controller.signal,
       })
 
       if (!response.ok) {
@@ -3121,7 +3175,7 @@ const WritingStudioPage: React.FC = () => {
         if (normalizedEvent === 'warning') {
           phases.push(`⚠️ ${data}`)
           setGenerationPhases([...phases])
-          if (data.includes('章节概要生成失败') || data.includes('图谱更新失败')) {
+          if (data.includes('章节概要生成失败') || data.includes('图谱更新失败') || data.includes('账本滚动更新异常')) {
             postProcessingFailed = true
           }
           if (!override?.silent) {
@@ -3244,11 +3298,17 @@ const WritingStudioPage: React.FC = () => {
         return false
       }
     } catch (error: any) {
+      setIsGenerating(false)
+
+      if (error?.name === 'AbortError') {
+        // 流被中止（组件卸载或新请求），不弹错误提示
+        return false
+      }
+
       console.error('AI生成失败:', error)
       if (!override?.silent) {
         message.error(formatAIErrorMessage(error))
       }
-      setIsGenerating(false)
 
       if (!hasStreamContent) {
         flushAIOutput('')
@@ -3256,6 +3316,10 @@ const WritingStudioPage: React.FC = () => {
         setHasContentStarted(false)
       }
       return false
+    } finally {
+      if (generateStreamAbortRef.current === controller) {
+        generateStreamAbortRef.current = null
+      }
     }
   }
 
@@ -3349,7 +3413,7 @@ const WritingStudioPage: React.FC = () => {
           current: index + 1,
           total: targetNumbers.length,
           chapterNumber,
-          status: `第 ${chapterNumber} 章正文、概要和图谱已完成`,
+          status: `第 ${chapterNumber} 章正文、概要和叙事账本已完成`,
         })
       }
 
@@ -3762,18 +3826,21 @@ const WritingStudioPage: React.FC = () => {
       message.warning('请先编辑内容后再进行AI消痕')
       return
     }
+    const controller = new AbortController()
+    traceRemovalAbortRef.current = controller
+
     try {
       setIsRemovingTrace(true)
       setProcessedContent('')
       setTraceRemovalDrawerVisible(true)
-      
+
       const token = localStorage.getItem('token')
       // 直接传递内容，后端使用系统配置的AI模型
       const requestBody = {
         content: currentContent,
         model: selectedModel // 可选：传递选中的模型ID
       }
-      
+
       const response = await fetch('/api/ai/remove-trace-stream', {
         method: 'POST',
         headers: {
@@ -3782,7 +3849,8 @@ const WritingStudioPage: React.FC = () => {
           'Cache-Control': 'no-cache',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
       })
       
       if (!response.ok) {
@@ -3863,11 +3931,17 @@ const WritingStudioPage: React.FC = () => {
       }
     } catch (error: any) {
       console.error('AI消痕失败:', error)
-      message.error(formatAIErrorMessage(error))
       setIsRemovingTrace(false)
+      if (error?.name !== 'AbortError') {
+        message.error(formatAIErrorMessage(error))
+      }
+    } finally {
+      if (traceRemovalAbortRef.current === controller) {
+        traceRemovalAbortRef.current = null
+      }
     }
   }
-  
+
   // AI审稿处理 - 第一次点击打开弹窗
   const handleReviewManuscript = () => {
     const currentContent = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
@@ -3892,17 +3966,20 @@ const WritingStudioPage: React.FC = () => {
       return
     }
     
+    const controller = new AbortController()
+    reviewStreamAbortRef.current = controller
+
     try {
       setIsReviewing(true)
       setReviewResult('')
-      
+
       const token = localStorage.getItem('token')
       // 直接传递内容，后端使用系统配置的AI模型
       const requestBody = {
         content: currentContent,
         model: selectedModel // 可选：传递选中的模型ID
       }
-      
+
       const response = await fetch('/api/ai/review-manuscript-stream', {
         method: 'POST',
         headers: {
@@ -3911,7 +3988,8 @@ const WritingStudioPage: React.FC = () => {
           'Cache-Control': 'no-cache',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
       })
       
       if (!response.ok) {
@@ -3983,8 +4061,14 @@ const WritingStudioPage: React.FC = () => {
       }
     } catch (error: any) {
       console.error('AI审稿失败:', error)
-      message.error(formatAIErrorMessage(error))
       setIsReviewing(false)
+      if (error?.name !== 'AbortError') {
+        message.error(formatAIErrorMessage(error))
+      }
+    } finally {
+      if (reviewStreamAbortRef.current === controller) {
+        reviewStreamAbortRef.current = null
+      }
     }
   }
 
@@ -4051,7 +4135,7 @@ const WritingStudioPage: React.FC = () => {
     ]
     
     let progressIndex = 0
-    const progressInterval = setInterval(() => {
+    const progressInterval = window.setInterval(() => {
       if (progressIndex < progressMessages.length) {
         const { percent, msg } = progressMessages[progressIndex]
         setOutlineGeneratePercent(percent)
@@ -4059,6 +4143,7 @@ const WritingStudioPage: React.FC = () => {
         progressIndex++
       }
     }, 15000) // 每15秒更新一次进度
+    outlineGenerateIntervalRef.current = progressInterval
 
     try {
       const targetCount = typeof countOverride === 'number' && Number.isFinite(countOverride)
@@ -4112,10 +4197,14 @@ const WritingStudioPage: React.FC = () => {
       }
 
       clearInterval(progressInterval)
+      if (outlineGenerateIntervalRef.current === progressInterval) {
+        outlineGenerateIntervalRef.current = null
+      }
       setOutlineGeneratePercent(100)
       setOutlineGenerateProgress('生成完成！')
 
-      setTimeout(() => {
+      const completionTimer = window.setTimeout(() => {
+        outlineGenerateTimeoutRef.current = null
         const totalGenerated = segments.reduce((sum, item) => sum + item.count, 0)
         const summaryText = segments
           .map((item) => `${item.volumeNumber ? `第${item.volumeNumber}卷` : item.volumeTitle}${item.count}章`)
@@ -4140,6 +4229,7 @@ const WritingStudioPage: React.FC = () => {
         setOutlineGenerateProgress('')
         setOutlineGeneratePercent(0)
       }, 500)
+      outlineGenerateTimeoutRef.current = completionTimer
 
       if (lastGeneratedVolumeId) {
         setManualPlanningVolumeId(lastGeneratedVolumeId)
@@ -4155,6 +4245,9 @@ const WritingStudioPage: React.FC = () => {
       }
     } catch (error: any) {
       clearInterval(progressInterval)
+      if (outlineGenerateIntervalRef.current === progressInterval) {
+        outlineGenerateIntervalRef.current = null
+      }
       console.error('生成细纲失败:', error)
       message.error(formatAIErrorMessage(error))
       setOutlineGenerateProgress('')
@@ -4561,6 +4654,28 @@ const WritingStudioPage: React.FC = () => {
     setProfileDetailVisible(true)
   }
 
+  const handleSyncProfilesFromArchive = async () => {
+    const volumeId = manualPlanningVolumeId || planningVolumeId || chapterOutlineVolumeId || Number(currentVolume?.id)
+    if (!volumeId) {
+      message.error('无法确定卷ID，请刷新页面重试')
+      return
+    }
+    setIsSyncingProfiles(true)
+    try {
+      const result = await syncVolumeCharacterProfiles(volumeId)
+      const count = Number(result.count ?? 0)
+      setProfileCount(count)
+      setPlanningProfiles(
+        Array.isArray(result.profiles) ? result.profiles.map((item) => normalizeVolumeCharacterProfile(item)) : []
+      )
+      message.success(count > 0 ? `已从全书设定同步 ${count} 个人设` : '全书角色档案中暂无可用角色')
+    } catch (error: any) {
+      message.error(formatAIErrorMessage(error))
+    } finally {
+      setIsSyncingProfiles(false)
+    }
+  }
+
   const handleSaveDetailProfile = async () => {
     if (!detailProfile || !editingProfile) return
 
@@ -4776,19 +4891,6 @@ const WritingStudioPage: React.FC = () => {
     setOutlineGenerateModalVisible(true)
   }
 
-  const outlineRangeText = useMemo(() => {
-    if (!outlineReminderInfo) return ''
-    const start = Math.max(1, (outlineReminderInfo.lastOutlineChapterInVolume || 0) + 1)
-    const total = outlineReminderInfo.totalChapters
-    // 本卷细纲已全部覆盖时，没有"下次生成"的范围，避免出现起点大于终点的倒挂区间
-    if (total && start > total) return ''
-    const end = total
-      ? Math.min(start + outlineBatchSize - 1, total)
-      : start + outlineBatchSize - 1
-    if (end < start) return ''
-    return start === end ? `卷内第 ${start} 章` : `卷内第 ${start} - ${end} 章`
-  }, [outlineReminderInfo, outlineBatchSize])
-
   const planningVolume = useMemo(() => {
     const candidateId = manualPlanningVolumeId || planningVolumeId || chapterOutlineVolumeId || currentVolume?.id
     if (candidateId && volumes && volumes.length > 0) {
@@ -4814,16 +4916,90 @@ const WritingStudioPage: React.FC = () => {
     })
   }, [chapterOutlineList])
 
+  const nextOutlineBatchInfo = useMemo(() => {
+    const maxCivFromList = sortedOutlineList.reduce((max, item) => {
+      const civ = Number(item.chapterInVolume ?? 0)
+      return civ > max ? civ : max
+    }, 0)
+    const maxCivFromReminder = Number(outlineReminderInfo?.lastOutlineChapterInVolume ?? 0)
+    const lastCiv = Math.max(maxCivFromList, maxCivFromReminder)
+
+    const totalChapters = resolveTotalChaptersInVolume(planningVolume) ?? (outlineReminderInfo?.totalChapters || null)
+    const isFirstBatch = lastCiv <= 0
+    const startCiv = lastCiv + 1
+
+    if (totalChapters && startCiv > totalChapters) {
+      return {
+        isComplete: true,
+        isFirstBatch: false,
+        startCiv,
+        endCiv: totalChapters,
+        count: 0,
+        rangeLabel: '',
+        buttonLabel: '本卷细纲已全部生成',
+        shortButtonLabel: '细纲已覆盖全卷',
+        fullDescription: '本卷所有章节细纲已生成完毕',
+      }
+    }
+
+    const endCiv = totalChapters
+      ? Math.min(startCiv + outlineBatchSize - 1, totalChapters)
+      : startCiv + outlineBatchSize - 1
+    const count = Math.max(1, endCiv - startCiv + 1)
+
+    // 全局章节范围计算（结合分卷在全书中的起始章节偏移）
+    const volumeStart = Number(planningVolume?.chapterStart ?? 0)
+    let rangeLabel = ''
+    if (volumeStart > 0) {
+      const startGlobal = volumeStart + startCiv - 1
+      const endGlobal = volumeStart + endCiv - 1
+      rangeLabel = startGlobal === endGlobal ? `第${startGlobal}章` : `第${startGlobal}-${endGlobal}章`
+    } else {
+      rangeLabel = startCiv === endCiv ? `第${startCiv}章` : `第${startCiv}-${endCiv}章`
+    }
+
+    const actionPrefix = isFirstBatch
+      ? '生成首批细纲'
+      : (count < outlineBatchSize ? `生成剩余${count}章细纲` : `生成后${count}章细纲`)
+
+    const buttonLabel = `${actionPrefix} (${rangeLabel})`
+    const shortButtonLabel = isFirstBatch ? `首批细纲 (${count}章)` : `后${count}章细纲`
+
+    return {
+      isComplete: false,
+      isFirstBatch,
+      startCiv,
+      endCiv,
+      count,
+      rangeLabel,
+      actionPrefix,
+      buttonLabel,
+      shortButtonLabel,
+      fullDescription: `本次将连续规划 ${rangeLabel}（卷内第 ${startCiv}-${endCiv} 章，共 ${count} 章）细纲，自动承接前文角色与情节伏笔。`,
+    }
+  }, [sortedOutlineList, outlineReminderInfo, planningVolume, outlineBatchSize])
+
+  const outlineRangeText = useMemo(() => {
+    if (nextOutlineBatchInfo.isComplete || !nextOutlineBatchInfo.rangeLabel) return ''
+    return `待规划: ${nextOutlineBatchInfo.rangeLabel} (${nextOutlineBatchInfo.count}章)`
+  }, [nextOutlineBatchInfo])
+
   const profileReady = (profileCount ?? 0) > 0
   const volumeTitle = planningVolume?.title || (planningVolume?.volumeNumber ? `第${planningVolume.volumeNumber}卷` : '当前卷')
   const volumeRangeText = planningVolume?.chapterStart && planningVolume?.chapterEnd
     ? `第 ${planningVolume.chapterStart} - ${planningVolume.chapterEnd} 章`
     : '章节范围待定'
-  const outlineCoverageText = outlineReminderInfo
-    ? (outlineReminderInfo.lastOutlineChapterInVolume > 0
-      ? `已覆盖到卷内第 ${outlineReminderInfo.lastOutlineChapterInVolume} 章`
-      : '尚未生成细纲')
-    : '未获取到细纲信息'
+  const outlineCoverageText = useMemo(() => {
+    const maxCivFromList = sortedOutlineList.reduce((max, item) => {
+      const civ = Number(item.chapterInVolume ?? 0)
+      return civ > max ? civ : max
+    }, 0)
+    const maxCiv = Math.max(maxCivFromList, Number(outlineReminderInfo?.lastOutlineChapterInVolume ?? 0))
+    if (maxCiv > 0) {
+      return `已覆盖到卷内第 ${maxCiv} 章`
+    }
+    return '尚未生成细纲'
+  }, [sortedOutlineList, outlineReminderInfo])
   const progressText = outlineReminderInfo?.currentChapterInVolume && outlineReminderInfo?.totalChapters
     ? `当前进度 ${outlineReminderInfo.currentChapterInVolume}/${outlineReminderInfo.totalChapters}`
     : outlineReminderInfo?.currentChapterInVolume
@@ -5654,6 +5830,26 @@ const WritingStudioPage: React.FC = () => {
                   <div className="vpm-empty">
                     <div className="vpm-empty-title">暂无人设</div>
                     <div className="vpm-empty-desc">生成本卷人设后，细纲和正文生成都会引用角色设定。</div>
+                    <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                      <Button
+                        type="primary"
+                        onClick={() => openProfileGenerateModal('replace')}
+                        loading={isGeneratingProfiles}
+                      >
+                        生成人设
+                      </Button>
+                      <Button
+                        onClick={handleSyncProfilesFromArchive}
+                        loading={isSyncingProfiles}
+                      >
+                        从全书设定同步
+                      </Button>
+                      <Button
+                        onClick={handleOpenCreateProfile}
+                      >
+                        新增人设
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -5665,9 +5861,9 @@ const WritingStudioPage: React.FC = () => {
                   <div className="vpm-panel-title">本卷细纲</div>
                   <div className="vpm-panel-sub">
                     {outlineCoverageText}
-                    {outlineReminderInfo && outlineReminderInfo.lastOutlineChapterInVolume > 0 && outlineRangeText && (
-                      <span style={{ marginLeft: 8, color: '#94a3b8' }}>
-                        · 下次将生成 {outlineRangeText}
+                    {!nextOutlineBatchInfo.isComplete && nextOutlineBatchInfo.rangeLabel && (
+                      <span style={{ marginLeft: 8, color: '#6366f1', fontWeight: 500 }}>
+                        · 下次规划 {nextOutlineBatchInfo.rangeLabel}（共 {nextOutlineBatchInfo.count} 章）
                       </span>
                     )}
                   </div>
@@ -5675,7 +5871,9 @@ const WritingStudioPage: React.FC = () => {
                 <div className="vpm-panel-actions">
                   <div className="vpm-panel-main-actions">
                     <div className="vpm-batch-input">
-                      <span>批次</span>
+                      <Tooltip title="单次批量规划的章节数（建议 5 章，保持剧情节奏与伏笔连续）">
+                        <span style={{ cursor: 'help' }}>单批</span>
+                      </Tooltip>
                       <InputNumber
                         min={5}
                         max={15}
@@ -5688,13 +5886,22 @@ const WritingStudioPage: React.FC = () => {
                         size="small"
                       />
                     </div>
-                    <Button
-                      type="primary"
-                      onClick={openOutlineGenerateModal}
-                      loading={isGeneratingOutline}
+                    <Tooltip
+                      title={
+                        nextOutlineBatchInfo.isComplete
+                          ? '本卷所有章节细纲均已生成完毕。若需修改特定章节，可使用右侧“重新生成”。'
+                          : `点击规划 ${nextOutlineBatchInfo.rangeLabel}（共 ${nextOutlineBatchInfo.count} 章）细纲，自动承接伏笔与人物账本`
+                      }
                     >
-                      生成细纲
-                    </Button>
+                      <Button
+                        type="primary"
+                        onClick={openOutlineGenerateModal}
+                        loading={isGeneratingOutline}
+                        disabled={nextOutlineBatchInfo.isComplete}
+                      >
+                        {isGeneratingOutline ? '正在生成细纲...' : nextOutlineBatchInfo.buttonLabel}
+                      </Button>
+                    </Tooltip>
                     {sortedOutlineList.length > 0 && (
                       <Button
                         onClick={() => {
@@ -5805,7 +6012,16 @@ const WritingStudioPage: React.FC = () => {
                 ) : (
                   <div className="vpm-empty">
                     <div className="vpm-empty-title">暂无细纲</div>
-                    <div className="vpm-empty-desc">可先生成人设，再批量生成细纲。</div>
+                    <div className="vpm-empty-desc">建议先生成人设，再按批次生成细纲（默认每批 5 章，步调紧凑保持连贯）。</div>
+                    <div style={{ marginTop: 14 }}>
+                      <Button
+                        type="primary"
+                        onClick={openOutlineGenerateModal}
+                        loading={isGeneratingOutline}
+                      >
+                        {nextOutlineBatchInfo.buttonLabel}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -7738,7 +7954,9 @@ const WritingStudioPage: React.FC = () => {
                 }
               }}
             >
-              {outlineMissingSource === 'generate' ? '打开卷规划' : '生成细纲'}
+              {outlineMissingSource === 'generate'
+                ? '打开卷规划'
+                : (nextOutlineBatchInfo.rangeLabel ? `生成细纲 (${nextOutlineBatchInfo.rangeLabel})` : `生成细纲 (${outlineBatchSize}章)`)}
             </Button>
             {/* 仅当从“生成”按钮进入时显示“继续生成”按钮 */}
             {outlineMissingSource === 'generate' && (
@@ -7956,16 +8174,20 @@ const WritingStudioPage: React.FC = () => {
               margin: '0 0 6px 0',
               letterSpacing: '0.3px'
             }}>
-              {isGeneratingOutline ? '正在生成细纲' : '生成细纲'}
+              {isGeneratingOutline
+                ? `正在生成 ${nextOutlineBatchInfo.rangeLabel || ''} 细纲`
+                : (nextOutlineBatchInfo.isFirstBatch
+                    ? `生成首批细纲 (${nextOutlineBatchInfo.rangeLabel || `第 1-${outlineBatchSize} 章`})`
+                    : `生成后续细纲 (${nextOutlineBatchInfo.rangeLabel || `后 ${outlineBatchSize} 章`})`)}
             </h3>
             {!isGeneratingOutline && (
               <p style={{ 
                 fontSize: 13, 
-                color: '#94a3b8', 
+                color: '#6366f1', 
                 margin: 0,
-                fontWeight: 400
+                fontWeight: 500
               }}>
-                为本卷所有章节生成专业写作指导
+                {nextOutlineBatchInfo.fullDescription}
               </p>
             )}
           </div>
@@ -8165,7 +8387,7 @@ const WritingStudioPage: React.FC = () => {
                 lineHeight: 1.7,
                 paddingLeft: 8
               }}>
-                细纲将为本卷的每个章节生成<strong style={{ color: '#334155' }}>详细的写作指导</strong>，包括章节方向、情节要点、情感基调等，帮助 AI 更好地把握故事走向。
+                系统采用<strong style={{ color: '#334155' }}>按批推进机制（本次规划 {nextOutlineBatchInfo.count || outlineBatchSize} 章）</strong>，连续规划章节方向、情节要点与伏笔线索，并同步滚动更新故事账本，保障长篇创作不失控、情节不崩塌。
               </p>
               <p style={{
                 marginTop: 10,
@@ -8251,7 +8473,7 @@ const WritingStudioPage: React.FC = () => {
                 }}
               >
                 <span style={{ position: 'relative', zIndex: 1 }}>
-                  开始生成
+                  开始生成 ({nextOutlineBatchInfo.rangeLabel ? `${nextOutlineBatchInfo.rangeLabel} · 共${nextOutlineBatchInfo.count}章` : `下${outlineBatchSize}章`})
                 </span>
               </Button>
             )}

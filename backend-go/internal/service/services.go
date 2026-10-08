@@ -24,6 +24,7 @@ type Services struct {
 	AI        *AIService
 	External  *ExternalAuthService
 	Image     *ImageService
+	Invite    *InviteService
 }
 
 func NewServices(db *gorm.DB, cfg *config.Config) *Services {
@@ -52,5 +53,6 @@ func NewServices(db *gorm.DB, cfg *config.Config) *Services {
 		AI:        ai,
 		External:  NewExternalAuthService(db, schema, auth),
 		Image:     NewImageService(db, schema, ai),
+		Invite:    NewInviteService(db, schema),
 	}
 }

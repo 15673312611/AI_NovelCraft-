@@ -129,6 +129,7 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.POST("/volumes/:volumeId/chapter-outlines/regenerate", volumeHandler.RegenerateChapterOutlines)
 		protected.GET("/volumes/:volumeId/character-profiles", volumeHandler.ListCharacterProfiles)
 		protected.POST("/volumes/:volumeId/character-profiles/generate", volumeHandler.GenerateCharacterProfiles)
+		protected.POST("/volumes/:volumeId/character-profiles/sync", volumeHandler.SyncCharacterProfilesFromArchive)
 		protected.POST("/volumes/:volumeId/character-profiles", volumeHandler.CreateCharacterProfile)
 		protected.PUT("/volumes/character-profiles/:profileId", volumeHandler.UpdateCharacterProfile)
 		protected.DELETE("/volumes/character-profiles/:profileId", volumeHandler.DeleteCharacterProfile)
@@ -151,6 +152,8 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.POST("/credits/recharge/orders", compatHandler.CreateRechargeOrder)
 		protected.GET("/credits/recharge/orders/:orderNo", compatHandler.GetRechargeOrder)
 		protected.POST("/credits/redeem", compatHandler.RedeemCode)
+		protected.GET("/invites/info", compatHandler.InviteInfo)
+		protected.GET("/invites/records", compatHandler.InviteRecords)
 
 		adminCredits := protected.Group("/admin/credits", middleware.AdminRequired(services.DB))
 		{
@@ -247,6 +250,11 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.GET("/video-scripts/:id/workflow/state", compatHandler.VideoScriptWorkflowState)
 		protected.PUT("/video-scripts/:id/config", compatHandler.VideoScriptAction)
 
+		// 叙事状态账本（单章事实审计与连续性状态管理）
+		protected.GET("/agentic/narrative-ledger/:novelId", compatHandler.GetNarrativeLedger)
+		protected.PUT("/agentic/narrative-ledger/:novelId", compatHandler.SaveNarrativeLedger)
+
+		// Deprecated: 旧版离散知识图谱接口已弃用，全面迁移为单章叙事状态账本 (/agentic/narrative-ledger/:novelId)。保留路由仅供旧客户端兼容。
 		protected.GET("/agentic/graph/data/:novelId", compatHandler.GraphData)
 		protected.PUT("/agentic/graph/character-state", compatHandler.GraphUpdate)
 		protected.DELETE("/agentic/graph/character-state", compatHandler.GraphDelete)

@@ -19,6 +19,7 @@ type AuthService struct {
 	db     *gorm.DB
 	schema *store.SchemaInspector
 	cfg    *config.Config
+	invite *InviteService
 }
 
 type LoginInput struct {
@@ -27,10 +28,11 @@ type LoginInput struct {
 }
 
 type RegisterInput struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Code     string `json:"code"`
-	Password string `json:"password"`
+	Username   string `json:"username"`
+	Email      string `json:"email"`
+	Code       string `json:"code"`
+	Password   string `json:"password"`
+	InviteCode string `json:"inviteCode"`
 }
 
 type ChangePasswordInput struct {
@@ -39,7 +41,7 @@ type ChangePasswordInput struct {
 }
 
 func NewAuthService(db *gorm.DB, schema *store.SchemaInspector, cfg *config.Config) *AuthService {
-	return &AuthService{db: db, schema: schema, cfg: cfg}
+	return &AuthService{db: db, schema: schema, cfg: cfg, invite: NewInviteService(db, schema)}
 }
 
 func (s *AuthService) Login(input LoginInput) (*model.AuthResponse, error) {
@@ -140,6 +142,13 @@ func (s *AuthService) Register(input RegisterInput, context RegistrationContext)
 			UpdatedAt:     now,
 		}
 		if err := tx.Table("users").Omit("WechatOpenid").Create(&user).Error; err != nil {
+			return err
+		}
+		if err := s.invite.BindInvite(tx, user.ID, input.Email, input.InviteCode, InviteIdentity{
+			IP:          context.IP,
+			BrowserID:   context.BrowserID,
+			Fingerprint: context.FingerprintHash,
+		}); err != nil {
 			return err
 		}
 		return s.initUserCreditsTx(tx, user.ID)

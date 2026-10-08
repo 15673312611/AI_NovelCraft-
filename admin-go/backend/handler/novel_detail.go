@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -91,6 +92,16 @@ func (h *NovelHandler) UpdateOutline(c *gin.Context) {
 	assignInt64(updates, body, "createdBy", "created_by")
 
 	if outlineID > 0 {
+		// Guard against moving another novel's outline here via a forged body id.
+		var existingNovelID int64
+		if err := h.db.Raw("SELECT novel_id FROM novel_outlines WHERE id = ?", outlineID).Scan(&existingNovelID).Error; err != nil || existingNovelID == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"message": "大纲不存在"})
+			return
+		}
+		if pathNovelID, parseErr := strconv.ParseInt(novelID, 10, 64); parseErr != nil || pathNovelID != existingNovelID {
+			c.JSON(http.StatusForbidden, gin.H{"message": "大纲不属于该小说"})
+			return
+		}
 		h.db.Table("novel_outlines").Where("id = ?", outlineID).Updates(updates)
 	} else {
 		delete(updates, "updated_at")

@@ -61,14 +61,13 @@ func (s *OutlineService) UpdateByNovelID(novelID int64, payload map[string]any) 
 		return nil, errors.New("大纲内容不能为空")
 	}
 	now := time.Now()
-	if err := s.db.Table("novels").Where("id = ?", novelID).Updates(map[string]any{
-		"outline":    outlineText,
-		"updated_at": now,
-	}).Error; err != nil {
-		return nil, err
-	}
-
 	if !s.schema.TableExists("novel_outlines") {
+		if err := s.db.Table("novels").Where("id = ?", novelID).Updates(map[string]any{
+			"outline":    outlineText,
+			"updated_at": now,
+		}).Error; err != nil {
+			return nil, err
+		}
 		return &model.NovelOutlineDetail{
 			NovelID:       novelID,
 			PlotStructure: outlineText,
@@ -76,27 +75,43 @@ func (s *OutlineService) UpdateByNovelID(novelID int64, payload map[string]any) 
 		}, nil
 	}
 
-	existing, err := s.GetByNovelID(novelID)
-	if err == nil && existing != nil {
-		updates := map[string]any{
-			"plot_structure": outlineText,
-			"updated_at":     now,
+	// 两步写（novels.outline + novel_outlines）必须同事务提交；create 分支
+	// 先 FOR UPDATE 锁定已存在行，避免并发插入重复大纲。
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{
+			"outline":    outlineText,
+			"updated_at": now,
+		}).Error; err != nil {
+			return err
 		}
-		if err := s.db.Table("novel_outlines").Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
-			return nil, err
+		var existingID int64
+		if err := tx.Raw(`
+			SELECT id
+			FROM novel_outlines
+			WHERE novel_id = ?
+			ORDER BY CASE WHEN status = 'CONFIRMED' THEN 0 ELSE 1 END, updated_at DESC, id DESC
+			LIMIT 1
+			FOR UPDATE
+		`, novelID).Scan(&existingID).Error; err != nil {
+			return err
 		}
-		return s.GetByNovelID(novelID)
-	}
-
-	if err := s.db.Table("novel_outlines").Create(map[string]any{
-		"novel_id":        novelID,
-		"title":           "小说大纲",
-		"plot_structure":  outlineText,
-		"status":          "DRAFT",
-		"is_ai_generated": false,
-		"created_at":      now,
-		"updated_at":      now,
-	}).Error; err != nil {
+		if existingID > 0 {
+			return tx.Table("novel_outlines").Where("id = ?", existingID).Updates(map[string]any{
+				"plot_structure": outlineText,
+				"updated_at":     now,
+			}).Error
+		}
+		return tx.Table("novel_outlines").Create(map[string]any{
+			"novel_id":        novelID,
+			"title":           "小说大纲",
+			"plot_structure":  outlineText,
+			"status":          "DRAFT",
+			"is_ai_generated": false,
+			"created_at":      now,
+			"updated_at":      now,
+		}).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	return s.GetByNovelID(novelID)

@@ -69,6 +69,8 @@ func TestRouterMatchesJavaClientRoutes(t *testing.T) {
 		"PUT /agentic/graph/open-quest",
 		"DELETE /agentic/graph/relationship-state",
 		"PUT /agentic/graph/relationship-state",
+		"GET /agentic/narrative-ledger/:novelId",
+		"PUT /agentic/narrative-ledger/:novelId",
 		"GET /ai-generator",
 		"GET /ai-generator/:id",
 		"GET /ai-tasks",

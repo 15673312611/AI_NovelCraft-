@@ -138,11 +138,24 @@ func (h *AIImageModelHandler) ensureTable() {
 	}
 }
 
+// aiImageModelBody is the JSON input for Create/Update. It shadows the embedded
+// APIKey (json:"-") and CostCredits so the API key can still be written while
+// never being serialized back, and so an explicitly-provided CostCredits can be
+// distinguished from an omitted one.
+type aiImageModelBody struct {
+	model.AIImageModel
+	APIKey      string   `json:"apiKey"`
+	CostCredits *float64 `json:"costCredits"`
+}
+
 func (h *AIImageModelHandler) List(c *gin.Context) {
 	h.ensureTable()
 
 	var models []model.AIImageModel
 	h.db.Order("sort_order ASC, id ASC").Find(&models)
+	for i := range models {
+		models[i].APIKeyMasked = maskAPIKey(models[i].APIKey)
+	}
 	c.JSON(http.StatusOK, models)
 }
 
@@ -155,17 +168,22 @@ func (h *AIImageModelHandler) Get(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"message": "图片模型不存在"})
 		return
 	}
-
+	m.APIKeyMasked = maskAPIKey(m.APIKey)
 	c.JSON(http.StatusOK, m)
 }
 
 func (h *AIImageModelHandler) Create(c *gin.Context) {
 	h.ensureTable()
 
-	var m model.AIImageModel
-	if err := c.ShouldBindJSON(&m); err != nil {
+	var body aiImageModelBody
+	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求参数错误"})
 		return
+	}
+	m := body.AIImageModel
+	m.APIKey = strings.TrimSpace(body.APIKey)
+	if body.CostCredits != nil {
+		m.CostCredits = *body.CostCredits
 	}
 
 	m.ModelID = strings.TrimSpace(m.ModelID)
@@ -193,6 +211,7 @@ func (h *AIImageModelHandler) Create(c *gin.Context) {
 		return
 	}
 
+	m.APIKeyMasked = maskAPIKey(m.APIKey)
 	c.JSON(http.StatusOK, m)
 }
 
@@ -200,10 +219,15 @@ func (h *AIImageModelHandler) Update(c *gin.Context) {
 	h.ensureTable()
 
 	id := c.Param("id")
-	var m model.AIImageModel
-	if err := c.ShouldBindJSON(&m); err != nil {
+	var body aiImageModelBody
+	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求参数错误"})
 		return
+	}
+	m := body.AIImageModel
+	m.APIKey = strings.TrimSpace(body.APIKey)
+	if body.CostCredits != nil {
+		m.CostCredits = *body.CostCredits
 	}
 
 	m.ModelID = strings.TrimSpace(m.ModelID)
@@ -214,6 +238,10 @@ func (h *AIImageModelHandler) Update(c *gin.Context) {
 	}
 	if m.ModelID == "" || m.DisplayName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "模型ID和显示名称不能为空"})
+		return
+	}
+	if body.CostCredits != nil && *body.CostCredits <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "消耗积分必须大于 0"})
 		return
 	}
 
@@ -259,6 +287,12 @@ func (h *AIImageModelHandler) SetDefault(c *gin.Context) {
 	h.ensureTable()
 
 	id := c.Param("id")
+	var target model.AIImageModel
+	if err := h.db.First(&target, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"message": "图片模型不存在"})
+		return
+	}
+
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.AIImageModel{}).Where("1=1").Update("is_default", false).Error; err != nil {
 			return err

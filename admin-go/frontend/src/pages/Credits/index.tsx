@@ -27,6 +27,7 @@ import {
   DeleteOutlined,
   CopyOutlined,
   DownloadOutlined,
+  TeamOutlined,
 } from '@ant-design/icons'
 import styled from '@emotion/styled'
 import dayjs from 'dayjs'
@@ -40,6 +41,7 @@ import {
   CreditRedeemCode,
   CreditRedeemCodePayload,
   YiPayConfig,
+  InviteRecord,
 } from '@/services/adminCreditService'
 import { PageContainer, DataTable, StatCard, StatusTag, ActionButton, InfoCard } from '@/components'
 
@@ -215,6 +217,11 @@ const CreditsPage = () => {
   const [modalType, setModalType] = useState<'recharge' | 'gift' | 'adjust'>('recharge')
   const [selectedUser, setSelectedUser] = useState<UserCredit | null>(null)
   const [form] = Form.useForm()
+  const [inviteConfigLoading, setInviteConfigLoading] = useState(false)
+  const [inviteForm] = Form.useForm()
+  const [inviteRecords, setInviteRecords] = useState<InviteRecord[]>([])
+  const [invitePagination, setInvitePagination] = useState({ current: 1, pageSize: 20, total: 0 })
+  const [inviteKeyword, setInviteKeyword] = useState('')
 
   useEffect(() => {
     loadStatistics()
@@ -228,12 +235,68 @@ const CreditsPage = () => {
       loadTransactions()
     } else if (activeTab === 'redeemCodes') {
       loadRedeemCodes()
+    } else if (activeTab === 'inviteConfig') {
+      loadInviteConfig()
+    } else if (activeTab === 'inviteRecords') {
+      loadInviteRecords()
     } else if (activeTab === 'packages') {
       loadPackages()
       loadBonus()
       loadPaymentConfig()
     }
-  }, [activeTab, pagination.current, pagination.pageSize, keyword, transactionType, transactionUserId, redeemPagination.current, redeemPagination.pageSize, redeemKeyword, redeemStatus])
+  }, [activeTab, pagination.current, pagination.pageSize, keyword, transactionType, transactionUserId, redeemPagination.current, redeemPagination.pageSize, redeemKeyword, redeemStatus, invitePagination.current, invitePagination.pageSize, inviteKeyword])
+
+  const loadInviteConfig = async () => {
+    setInviteConfigLoading(true)
+    try {
+      const config = await adminCreditService.getInviteConfig()
+      if (!config.uninitialized) {
+        inviteForm.setFieldsValue(config)
+      }
+    } catch {
+      message.error('加载邀请配置失败')
+    } finally {
+      setInviteConfigLoading(false)
+    }
+  }
+
+  const handleSaveInviteConfig = async () => {
+    try {
+      const values = await inviteForm.validateFields()
+      setInviteConfigLoading(true)
+      await adminCreditService.updateInviteConfig(values)
+      message.success('邀请配置已保存')
+      await loadInviteConfig()
+    } catch (e: any) {
+      message.error(e?.message || '保存邀请配置失败')
+    } finally {
+      setInviteConfigLoading(false)
+    }
+  }
+
+  const loadInviteRecords = async () => {
+    try {
+      const res = await adminCreditService.getInviteRecords({
+        page: invitePagination.current - 1,
+        size: invitePagination.pageSize,
+        keyword: inviteKeyword || undefined,
+      })
+      setInviteRecords(res.content || [])
+      setInvitePagination(prev => ({ ...prev, total: res.totalElements || 0 }))
+    } catch {
+      message.error('加载邀请记录失败')
+    }
+  }
+
+  const handleBlockInvite = async (id: number) => {
+    try {
+      await adminCreditService.blockInviteRelation(id)
+      message.success('已封禁该邀请关系，后续返利将停止')
+      loadInviteRecords()
+    } catch {
+      message.error('封禁失败')
+    }
+  }
 
   const loadPackages = async () => {
     setLoading(true)
@@ -1233,6 +1296,173 @@ const CreditsPage = () => {
             toolbar={<Button type="primary" icon={<PlusOutlined />} onClick={handleAddPackage}>新增套餐</Button>}
           />
         </SectionStack>
+      ),
+    },
+    {
+      key: 'inviteConfig',
+      label: '邀请配置',
+      children: (
+        <SectionStack>
+          <InfoCard
+            title="邀请奖励配置"
+            description="配置邀请注册奖励与充值返利规则。总开关关闭时用户注册填写邀请码将被忽略。"
+            icon={<TeamOutlined />}
+            iconGradient="linear-gradient(135deg, #667eea, #764ba2)"
+          >
+            <Form form={inviteForm} layout="vertical" disabled={inviteConfigLoading}>
+              <Row gutter={16}>
+                <Col span={8}>
+                  <Form.Item name="enabled" label="启用邀请功能" valuePropName="checked">
+                    <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="rewardMode" label="奖励模式" rules={[{ required: true, message: '请选择奖励模式' }]}>
+                    <Select>
+                      <Select.Option value="REGISTER_ONLY">仅注册奖励</Select.Option>
+                      <Select.Option value="RECHARGE_ONLY">仅充值返利</Select.Option>
+                      <Select.Option value="BOTH">注册奖励 + 充值返利</Select.Option>
+                    </Select>
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="requireInviteeVerified" label="要求被邀请人邮箱已验证" valuePropName="checked">
+                    <Switch checkedChildren="是" unCheckedChildren="否" />
+                  </Form.Item>
+                </Col>
+              </Row>
+
+              <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>注册奖励</Divider>
+              <Row gutter={16}>
+                <Col span={8}>
+                  <Form.Item name="registerInviterCredits" label="邀请人注册奖励(字)" rules={[{ required: true, message: '请输入字数' }]}>
+                    <InputNumber min={0} max={1000000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="registerInviteeCredits" label="被邀请人注册奖励(字)" rules={[{ required: true, message: '请输入字数' }]}>
+                    <InputNumber min={0} max={1000000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="maxRewardedInvitees" label="计奖被邀请人上限(0=不限)" rules={[{ required: true, message: '请输入上限' }]}>
+                    <InputNumber min={0} max={100000} step={1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+
+              <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>充值返利</Divider>
+              <Row gutter={16}>
+                <Col span={6}>
+                  <Form.Item name="rebatePercent" label="邀请人返利比例(%)" rules={[{ required: true, message: '请输入比例' }]}>
+                    <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="inviteeBonusPercent" label="被邀请人充值加成(%)" rules={[{ required: true, message: '请输入比例' }]}>
+                    <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="rechargeMinAmount" label="单笔最低充值字数(0=不限)" rules={[{ required: true, message: '请输入字数' }]}>
+                    <InputNumber min={0} max={100000000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="rebateMaxPerOrder" label="单笔返利上限(0=不限)" rules={[{ required: true, message: '请输入上限' }]}>
+                    <InputNumber min={0} max={100000000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+
+              <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>防刷限制</Divider>
+              <Row gutter={16}>
+                <Col span={6}>
+                  <Form.Item name="blockSameIP" label="拒绝同IP(与邀请人注册IP相同)" valuePropName="checked">
+                    <Switch checkedChildren="拦截" unCheckedChildren="放行" />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="blockSameDevice" label="拒绝同设备(浏览器指纹相同)" valuePropName="checked">
+                    <Switch checkedChildren="拦截" unCheckedChildren="放行" />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="maxBindPerIPPerDay" label="同IP每日被邀请绑定上限" rules={[{ required: true, message: '请输入上限' }]}>
+                    <InputNumber min={1} max={100} step={1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="dailyRewardCap" label="邀请人单日奖励上限(0=不限)" rules={[{ required: true, message: '请输入上限' }]}>
+                    <InputNumber min={0} max={100000000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+
+              <Button type="primary" loading={inviteConfigLoading} onClick={handleSaveInviteConfig}>保存邀请配置</Button>
+            </Form>
+          </InfoCard>
+        </SectionStack>
+      ),
+    },
+    {
+      key: 'inviteRecords',
+      label: '邀请记录',
+      children: (
+        <DataTable
+          title="邀请记录"
+          description="邀请关系与奖励发放情况。封禁关系后停止后续返利，已发放奖励不回收。"
+          columns={[
+            { title: 'ID', dataIndex: 'id', key: 'id', width: 80 },
+            { title: '邀请人', dataIndex: 'inviterName', key: 'inviterName', render: (v: string, r: InviteRecord) => `${v} (#${r.inviterId})` },
+            { title: '被邀请人', dataIndex: 'inviteeName', key: 'inviteeName', render: (v: string, r: InviteRecord) => `${v} (#${r.inviteeId})` },
+            { title: '被邀请人邮箱', dataIndex: 'inviteeEmail', key: 'inviteeEmail', render: (v: string) => v || '-' },
+            { title: '注册IP', dataIndex: 'inviteeIP', key: 'inviteeIP', render: (v: string) => v || '-' },
+            { title: '注册奖励', dataIndex: 'registerReward', key: 'registerReward', render: (v: number) => Number(v || 0).toFixed(2) },
+            { title: '充值返利累计', dataIndex: 'rebateTotal', key: 'rebateTotal', render: (v: number) => Number(v || 0).toFixed(2) },
+            { title: '注册时间', dataIndex: 'createdAt', key: 'createdAt', width: 170, render: (v: string) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm:ss') : '-') },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              key: 'status',
+              render: (v: string) => (v === 'BLOCKED' ? <StatusTag status="error" text="已封禁" /> : <StatusTag status="success" text="正常" />),
+            },
+            {
+              title: '操作',
+              key: 'action',
+              width: 120,
+              render: (_: unknown, r: InviteRecord) =>
+                r.status === 'BLOCKED' ? (
+                  <span style={{ color: '#999' }}>—</span>
+                ) : (
+                  <Popconfirm title="确定封禁该邀请关系？" description="封禁后停止后续返利，已发放奖励不回收" onConfirm={() => handleBlockInvite(r.id)}>
+                    <ActionButton danger>封禁</ActionButton>
+                  </Popconfirm>
+                ),
+            },
+          ]}
+          dataSource={inviteRecords}
+          rowKey="id"
+          showSearch={false}
+          pagination={{
+            ...invitePagination,
+            onChange: (page, pageSize) => setInvitePagination(prev => ({ ...prev, current: page, pageSize })),
+          }}
+          toolbar={
+            <Space>
+              <Input
+                allowClear
+                placeholder="搜索邀请人/被邀请人"
+                value={inviteKeyword}
+                onChange={e => {
+                  setInviteKeyword(e.target.value)
+                  setInvitePagination(prev => ({ ...prev, current: 1 }))
+                }}
+                style={{ width: 220 }}
+              />
+            </Space>
+          }
+        />
       ),
     },
   ]

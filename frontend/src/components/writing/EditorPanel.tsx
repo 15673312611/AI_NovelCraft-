@@ -142,6 +142,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   const [smartEditModalVisible, setSmartEditModalVisible] = useState(false)
   const [smartEditInstructions, setSmartEditInstructions] = useState('')
   const [isSmartEditing, setIsSmartEditing] = useState(false)
+  // 记录当前文档ID，供流式回调判断目标章节是否被切换
+  const documentIdRef = useRef<number | null | undefined>(undefined)
 
   // AI智能建议相关状态
   const [suggestionModalVisible, setSuggestionModalVisible] = useState(false)
@@ -272,6 +274,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
   useEffect(() => {
     const documentId = document?.id ?? null
+    documentIdRef.current = documentId
     const nextContent = document?.content || ''
 
     if (historyDocumentIdRef.current !== documentId) {
@@ -506,6 +509,10 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     setIsSmartEditing(true)
     const historyTransactionId = beginContentHistoryTransaction()
+
+    // 记录流开始时的目标文档/章节，流式期间用户切换章节则丢弃写入，避免改写内容写错章节
+    const targetDocumentId = document?.id
+
     try {
       let accumulated = ''
 
@@ -517,27 +524,35 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           chapterNumber: chapterNumber ?? undefined,
         },
         (chunk) => {
+          if (documentIdRef.current !== targetDocumentId) return
           accumulated += chunk
           commitEditorContent(accumulated, 'transaction')
         },
         (errorMessage) => {
-          message.error(errorMessage || '智能修改失败')
           setIsSmartEditing(false)
+          if (documentIdRef.current !== targetDocumentId) return
+          message.error(errorMessage || '智能修改失败')
         },
         () => {
           setIsSmartEditing(false)
+          setSmartEditModalVisible(false)
+          if (documentIdRef.current !== targetDocumentId) {
+            // 已切换到其他章节，丢弃本次改写结果
+            return
+          }
           if (accumulated.trim()) {
             commitEditorContent(accumulated, 'transaction')
             message.success('智能修改完成')
           } else {
             message.warning('AI未返回修改结果')
           }
-          setSmartEditModalVisible(false)
         }
       )
     } catch (error: any) {
       console.error('AI智能修改失败:', error)
-      message.error(error?.message || '智能修改失败，请稍后重试')
+      if (documentIdRef.current === targetDocumentId) {
+        message.error(error?.message || '智能修改失败，请稍后重试')
+      }
       setIsSmartEditing(false)
     } finally {
       endContentHistoryTransaction(historyTransactionId)
@@ -1199,17 +1214,57 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     const endMarks = '。？！'
     // 所有中文标点符号（用于检查引号后是否跟标点）
     const allPunctuation = '。？！，、；：…—'
+
+    // 半角引号（" 与 '）开闭同形，无法从字符本身区分左右，这里按出现次数的
+    // 奇偶配对来判断：已经出现过奇数个，说明当前处在引号内，下一个就是后引号。
+    // 英文撇号（don't 里的 '）不算引号。
+    const asciiQuoteCount: Record<string, number> = { '"': 0, "'": 0 }
+    const classifyAsciiQuote = (char: string, index: number): 'open' | 'close' | null => {
+      if (char !== '"' && char !== "'") return null
+      const prev = text[index - 1] || ''
+      const next = text[index + 1] || ''
+      if (char === "'" && /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next)) {
+        return null
+      }
+      return asciiQuoteCount[char] % 2 === 0 ? 'open' : 'close'
+    }
+
+    // index 处是否是“后引号”（中文右引号，或已配对上的半角引号）
+    const isClosingQuoteAt = (index: number): boolean => {
+      const char = text[index]
+      if (!char) return false
+      if (rightQuotes.includes(char)) return true
+      return classifyAsciiQuote(char, index) === 'close'
+    }
+
+    // 从 index 开始向后找到第一个非空白字符的下标，找不到返回 text.length
+    const findNextNonWhitespace = (index: number): number => {
+      let j = index
+      while (j < text.length && (text[j] === '\n' || text[j] === '\r' || text[j] === ' ' || text[j] === '\t')) {
+        j++
+      }
+      return j
+    }
     
     for (let i = 0; i < text.length; i++) {
       const char = text[i]
       currentLine += char
       
+      // 半角引号的开/闭判定（中文引号自带左右之分，不需要）
+      const asciiQuoteKind = classifyAsciiQuote(char, i)
+
       // 检测左引号（进入引号）
-      if (leftQuotes.includes(char)) {
+      if (leftQuotes.includes(char) || asciiQuoteKind === 'open') {
+        if (asciiQuoteKind === 'open') {
+          asciiQuoteCount[char] += 1
+        }
         inQuote = true
       }
       // 检测右引号（离开引号）
-      else if (rightQuotes.includes(char)) {
+      else if (rightQuotes.includes(char) || asciiQuoteKind === 'close') {
+        if (asciiQuoteKind === 'close') {
+          asciiQuoteCount[char] += 1
+        }
         inQuote = false
         // 检查右引号后是否紧跟任何标点符号
         const nextChar = i + 1 < text.length ? text[i + 1] : ''
@@ -1226,15 +1281,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       else if (endMarks.includes(char)) {
         // 只有在引号外才换行
         if (!inQuote) {
-          // 检查后面（跳过换行符和空格）是否有引号
-          let j = i + 1
-          while (j < text.length && (text[j] === '\n' || text[j] === ' ' || text[j] === '\r')) {
-            j++
-          }
-          const nextNonWhitespace = j < text.length ? text[j] : ''
+          // 检查后面（跳过换行符和空格）是否是后引号
+          const j = findNextNonWhitespace(i + 1)
           
-          // 如果后面紧跟引号，不换行，继续累积
-          if (rightQuotes.includes(nextNonWhitespace)) {
+          // 如果后面紧跟后引号，不换行，继续累积
+          if (isClosingQuoteAt(j)) {
             // 例如：这一档了吧？\n"
           } else {
             // 后面没有引号，正常换行
@@ -1253,15 +1304,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         }
         // 只有在引号外才换行
         if (!inQuote) {
-          // 检查后面（跳过换行符和空格）是否有引号
-          let j = i + 1
-          while (j < text.length && (text[j] === '\n' || text[j] === ' ' || text[j] === '\r')) {
-            j++
-          }
-          const nextNonWhitespace = j < text.length ? text[j] : ''
+          // 检查后面（跳过换行符和空格）是否是后引号
+          const j = findNextNonWhitespace(i + 1)
           
-          // 如果后面紧跟引号，不换行，继续累积
-          if (rightQuotes.includes(nextNonWhitespace)) {
+          // 如果后面紧跟后引号，不换行，继续累积
+          if (isClosingQuoteAt(j)) {
             // 例如：天啊…\n"
           } else {
             // 后面没有引号，正常换行
@@ -1272,12 +1319,19 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       }
       // 已有的换行符
       else if (char === '\n') {
+        // 空行是段落硬边界：引号状态在这里强制复位，
+        // 避免一个落单的引号把后面整章内容都并进同一行
+        if (text[i + 1] === '\n') {
+          inQuote = false
+        }
+
         // 如果在引号内，将换行符替换为空格，不换行
         if (inQuote) {
           currentLine = currentLine.slice(0, -1) + ' ' // 移除换行符，添加空格
         } else {
-          // 引号外，保留换行
-          if (currentLine.trim().length > 1) { // 排除只有换行符的情况
+          // 引号外，保留换行：只有空白行才丢弃
+          // （单字符行必须保留，例如被断到单独一行的后引号 "\n" 之后那一行）
+          if (currentLine.trim()) {
             result += currentLine.trim() + '\n'
           }
           currentLine = ''

@@ -458,11 +458,20 @@ export const sourceService = {
     write(SOURCES_KEY, [s, ...rest])
   },
   delete: (id: string) => {
+    // 记录被级联删除的拆解记录 id，用于清理引用它们的剧情单元
+    const removedRecordIds = new Set(recordService.getAll().filter(r => r.sourceId === id).map(r => r.id))
     write(SOURCES_KEY, sourceService.getAll().filter(x => x.id !== id))
-    // 级联删除章节和记录
+    // 级联删除章节、记录和文档
     write(CHAPTERS_KEY, chapterService.getAll().filter(c => c.sourceId !== id))
     write(RECORDS_KEY, recordService.getAll().filter(r => r.sourceId !== id))
     write(DOCUMENTS_KEY, documentService.getAll().filter(d => d.sourceId !== id))
+    // 级联删除引用已删记录的剧情单元
+    if (removedRecordIds.size > 0) {
+      write(UNITS_KEY, unitService.getAll().filter(u => !removedRecordIds.has(u.sourceRecordId)))
+    }
+    // 级联删除该作品的节奏模板、爽点链路
+    write(PACING_KEY, pacingService.getAll().filter(p => p.sourceId !== id))
+    write(CHAIN_KEY, chainService.getAll().filter(c => c.sourceId !== id))
   },
 }
 
@@ -480,9 +489,15 @@ export const chapterService = {
     write(CHAPTERS_KEY, [c, ...rest])
   },
   delete: (id: string) => {
+    // 记录被级联删除的拆解记录 id，用于清理引用它们的剧情单元
+    const removedRecordIds = new Set(recordService.getAll().filter(r => r.chapterId === id).map(r => r.id))
     write(CHAPTERS_KEY, chapterService.getAll().filter(x => x.id !== id))
     // 级联删除记录
     write(RECORDS_KEY, recordService.getAll().filter(r => r.chapterId !== id))
+    // 级联删除引用已删记录的剧情单元
+    if (removedRecordIds.size > 0) {
+      write(UNITS_KEY, unitService.getAll().filter(u => !removedRecordIds.has(u.sourceRecordId)))
+    }
   },
 }
 
@@ -636,11 +651,12 @@ export const streamLayerAnalysis = async (
   const layerDef = LAYER_DEFS.find(d => d.key === layerKey)
   if (!layerDef) return
 
+  const token = localStorage.getItem('token')
   const response = await fetch('/api/ai/chat-stream', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${localStorage.getItem('token')}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({
       model: modelId,
@@ -657,25 +673,43 @@ export const streamLayerAnalysis = async (
 
   if (!reader) return
 
-  const processLine = (line: string) => {
+  /** 返回 true 表示收到 [DONE]，应停止读取 */
+  const processLine = (line: string): boolean => {
     const trimmed = line.trim()
-    if (!trimmed.startsWith('data:')) return
+    if (!trimmed.startsWith('data:')) return false
     const data = trimmed.slice(5).trim()
-    if (data === '[DONE]') return
+    if (data === '[DONE]') return true
     try {
       const json = JSON.parse(data)
       const delta = json.choices?.[0]?.delta?.content || json.content || ''
       if (delta) onChunk(delta)
     } catch { /* 忽略不完整 chunk */ }
+    return false
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() || ''
-    lines.forEach(processLine)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      let sawDone = false
+      for (const line of lines) {
+        if (processLine(line)) {
+          sawDone = true
+          break
+        }
+      }
+      if (sawDone) break
+    }
+    if (buffer.trim()) processLine(buffer)
+  } finally {
+    // 关闭底层连接，避免连接泄漏（对已完成的流是 no-op）
+    try {
+      await reader.cancel()
+    } catch {
+      // ignore closed reader
+    }
   }
-  if (buffer.trim()) processLine(buffer)
 }

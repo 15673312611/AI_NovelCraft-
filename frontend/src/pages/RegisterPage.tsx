@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Form, Input, Button, App } from 'antd'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, Link, useSearchParams } from 'react-router-dom'
 import { useDispatch, useSelector } from 'react-redux'
 import { AppDispatch, RootState } from '@/store'
 import { clearError, setCredentials } from '@/store/slices/authSlice'
@@ -50,6 +50,14 @@ const RegisterPage: React.FC = () => {
   const [countdown, setCountdown] = useState(0)
   const [showCaptcha, setShowCaptcha] = useState(false)
   const [form] = Form.useForm()
+  const [searchParams] = useSearchParams()
+
+  useEffect(() => {
+    const invite = searchParams.get('invite')
+    if (invite) {
+      form.setFieldsValue({ inviteCode: invite.trim().toUpperCase() })
+    }
+  }, [searchParams, form])
 
   useEffect(() => {
     if (isAuthenticated) navigate('/')
@@ -99,6 +107,7 @@ const RegisterPage: React.FC = () => {
         email: values.email,
         code: values.code,
         password: values.password,
+        inviteCode: (values.inviteCode || '').trim().toUpperCase() || undefined,
       })
 
       const { user, token } = res
@@ -261,6 +270,13 @@ const RegisterPage: React.FC = () => {
               <Button type="primary" htmlType="submit" loading={loading} block className="submit-btn">
                 创建账户
               </Button>
+            </Form.Item>
+
+            <Form.Item
+              name="inviteCode"
+              rules={[{ pattern: /^[A-Za-z0-9]{0,16}$/, message: '邀请码格式不正确' }]}
+            >
+              <Input placeholder="邀请码（选填）" maxLength={16} allowClear />
             </Form.Item>
           </Form>
 

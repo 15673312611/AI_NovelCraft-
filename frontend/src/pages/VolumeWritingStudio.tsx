@@ -209,6 +209,11 @@ const VolumeWritingStudio: React.FC = () => {
   const chapterNumberRef = useRef<number | null>(null); // 用于在闭包中访问最新的chapterNumber
   const [isStreaming, setIsStreaming] = useState(false);
   const streamingCompleteRef = useRef<boolean>(false); // 标记流式写作是否真正完成（收到complete事件）
+  const writeChapterAbortRef = useRef<AbortController | null>(null); // AI写作流的中止控制器
+  const outlineStreamAbortRef = useRef<AbortController | null>(null); // 大纲优化流的中止控制器
+  const isCreatingChapterRef = useRef(false); // 标记章节创建请求是否进行中（防止自动保存重复建章）
+  const volumeSwitchCheckRef = useRef<string | null>(null); // 防止换卷检查重复执行
+  const loadChapterListRef = useRef<typeof loadChapterList | null>(null); // 保存最新的章节列表加载函数，避免闭包过期
   const textareaRef = useRef<any>(null);
     const [aiDrawerVisible, setAiDrawerVisible] = useState(false); // AI写作弹窗
     const [chapterPlotInput, setChapterPlotInput] = useState<string>(''); // 本章剧情输入
@@ -287,12 +292,18 @@ const VolumeWritingStudio: React.FC = () => {
   useEffect(() => {
     // 页面初始化
     initializePage();
-    
+
     // 从路由状态中获取会话数据
     const state = location.state as any;
     if (state?.sessionData) {
       setAiGuidance(state.sessionData.aiGuidance);
     }
+
+    // 组件卸载时中止进行中的流式请求
+    return () => {
+      writeChapterAbortRef.current?.abort();
+      outlineStreamAbortRef.current?.abort();
+    };
   }, []);
 
 
@@ -316,11 +327,17 @@ const VolumeWritingStudio: React.FC = () => {
   };
 
   // 监听章节号变化,检查是否需要切换卷
+  // 注意：卷数据和卷列表到位后才能判断，用 ref 防止重复执行
   useEffect(() => {
-    if (chapterNumber && currentVolume && chapterNumber > currentVolume.chapterEnd) {
-      checkAndSwitchToNextVolume();
-    }
-  }, [chapterNumber]);
+    if (!chapterNumber || !currentVolume) return
+    if (chapterNumber <= currentVolume.chapterEnd) return
+    if (!allVolumes.length) return // 等待卷列表数据到齐后再检查
+
+    const checkKey = `${currentVolume.id}_${chapterNumber}`
+    if (volumeSwitchCheckRef.current === checkKey) return
+    volumeSwitchCheckRef.current = checkKey
+    checkAndSwitchToNextVolume();
+  }, [chapterNumber, currentVolume, allVolumes]);
 
   // 加载章节列表
   useEffect(() => {
@@ -375,6 +392,12 @@ const VolumeWritingStudio: React.FC = () => {
 
     // 设置新的定时器：停止编写1秒后才保存
     const timer = window.setTimeout(async () => {
+      // 已有章节创建请求进行中时跳过本次保存，避免重复创建章节；
+      // 创建成功后 chapterId 变化会重新触发本 effect，用最新内容补一次保存
+      if (!chapterId && isCreatingChapterRef.current) {
+        return
+      }
+
       try {
         setIsSaving(true);
         console.log('🔄 开始自动保存章节内容...', {
@@ -382,7 +405,7 @@ const VolumeWritingStudio: React.FC = () => {
           title: chapterTitle,
           contentLength: currentContent.length
         });
-        
+
         const payload: any = {
           title: chapterTitle || `第${chapterNumber || '?'}章`,
           content: currentContent,
@@ -396,11 +419,16 @@ const VolumeWritingStudio: React.FC = () => {
           console.log('✅ 自动保存成功 - 更新章节ID:', chapterId);
         } else {
           // 创建新章节
-          const res: any = await api.post('/chapters', payload);
-          const created = res?.data || res;
-          if (created?.id) {
-            setChapterId(String(created.id));
-            console.log('✅ 自动保存成功 - 创建新章节ID:', created.id);
+          isCreatingChapterRef.current = true;
+          try {
+            const res: any = await api.post('/chapters', payload);
+            const created = res?.data || res;
+            if (created?.id) {
+              setChapterId(String(created.id));
+              console.log('✅ 自动保存成功 - 创建新章节ID:', created.id);
+            }
+          } finally {
+            isCreatingChapterRef.current = false;
           }
         }
         
@@ -451,7 +479,7 @@ const VolumeWritingStudio: React.FC = () => {
       const volumeDetail = await novelVolumeService.getVolumeDetail(volumeId);
       const vol = volumeDetail.volume || volumeDetail;
       setCurrentVolume(vol);
-      
+
       // 初始化章节号：优先读取本地存储的当前章节，其次回退到卷起始章节
       try {
         const saved = localStorage.getItem(`novel_workflow_${novelId}`);
@@ -467,6 +495,7 @@ const VolumeWritingStudio: React.FC = () => {
           setChapterNumber(vol.chapterStart);
         }
       }
+      return vol;
     } catch (error: any) {
       // 回退：尝试从小说卷列表中查找该卷
       try {
@@ -478,6 +507,7 @@ const VolumeWritingStudio: React.FC = () => {
             if ((found as any).chapterStart && typeof (found as any).chapterStart === 'number') {
               setChapterNumber((found as any).chapterStart);
             }
+            return found;
           } else {
             throw new Error('未在卷列表中找到对应卷');
           }
@@ -494,7 +524,7 @@ const VolumeWritingStudio: React.FC = () => {
   const initializePage = async () => {
     setPageLoading(true);
     setPageLoadError(null);
-    
+
     try {
       // 1. 检查必要参数
       if (!novelId) {
@@ -503,31 +533,35 @@ const VolumeWritingStudio: React.FC = () => {
       if (!volumeId) {
         throw new Error('缺少卷ID参数');
       }
-      
+
       // 2. 并行加载所有数据
-      await Promise.all([
+      // 注意：loadVolumeById 直接返回卷数据，避免闭包中的 currentVolume 过期为 null
+      const loadedVolume = await Promise.all([
         loadVolumeById(volumeId),
         loadAllVolumes(),
         loadNovelInfo(),
         loadPromptTemplates()
-      ]);
-      
+      ]).then((results) => results[0]);
+
       // 3. 加载章节列表（依赖于卷数据）
-      const chapters = await loadChapterList();
-      
+      // 通过 ref 调用最新的 loadChapterList，避免闭包过期导致 currentVolume 恒为 null
+      const loadChapterListLatest = loadChapterListRef.current || loadChapterList;
+      const chapters = await loadChapterListLatest();
+
       // 4. 自动跳转到最新章节
       if (chapters && chapters.length > 0) {
         // 找到最新的章节（章节号最大的）
         const latestChapter = chapters.reduce((latest: any, current: any) => {
           return (current.chapterNumber || 0) > (latest.chapterNumber || 0) ? current : latest;
         });
-        
+
         console.log('🔄 自动加载最新章节:', latestChapter.chapterNumber);
         await handleLoadChapter(latestChapter);
       } else {
         // 如果没有章节，设置为卷的起始章节号
-        if (currentVolume?.chapterStart) {
-          setChapterNumber(currentVolume.chapterStart);
+        const volumeStart = loadedVolume?.chapterStart ?? currentVolume?.chapterStart;
+        if (volumeStart) {
+          setChapterNumber(volumeStart);
         }
       }
       
@@ -598,6 +632,11 @@ const VolumeWritingStudio: React.FC = () => {
       setChapterListLoading(false);
     }
   };
+
+  // 同步 loadChapterList 到 ref，确保 initializePage 等闭包中始终调用最新实例
+  useEffect(() => {
+    loadChapterListRef.current = loadChapterList;
+  });
 
   // 加载小说大纲
   const loadNovelOutline = async () => {
@@ -693,17 +732,20 @@ const VolumeWritingStudio: React.FC = () => {
     setOutlineLoading(true);
     const originalOutline = editingOutline; // 保存原始内容
     setEditingOutline(''); // 清空原内容，准备接收流式输出
-    
+
+    const controller = new AbortController();
+    outlineStreamAbortRef.current = controller;
+
     try {
       message.loading({ content: 'AI正在优化大纲...', key: 'optimizing', duration: 0 });
-      
+
       const token = localStorage.getItem('token');
       const requestBody = withAIConfig({
         novelId: parseInt(novelId),
         currentOutline: originalOutline, // 使用原始内容
         suggestion
       });
-      
+
       const response = await fetch(`/api/outline/optimize-stream`, {
         method: 'POST',
         headers: {
@@ -713,6 +755,7 @@ const VolumeWritingStudio: React.FC = () => {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify(requestBody),
+        signal: controller.signal
       });
 
       if (!response.ok) {
@@ -755,10 +798,15 @@ const VolumeWritingStudio: React.FC = () => {
     } catch (error: any) {
       message.destroy('optimizing');
       console.error('AI优化大纲失败:', error);
-      message.error(formatAIErrorMessage(error));
       // 失败时恢复原内容
       setEditingOutline(originalOutline);
+      if (error?.name !== 'AbortError') {
+        message.error(formatAIErrorMessage(error));
+      }
     } finally {
+      if (outlineStreamAbortRef.current === controller) {
+        outlineStreamAbortRef.current = null;
+      }
       setOutlineLoading(false);
     }
   };
@@ -2420,12 +2468,25 @@ const VolumeWritingStudio: React.FC = () => {
                       message.warning('请填写章节编号');
                       return;
                     }
-                    
+
                     // 关闭抽屉
                     setAiDrawerVisible(false);
-                    
+
                     // 记忆库上下文交由后端构建（前端不再传 memoryBank）
-                    
+
+                    // 检查AI配置（前置到任何状态修改之前，避免失败时正文被清空且loading无法复位）
+                    if (!checkAIConfig()) {
+                      message.error(AI_CONFIG_ERROR_MESSAGE);
+                      return;
+                    }
+
+                    // 清空前保存旧正文，失败时恢复
+                    const previousContent = currentContent;
+                    const previousSavedContent = lastSavedContent;
+
+                    const controller = new AbortController();
+                    writeChapterAbortRef.current = controller;
+
                     try {
                       setLoading(true);
                       setIsStreaming(true);
@@ -2433,7 +2494,7 @@ const VolumeWritingStudio: React.FC = () => {
                       setCurrentContent(''); // 清空当前内容，准备接收流式输出
                       setProgressHint('[ 正在连接AI服务... ]'); // 初始化进度提示
                       setLastSavedContent(''); // 清空已保存内容，确保AI写作完成后触发自动保存
-                      
+
                       const chapterPlan = {
                         chapterNumber,
                         title: chapterTitle || undefined,
@@ -2446,12 +2507,6 @@ const VolumeWritingStudio: React.FC = () => {
                         mood: 'normal'
                       };
 
-                      // 检查AI配置
-                      if (!checkAIConfig()) {
-                        message.error(AI_CONFIG_ERROR_MESSAGE);
-                        return;
-                      }
-
                       // 使用fetch进行流式请求
                       const token = localStorage.getItem('token');
                       const requestBody = withAIConfig({
@@ -2460,7 +2515,7 @@ const VolumeWritingStudio: React.FC = () => {
                         model: selectedModel || undefined, // 传递选择的模型
                         promptTemplateId: selectedTemplateId || undefined // 传递选择的提示词模板ID
                       });
-                      
+
                       const response = await fetch(`/api/novel-craft/${novelId}/write-chapter-stream`, {
                         method: 'POST',
                         headers: {
@@ -2469,7 +2524,8 @@ const VolumeWritingStudio: React.FC = () => {
                           'Cache-Control': 'no-cache',
                           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
                         },
-                        body: JSON.stringify(requestBody)
+                        body: JSON.stringify(requestBody),
+                        signal: controller.signal
                       });
 
                       if (!response.ok) {
@@ -2692,8 +2748,13 @@ const VolumeWritingStudio: React.FC = () => {
                         setLoading(false);
                         setIsStreaming(false);
                         setProgressHint(''); // 清除进度提示
+                        // 失败时恢复清空前的正文，避免内容丢失
+                        setCurrentContent(previousContent);
+                        setLastSavedContent(previousSavedContent);
                         message.destroy();
-                        message.error(formatAIErrorMessage(streamError));
+                        if (streamError?.name !== 'AbortError') {
+                          message.error(formatAIErrorMessage(streamError));
+                        }
                       } finally {
                         reader.releaseLock();
                       }
@@ -2702,7 +2763,19 @@ const VolumeWritingStudio: React.FC = () => {
                       setLoading(false);
                       setIsStreaming(false);
                       setProgressHint(''); // 清除进度提示
-                      message.error(formatAIErrorMessage(e));
+                      // 失败时恢复清空前的正文，避免内容丢失
+                      setCurrentContent(previousContent);
+                      setLastSavedContent(previousSavedContent);
+                      if (e?.name !== 'AbortError') {
+                        message.error(formatAIErrorMessage(e));
+                      }
+                    } finally {
+                      if (writeChapterAbortRef.current === controller) {
+                        writeChapterAbortRef.current = null;
+                      }
+                      // 兜底确保loading与流式状态复位（成功路径重复设置无副作用）
+                      setLoading(false);
+                      setIsStreaming(false);
                     }
                   }}
         />

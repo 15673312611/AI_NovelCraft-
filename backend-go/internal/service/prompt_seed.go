@@ -26,6 +26,12 @@ var volumeChapterOutlineOpeningThreePromptV1 string
 //go:embed prompts/next_volume_blueprint_v1.txt
 var nextVolumeBlueprintPromptV1 string
 
+//go:embed prompts/narrative_ledger_roll_v1.txt
+var narrativeLedgerRollPromptV1 string
+
+//go:embed prompts/volume_chapter_outline_batch_principles_v1.txt
+var volumeBatchPrinciplesPromptV1 string
+
 type managedPromptSeed struct {
 	Key         string
 	Name        string
@@ -182,6 +188,30 @@ func (s *Services) EnsureCharacterProfileStorageSchema() {
 	}
 }
 
+// EnsureNarrativeLedgerSchema creates the chapter narrative states table for rolling ledgers.
+func (s *Services) EnsureNarrativeLedgerSchema() {
+	if s == nil || s.DB == nil || s.Schema == nil {
+		return
+	}
+	if err := s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS chapter_narrative_states (
+			id BIGINT NOT NULL AUTO_INCREMENT,
+			novel_id BIGINT NOT NULL,
+			volume_id BIGINT NOT NULL DEFAULT 0,
+			chapter_number INT NOT NULL,
+			state_json LONGTEXT NOT NULL,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+			PRIMARY KEY (id),
+			UNIQUE KEY uk_novel_chapter (novel_id, chapter_number),
+			KEY idx_novel_volume (novel_id, volume_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`).Error; err != nil {
+		log.Printf("narrative ledger schema initialization failed: %v", err)
+		return
+	}
+	s.Schema.MarkTableExists("chapter_narrative_states")
+}
+
 func (s *Services) ensurePromptTemplateMetadata() error {
 	if !s.Schema.ColumnExists("prompt_templates", "prompt_key") {
 		if err := s.DB.Exec(`ALTER TABLE prompt_templates ADD COLUMN prompt_key VARCHAR(128) NULL COMMENT '业务绑定键' AFTER description`).Error; err != nil {
@@ -239,6 +269,24 @@ func managedPromptSeeds() []managedPromptSeed {
 			Variables:   "",
 			SortOrder:   145,
 			Content:     volumeChapterOutlineOpeningThreePromptV1,
+		},
+		{
+			Key:         "narrative.ledger.roll.v1",
+			Name:        "【叙事账本】单章状态增量审计与滚动更新",
+			Category:    "narrative_ledger",
+			Description: "单章正文完成后，比对上一章账本进行事实增量审计，产出最新纯 JSON 账本快照。",
+			Variables:   "previous_ledger_json,chapter_number,chapter_title,chapter_content",
+			SortOrder:   160,
+			Content:     narrativeLedgerRollPromptV1,
+		},
+		{
+			Key:         "volume.chapter_outline.batch_principles.v1",
+			Name:        "【卷内细纲】批次规划原则（草蛇灰线与接力棒机制）",
+			Category:    "volume",
+			Description: "5~10章批次细纲规划原则，要求首章承接落脚点、中途随手埋线索、末章交棒。",
+			Variables:   "batch_start_global",
+			SortOrder:   150,
+			Content:     volumeBatchPrinciplesPromptV1,
 		},
 		{
 			Key:         "novel.outline.advanced",

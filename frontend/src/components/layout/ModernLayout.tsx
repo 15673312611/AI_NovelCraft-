@@ -21,7 +21,8 @@ import {
   WalletIcon,
   ClockIcon,
   ClipboardDocumentIcon,
-  ChatBubbleOvalLeftEllipsisIcon
+  ChatBubbleOvalLeftEllipsisIcon,
+  UserPlusIcon
 } from '@heroicons/react/24/outline'
 import {
   HomeIcon as HomeSolidIcon,
@@ -508,6 +509,10 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
                     <div className="dropdown-menu-item-v2" onClick={() => setRechargeModalVisible(true)}>
                       <WalletIcon style={{ width: 16, height: 16 }} />
                       <span>充值</span>
+                    </div>
+                    <div className="dropdown-menu-item-v2" onClick={() => handleMenuClick('/invite')}>
+                      <UserPlusIcon style={{ width: 16, height: 16 }} />
+                      <span>邀请好友</span>
                     </div>
                   </div>
 

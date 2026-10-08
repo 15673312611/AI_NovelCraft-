@@ -33,6 +33,7 @@ import {
   HistoryOutlined,
   NodeIndexOutlined,
   RocketOutlined,
+  BookOutlined,
 } from '@ant-design/icons'
 import './ToolPanel.css'
 
@@ -498,9 +499,9 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
           </div>
         )}
         {onShowGraph && (
-          <button className="tp-tool-btn" onClick={onShowGraph} title="图谱">
-            <NodeIndexOutlined className="tp-tool-icon" />
-            <span>图谱</span>
+          <button className="tp-tool-btn" onClick={onShowGraph} title="叙事账本">
+            <BookOutlined className="tp-tool-icon" />
+            <span>账本</span>
           </button>
         )}
         <button className="tp-tool-btn" onClick={onShowHistory} title="历史版本">
@@ -541,7 +542,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
             <div className="tp-settings-copy">
               <div className="tp-settings-title">自动批量生成</div>
               <div className="tp-settings-desc">
-                开启后，点击“开始生成”会先确认本次生成数量，并逐章等待正文、概要和图谱处理完成。
+                开启后，点击“开始生成”会先确认本次生成数量，并逐章等待正文、概要和叙事账本处理完成。
               </div>
             </div>
             <Switch
@@ -652,7 +653,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
                 />
               </div>
               <div className="tp-batch-config-note">
-                每完成一章的正文、概要和图谱后，才会继续下一章。生成过程中，底部“开始生成”按钮会变为停止按钮。
+                每完成一章的正文、概要和叙事账本后，才会继续下一章。生成过程中，底部“开始生成”按钮会变为停止按钮。
               </div>
               <div className="tp-batch-config-actions">
                 <button type="button" className="tp-batch-config-cancel" onClick={onCancelBatchGenerationSetup}>

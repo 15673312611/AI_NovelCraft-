@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -264,7 +266,18 @@ func (s *ImageService) ResolveImageModel(ctx context.Context, modelID string) (*
 	return &m, nil
 }
 
+var imageSizePattern = regexp.MustCompile(`^\s*(\d+)\s*[xX]\s*(\d+)\s*$`)
+
+// ResolveAspectRatioSize picks the supported size whose width/height ratio is
+// closest to the requested aspect ratio. When the model does not advertise
+// supported sizes (or none can be parsed), the historical default mapping is
+// kept.
 func (s *ImageService) ResolveAspectRatioSize(aspectRatio string, supportedSizes string) string {
+	if target, ok := parseAspectRatio(aspectRatio); ok {
+		if size := closestSizeByRatio(supportedSizes, target); size != "" {
+			return size
+		}
+	}
 	switch strings.TrimSpace(aspectRatio) {
 	case "3:4":
 		return "768x1024"
@@ -277,6 +290,52 @@ func (s *ImageService) ResolveAspectRatioSize(aspectRatio string, supportedSizes
 	default:
 		return "768x1024"
 	}
+}
+
+func parseAspectRatio(aspectRatio string) (float64, bool) {
+	index := strings.Index(aspectRatio, ":")
+	if index <= 0 {
+		return 0, false
+	}
+	width, err := strconv.Atoi(strings.TrimSpace(aspectRatio[:index]))
+	if err != nil || width <= 0 {
+		return 0, false
+	}
+	height, err := strconv.Atoi(strings.TrimSpace(aspectRatio[index+1:]))
+	if err != nil || height <= 0 {
+		return 0, false
+	}
+	return float64(width) / float64(height), true
+}
+
+func closestSizeByRatio(supportedSizes string, target float64) string {
+	sizes := supportedSizes
+	if strings.HasPrefix(strings.TrimSpace(supportedSizes), "[") {
+		var list []string
+		if err := json.Unmarshal([]byte(supportedSizes), &list); err == nil {
+			sizes = strings.Join(list, ",")
+		}
+	}
+	best := ""
+	bestDiff := math.MaxFloat64
+	for _, field := range strings.FieldsFunc(sizes, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+		field = strings.TrimSpace(field)
+		match := imageSizePattern.FindStringSubmatch(field)
+		if match == nil {
+			continue
+		}
+		width, _ := strconv.Atoi(match[1])
+		height, _ := strconv.Atoi(match[2])
+		if width <= 0 || height <= 0 {
+			continue
+		}
+		diff := math.Abs(float64(width)/float64(height) - target)
+		if diff < bestDiff {
+			bestDiff = diff
+			best = field
+		}
+	}
+	return best
 }
 
 func (s *ImageService) buildCoverUserInput(req GenerateCoverRequest) string {
@@ -586,6 +645,10 @@ func (s *ImageService) GenerateCover(ctx context.Context, userID int64, req Gene
 	for i := range displayPrompts {
 		displayPrompts[i] = prompts[i%len(prompts)]
 	}
+
+	// 部分子请求失败时只返回少于 count 的 URL，按实际成功数量计费，
+	// 全部失败时已在上方走错误路径，不会扣费。
+	totalCost = costPerImage * float64(len(imageURLs))
 
 	// Deduct user credits
 	taskName := fmt.Sprintf("AI小说封面生成: 《%s》 (x%d张)", req.NovelTitle, len(imageURLs))
@@ -912,6 +975,7 @@ func (s *ImageService) downloadCoverImage(ctx context.Context, imageURL string) 
 		return nil, "", errors.New("封面图片请求失败")
 	}
 	client := *s.client
+	client.Transport = pinnedPublicImageTransport()
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if err := validatePublicImageHost(next.URL.Hostname()); err != nil {
 			return err
@@ -944,27 +1008,63 @@ func (s *ImageService) downloadCoverImage(ctx context.Context, imageURL string) 
 }
 
 func validatePublicImageHost(host string) error {
+	_, err := resolvePublicImageHost(host)
+	return err
+}
+
+// resolvePublicImageHost validates that host is (or resolves only to) a public
+// IP and returns the IP to connect to, so the checked address and the dialed
+// address are the same.
+func resolvePublicImageHost(host string) (net.IP, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return errors.New("封面图片地址无效")
+		return nil, errors.New("封面图片地址无效")
 	}
-	ips := net.ParseIP(host)
-	if ips == nil {
-		resolved, err := net.LookupIP(host)
-		if err != nil || len(resolved) == 0 {
-			return errors.New("封面图片地址无法解析")
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedImageIP(ip) {
+			return nil, errors.New("不允许访问内网或本机地址")
 		}
-		ips = resolved[0]
-		for _, candidate := range resolved {
-			if isBlockedImageIP(candidate) {
-				return errors.New("不允许访问内网或本机地址")
+		return ip, nil
+	}
+	resolved, err := net.LookupIP(host)
+	if err != nil || len(resolved) == 0 {
+		return nil, errors.New("封面图片地址无法解析")
+	}
+	for _, candidate := range resolved {
+		if isBlockedImageIP(candidate) {
+			return nil, errors.New("不允许访问内网或本机地址")
+		}
+	}
+	return resolved[0], nil
+}
+
+// pinnedPublicImageTransport guards against DNS rebinding: every TCP dial
+// re-resolves the target host and connects to a validated public IP directly.
+// TLS SNI and certificate verification still use the original URL hostname.
+func pinnedPublicImageTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		dialHost := host
+		if ip := net.ParseIP(host); ip != nil {
+			if isBlockedImageIP(ip) {
+				return nil, errors.New("不允许访问内网或本机地址")
 			}
+		} else {
+			ip, err := resolvePublicImageHost(host)
+			if err != nil {
+				return nil, err
+			}
+			dialHost = ip.String()
 		}
+		dialer := &net.Dialer{Timeout: 30 * time.Second}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(dialHost, port))
 	}
-	if isBlockedImageIP(ips) {
-		return errors.New("不允许访问内网或本机地址")
-	}
-	return nil
+	return transport
 }
 
 func isBlockedImageIP(ip net.IP) bool {

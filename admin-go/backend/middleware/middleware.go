@@ -61,6 +61,12 @@ func Auth(db *gorm.DB) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "token 无效或已过期"})
 			return
 		}
+		// Reject tokens whose account no longer exists or has been banned,
+		// so a ban takes effect immediately instead of at token expiry.
+		if status, exists := userStatus(db, username); !exists || strings.EqualFold(status, "BANNED") {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"message": "账号不存在或已被封禁"})
+			return
+		}
 		if !isAdminUser(db, username) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"message": "需要管理员权限"})
 			return
@@ -68,6 +74,18 @@ func Auth(db *gorm.DB) gin.HandlerFunc {
 		c.Set("username", username)
 		c.Next()
 	}
+}
+
+// userStatus returns the user's status and whether the account exists.
+func userStatus(db *gorm.DB, username string) (string, bool) {
+	if db == nil || strings.TrimSpace(username) == "" {
+		return "", false
+	}
+	var status string
+	if err := db.Raw(`SELECT COALESCE(status, '') FROM users WHERE username = ? LIMIT 1`, username).Row().Scan(&status); err != nil {
+		return "", false
+	}
+	return status, true
 }
 
 func isAdminUser(db *gorm.DB, username string) bool {

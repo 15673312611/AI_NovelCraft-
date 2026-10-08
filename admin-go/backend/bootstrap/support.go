@@ -2,7 +2,9 @@ package bootstrap
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -98,6 +100,33 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 			status VARCHAR(50) NOT NULL DEFAULT 'SUCCESS',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			KEY idx_cover_user_created (user_id, created_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS invite_relations (
+			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			inviter_id BIGINT NOT NULL,
+			invitee_id BIGINT NOT NULL,
+			invitee_email_hash VARCHAR(64) NOT NULL DEFAULT '',
+			invitee_ip VARCHAR(64) DEFAULT '',
+			invitee_browser_id VARCHAR(128) DEFAULT '',
+			invitee_fingerprint VARCHAR(128) DEFAULT '',
+			register_reward_credits DECIMAL(12,4) NOT NULL DEFAULT 0,
+			status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE KEY uk_invite_relations_invitee (invitee_id),
+			KEY idx_invite_relations_inviter (inviter_id, created_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS invite_rewards (
+			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			inviter_id BIGINT NOT NULL,
+			invitee_id BIGINT NOT NULL,
+			reward_type VARCHAR(20) NOT NULL,
+			credits DECIMAL(12,4) NOT NULL DEFAULT 0,
+			invitee_bonus_credits DECIMAL(12,4) NOT NULL DEFAULT 0,
+			order_no VARCHAR(64) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE KEY uk_invite_rewards_order (order_no, reward_type, inviter_id),
+			UNIQUE KEY uk_invite_rewards_register (invitee_id, reward_type),
+			KEY idx_invite_rewards_inviter (inviter_id, created_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE IF NOT EXISTS credit_packages (
 			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -254,6 +283,27 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 		return err
 	}
 
+	if err := ensureColumn(db, "users", "invite_code",
+		`ALTER TABLE users ADD COLUMN invite_code VARCHAR(16) NULL AFTER login_type`); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "users", "invited_by",
+		`ALTER TABLE users ADD COLUMN invited_by BIGINT NULL AFTER invite_code`); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "users", "invited_at",
+		`ALTER TABLE users ADD COLUMN invited_at DATETIME NULL AFTER invited_by`); err != nil {
+		return err
+	}
+	if err := ensureIndex(db, "users", "uk_users_invite_code",
+		`ALTER TABLE users ADD UNIQUE KEY uk_users_invite_code (invite_code)`); err != nil {
+		return err
+	}
+	if err := ensureIndex(db, "users", "idx_users_invited_by",
+		`ALTER TABLE users ADD KEY idx_users_invited_by (invited_by)`); err != nil {
+		return err
+	}
+
 	backfills := []string{
 		`INSERT IGNORE INTO roles (id, name, description, permissions, created_at) VALUES
 			(1, 'USER', '普通用户', JSON_ARRAY('read', 'write', 'create_novel'), NOW()),
@@ -318,22 +368,24 @@ func ensureDefaultAdmin(db *gorm.DB) error {
 		return err
 	}
 
-	result := db.Exec(`UPDATE users
-		SET role = 'ADMIN',
-			password = ?,
-			status = 'ACTIVE',
-			updated_at = NOW()
-		WHERE username = ?`, adminPasswordHash, defaultAdminUsername)
-	if result.Error != nil {
-		return result.Error
+	// Never elevate or reset the password of an existing account that merely
+	// happens to own the "admin" username: only create the default admin when
+	// the username is free.
+	var existingID int64
+	var existingRole string
+	err = db.Raw(`SELECT id, COALESCE(role, '') FROM users WHERE username = ? LIMIT 1`, defaultAdminUsername).Row().Scan(&existingID, &existingRole)
+	if err == nil {
+		log.Printf("bootstrap: username %q is already taken by a non-admin account (role=%q); skipping default admin creation, please create an admin account manually", defaultAdminUsername, existingRole)
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 
-	if result.RowsAffected == 0 {
-		if err := db.Exec(`INSERT INTO users (username, email, password, role, nickname, status, created_at, updated_at)
-			VALUES (?, ?, ?, 'ADMIN', ?, 'ACTIVE', NOW(), NOW())`,
-			defaultAdminUsername, defaultAdminEmail, adminPasswordHash, defaultAdminNickname).Error; err != nil {
-			return err
-		}
+	if err := db.Exec(`INSERT INTO users (username, email, password, role, nickname, status, created_at, updated_at)
+		VALUES (?, ?, ?, 'ADMIN', ?, 'ACTIVE', NOW(), NOW())`,
+		defaultAdminUsername, defaultAdminEmail, adminPasswordHash, defaultAdminNickname).Error; err != nil {
+		return err
 	}
 
 	return db.Exec(`INSERT IGNORE INTO user_roles (user_id, role_id)
@@ -355,7 +407,9 @@ func initialAdminPasswordHash() (string, error) {
 			return "", err
 		}
 		password = generated
-		log.Printf("Generated initial admin account: username=%s password=%s", defaultAdminUsername, password)
+		// Log only a short, non-reversible hint; use the password reset flow
+		// to regain access if the generated value is lost.
+		log.Printf("Generated initial admin password for username=%s (masked, starts with %q) — change it after first login", defaultAdminUsername, password[:2])
 	}
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -381,6 +435,25 @@ func ensureColumn(db *gorm.DB, tableName, columnName, alterSQL string) error {
 		WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
 		tableName,
 		columnName,
+	).Scan(&count).Error; err != nil {
+		return err
+	}
+
+	if count > 0 {
+		return nil
+	}
+
+	return db.Exec(alterSQL).Error
+}
+
+func ensureIndex(db *gorm.DB, tableName, indexName, alterSQL string) error {
+	var count int64
+	if err := db.Raw(
+		`SELECT COUNT(*)
+		FROM information_schema.statistics
+		WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?`,
+		tableName,
+		indexName,
 	).Scan(&count).Error; err != nil {
 		return err
 	}

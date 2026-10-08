@@ -154,7 +154,7 @@ func (h *AITaskHandler) Retry(c *gin.Context) {
 		return
 	}
 
-	h.db.Exec(`
+	if err := h.db.Exec(`
 		UPDATE ai_tasks
 		SET
 			status = 'PENDING',
@@ -165,7 +165,10 @@ func (h *AITaskHandler) Retry(c *gin.Context) {
 			retry_count = COALESCE(retry_count, 0) + 1,
 			updated_at = NOW()
 		WHERE id = ?
-	`, id)
+	`, id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "重新排队失败"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "任务已重新排队"})
 }
@@ -177,14 +180,17 @@ func (h *AITaskHandler) Stop(c *gin.Context) {
 		return
 	}
 
-	h.db.Exec(`
+	if err := h.db.Exec(`
 		UPDATE ai_tasks
 		SET
 			status = 'CANCELLED',
 			completed_at = NOW(),
 			updated_at = NOW()
 		WHERE id = ? AND status IN ('PENDING', 'RUNNING')
-	`, id)
+	`, id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "停止任务失败"})
+		return
+	}
 
 	h.Get(c)
 }
@@ -228,7 +234,10 @@ func (h *AITaskHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	h.db.Exec("DELETE FROM ai_tasks WHERE id = ?", id)
+	if err := h.db.Exec("DELETE FROM ai_tasks WHERE id = ?", id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "删除失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "删除成功"})
 }
 
@@ -283,7 +292,7 @@ func (h *AITaskHandler) BatchRetry(c *gin.Context) {
 	}
 
 	if len(req.TaskIDs) > 0 {
-		h.db.Exec(`
+		if err := h.db.Exec(`
 			UPDATE ai_tasks
 			SET
 				status = 'PENDING',
@@ -294,7 +303,10 @@ func (h *AITaskHandler) BatchRetry(c *gin.Context) {
 				retry_count = COALESCE(retry_count, 0) + 1,
 				updated_at = NOW()
 			WHERE id IN (?)
-		`, req.TaskIDs)
+		`, req.TaskIDs).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "批量重新排队失败"})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "已批量重新排队指定任务", "count": len(req.TaskIDs)})
 		return
 	}
@@ -311,6 +323,10 @@ func (h *AITaskHandler) BatchRetry(c *gin.Context) {
 			updated_at = NOW()
 		WHERE status = 'FAILED'
 	`)
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "批量重试失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "已重试所有失败任务", "count": res.RowsAffected})
 }
 
@@ -327,6 +343,9 @@ func (h *AITaskHandler) BatchDelete(c *gin.Context) {
 		return
 	}
 
-	h.db.Exec("DELETE FROM ai_tasks WHERE id IN (?)", req.TaskIDs)
+	if err := h.db.Exec("DELETE FROM ai_tasks WHERE id IN (?)", req.TaskIDs).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "批量删除失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "批量删除成功", "count": len(req.TaskIDs)})
 }

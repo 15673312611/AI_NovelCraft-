@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Button, Input, Empty, Spin, Modal, message, Form, Select } from 'antd'
-import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, DownOutlined, ClockCircleOutlined, NodeIndexOutlined, EllipsisOutlined, ArrowRightOutlined, MoonFilled, PictureOutlined } from '@ant-design/icons'
+import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, DownOutlined, ClockCircleOutlined, NodeIndexOutlined, EllipsisOutlined, ArrowRightOutlined, MoonFilled, PictureOutlined, BookOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useDispatch, useSelector } from 'react-redux'
 import { AppDispatch, RootState } from '@/store'
@@ -348,7 +348,7 @@ const NovelListPage: React.FC = () => {
                         <button type="button" onClick={() => {
                           handleViewGraph(novel.id, novel.title)
                           setOpenCardMenuId(null)
-                        }}><NodeIndexOutlined />查看图谱</button>
+                        }}><BookOutlined />叙事账本</button>
                         <button type="button" className="danger" onClick={() => {
                           handleDeleteNovel(novel.id, novel.title)
                           setOpenCardMenuId(null)

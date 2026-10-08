@@ -38,7 +38,10 @@ func (h *NovelHandler) UpdateCharacterProfile(c *gin.Context) {
 	assignInt(updates, body, "statusChangeChapter", "status_change_chapter")
 	assignInt(updates, body, "importanceScore", "importance_score")
 
-	h.db.Table("novel_character_profiles").Where("id = ? AND novel_id = ?", profileID, novelID).Updates(updates)
+	if err := h.db.Table("novel_character_profiles").Where("id = ? AND novel_id = ?", profileID, novelID).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败", "error": err.Error()})
+		return
+	}
 
 	var profile model.CharacterProfileDetail
 	h.db.Raw("SELECT * FROM novel_character_profiles WHERE id = ? AND novel_id = ?", profileID, novelID).Scan(&profile)
@@ -136,7 +139,10 @@ func (h *NovelHandler) UpdateChronicle(c *gin.Context) {
 	assignInt(updates, body, "chapterNumber", "chapter_number")
 	assignInt(updates, body, "importanceLevel", "importance_level")
 
-	h.db.Table("novel_chronicle").Where("id = ? AND novel_id = ?", itemID, novelID).Updates(updates)
+	if err := h.db.Table("novel_chronicle").Where("id = ? AND novel_id = ?", itemID, novelID).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败", "error": err.Error()})
+		return
+	}
 
 	var item model.ChronicleDetail
 	h.db.Raw("SELECT * FROM novel_chronicle WHERE id = ? AND novel_id = ?", itemID, novelID).Scan(&item)
@@ -168,7 +174,10 @@ func (h *NovelHandler) UpdateWorldDictionary(c *gin.Context) {
 	assignInt(updates, body, "usageCount", "usage_count")
 	assignBool(updates, body, "isImportant", "is_important")
 
-	h.db.Table("novel_world_dictionary").Where("id = ? AND novel_id = ?", itemID, novelID).Updates(updates)
+	if err := h.db.Table("novel_world_dictionary").Where("id = ? AND novel_id = ?", itemID, novelID).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败", "error": err.Error()})
+		return
+	}
 
 	var item model.WorldDictionaryDetail
 	h.db.Raw("SELECT * FROM novel_world_dictionary WHERE id = ? AND novel_id = ?", itemID, novelID).Scan(&item)

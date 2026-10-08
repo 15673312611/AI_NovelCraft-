@@ -180,6 +180,14 @@ export const agentRunService = {
             handlers.onRun?.(parseRun(event.data))
           } else if (event.event === 'done') {
             handlers.onDone?.(parseRun(event.data))
+          } else if (event.event === 'error') {
+            let message = 'Agent 事件流中断'
+            try {
+              message = JSON.parse(event.data)?.message || message
+            } catch {
+              message = event.data || message
+            }
+            throw new Error(message)
           }
         }
       }
@@ -189,8 +197,9 @@ export const agentRunService = {
         throw error
       }
     } finally {
+      // 关闭底层连接，避免连接泄漏（对已完成的流是 no-op）
       try {
-        reader.releaseLock()
+        await reader.cancel()
       } catch {
         // ignore closed reader
       }

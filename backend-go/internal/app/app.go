@@ -38,8 +38,10 @@ func Run() error {
 	services := service.NewServices(db, cfg)
 	services.EnsureFoundationAssetsSchema()
 	services.EnsureCharacterProfileStorageSchema()
+	services.EnsureNarrativeLedgerSchema()
 	services.EnsureManagedPromptSeeds()
 	services.Image.EnsureImageModelSchema()
+	services.Invite.EnsureInviteSchema()
 	router := httpapp.NewRouter(cfg, services)
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)

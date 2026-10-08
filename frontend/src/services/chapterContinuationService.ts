@@ -145,8 +145,9 @@ export const streamChapterContinuation = async (
       handleEvents(extractSseEvents(`${buffer}\n\n`).events, handlers)
     }
   } finally {
+    // 关闭底层连接，避免连接泄漏（对已完成的流是 no-op）
     try {
-      reader.releaseLock()
+      await reader.cancel()
     } catch {
       // Ignore a reader that was already closed by an aborted request.
     }

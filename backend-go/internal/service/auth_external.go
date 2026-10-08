@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	mathrand "math/rand"
 	"net"
@@ -30,16 +31,18 @@ const (
 	captchaTokenExpire  = 5 * time.Minute
 	captchaVerifiedTTL  = 2 * time.Minute
 	captchaMaxPerMinute = 30
+	wechatStateTTL      = 10 * time.Minute
 )
 
 type ExternalAuthService struct {
-	db       *gorm.DB
-	schema   *store.SchemaInspector
-	auth     *AuthService
-	captchas map[string]*captchaTokenInfo
-	ipHits   map[string][]time.Time
-	mu       sync.Mutex
-	client   *http.Client
+	db           *gorm.DB
+	schema       *store.SchemaInspector
+	auth         *AuthService
+	captchas     map[string]*captchaTokenInfo
+	ipHits       map[string][]time.Time
+	wechatStates map[string]time.Time
+	mu           sync.Mutex
+	client       *http.Client
 }
 
 type captchaTokenInfo struct {
@@ -50,12 +53,13 @@ type captchaTokenInfo struct {
 
 func NewExternalAuthService(db *gorm.DB, schema *store.SchemaInspector, auth *AuthService) *ExternalAuthService {
 	return &ExternalAuthService{
-		db:       db,
-		schema:   schema,
-		auth:     auth,
-		captchas: map[string]*captchaTokenInfo{},
-		ipHits:   map[string][]time.Time{},
-		client:   &http.Client{Timeout: 20 * time.Second},
+		db:           db,
+		schema:       schema,
+		auth:         auth,
+		captchas:     map[string]*captchaTokenInfo{},
+		ipHits:       map[string][]time.Time{},
+		wechatStates: map[string]time.Time{},
+		client:       &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
@@ -187,7 +191,7 @@ func (s *ExternalAuthService) recordEmailVerificationLog(email, codeType, ip, us
 	}).Error
 }
 
-func (s *ExternalAuthService) EmailLogin(email, code string) (*model.AuthResponse, error) {
+func (s *ExternalAuthService) EmailLogin(email, code, inviteCode string) (*model.AuthResponse, error) {
 	if !strings.EqualFold(s.SystemConfig("email_login_enabled", "false"), "true") {
 		return nil, errors.New("邮箱验证码登录未启用")
 	}
@@ -209,8 +213,15 @@ func (s *ExternalAuthService) EmailLogin(email, code string) (*model.AuthRespons
 	if row.ID == 0 {
 		return nil, errors.New("验证码无效或已过期")
 	}
-	_ = s.db.Exec(`UPDATE verification_codes SET used = 1 WHERE id = ?`, row.ID).Error
-	user, err := s.findOrCreateEmailUser(email)
+	// 先查后改在并发下可被重放，原子判定以这条 UPDATE 为准。
+	result := s.db.Exec(`UPDATE verification_codes SET used = 1 WHERE id = ? AND used = 0`, row.ID)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, errors.New("验证码无效或已使用")
+	}
+	user, err := s.findOrCreateEmailUser(email, inviteCode)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +258,9 @@ func (s *ExternalAuthService) WechatAuthURL(authType, state string) (string, err
 		token, _ := randomToken(16)
 		state = token
 	}
+	// Register the state so WechatLogin can verify it was issued by this
+	// server (and consumed at most once), preventing login CSRF.
+	s.registerWechatState(state)
 	values := url.Values{}
 	values.Set("appid", appID)
 	values.Set("redirect_uri", redirectURI)
@@ -256,12 +270,15 @@ func (s *ExternalAuthService) WechatAuthURL(authType, state string) (string, err
 	return "https://open.weixin.qq.com/connect/oauth2/authorize?" + values.Encode() + "#wechat_redirect", nil
 }
 
-func (s *ExternalAuthService) WechatLogin(authType, code, state string) (*model.AuthResponse, error) {
+func (s *ExternalAuthService) WechatLogin(authType, code, state, inviteCode string) (*model.AuthResponse, error) {
 	if !strings.EqualFold(s.SystemConfig("wechat_mp_enabled", "false"), "true") {
 		return nil, errors.New("微信登录未启用")
 	}
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("微信授权code不能为空")
+	}
+	if !s.consumeWechatState(strings.TrimSpace(state)) {
+		return nil, errors.New("微信登录state无效或已过期，请重新发起登录")
 	}
 	token, err := s.wechatAccessToken(code)
 	if err != nil {
@@ -277,7 +294,7 @@ func (s *ExternalAuthService) WechatLogin(authType, code, state string) (*model.
 	if userInfo.UnionID == "" {
 		userInfo.UnionID = token.UnionID
 	}
-	user, err := s.findOrCreateWechatUser(userInfo)
+	user, err := s.findOrCreateWechatUser(userInfo, inviteCode)
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +319,36 @@ func (s *ExternalAuthService) consumeCaptcha(token, ip string) bool {
 	info := s.captchas[token]
 	delete(s.captchas, token)
 	return info != nil && info.Verified && time.Now().Before(info.ExpiresAt) && info.IP == ip
+}
+
+func (s *ExternalAuthService) registerWechatState(state string) {
+	if strings.TrimSpace(state) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cleanWechatStatesLocked()
+	s.wechatStates[state] = time.Now().Add(wechatStateTTL)
+}
+
+func (s *ExternalAuthService) consumeWechatState(state string) bool {
+	if state == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	deadline, ok := s.wechatStates[state]
+	delete(s.wechatStates, state)
+	return ok && time.Now().Before(deadline)
+}
+
+func (s *ExternalAuthService) cleanWechatStatesLocked() {
+	now := time.Now()
+	for state, deadline := range s.wechatStates {
+		if now.After(deadline) {
+			delete(s.wechatStates, state)
+		}
+	}
 }
 
 func (s *ExternalAuthService) cleanCaptchaLocked() {
@@ -347,7 +394,10 @@ func (s *ExternalAuthService) sendSMTP(toEmail, code string, expireMinutes int) 
 	message := buildMIMEMessage(username, fromName, toEmail, subject, body)
 	useSSL := strings.EqualFold(s.SystemConfig("email_smtp_ssl", "false"), "true") || port == "465" || port == "994"
 	if useSSL {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+		// 校验SMTP服务器证书；自签证书部署可通过
+		// email_smtp_tls_skip_verify 配置回退旧行为。
+		skipVerify := strings.EqualFold(s.SystemConfig("email_smtp_tls_skip_verify", "false"), "true")
+		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host, InsecureSkipVerify: skipVerify})
 		if err != nil {
 			return fmt.Errorf("邮件发送失败: %w", err)
 		}
@@ -367,7 +417,7 @@ func (s *ExternalAuthService) sendSMTP(toEmail, code string, expireMinutes int) 
 	return smtp.SendMail(addr, auth, username, []string{toEmail}, []byte(message))
 }
 
-func (s *ExternalAuthService) findOrCreateEmailUser(email string) (model.User, error) {
+func (s *ExternalAuthService) findOrCreateEmailUser(email, inviteCode string) (model.User, error) {
 	var user model.User
 	normalizedEmail, err := normalizeEmailAddress(email)
 	if err != nil {
@@ -394,11 +444,12 @@ func (s *ExternalAuthService) findOrCreateEmailUser(email string) (model.User, e
 	if err := s.db.Table("users").Omit("WechatOpenid").Create(&user).Error; err != nil {
 		return user, err
 	}
+	s.bindInviteForNewUser(user.ID, email, inviteCode)
 	s.initUserCredits(user.ID)
 	return user, nil
 }
 
-func (s *ExternalAuthService) findOrCreateWechatUser(info wechatUserInfo) (model.User, error) {
+func (s *ExternalAuthService) findOrCreateWechatUser(info wechatUserInfo, inviteCode string) (model.User, error) {
 	var user model.User
 	if strings.TrimSpace(info.OpenID) == "" {
 		return user, errors.New("微信OpenID为空")
@@ -437,8 +488,23 @@ func (s *ExternalAuthService) findOrCreateWechatUser(info wechatUserInfo) (model
 	}
 	updates := map[string]any{"wechat_openid": info.OpenID, "wechat_unionid": info.UnionID, "login_type": "WECHAT"}
 	_ = s.db.Table("users").Where("id = ?", user.ID).Updates(updates).Error
+	s.bindInviteForNewUser(user.ID, user.Email, inviteCode)
 	s.initUserCredits(user.ID)
 	return user, nil
+}
+
+// bindInviteForNewUser 在邮箱验证码登录/微信登录首次建号后绑定邀请关系（独立事务，失败不阻断登录）。
+func (s *ExternalAuthService) bindInviteForNewUser(userID int64, email, inviteCode string) {
+	if strings.TrimSpace(inviteCode) == "" {
+		return
+	}
+	invite := NewInviteService(s.db, s.schema)
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		return invite.BindInvite(tx, userID, email, inviteCode, InviteIdentity{})
+	})
+	if err != nil {
+		log.Printf("bind invite for new user %d: %v", userID, err)
+	}
 }
 
 func (s *ExternalAuthService) authResponse(user model.User) (*model.AuthResponse, error) {

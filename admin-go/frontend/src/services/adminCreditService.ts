@@ -226,4 +226,54 @@ export const adminCreditService = {
   verifyPaymentConfig: (config: YiPayConfigPayload) => {
     return request.post<YiPayVerifyResult>('credits/config/payment/verify', config)
   },
+
+  getInviteConfig: () => {
+    return request.get<InviteConfig>('credits/config/invite')
+  },
+
+  updateInviteConfig: (config: InviteConfigPayload) => {
+    return request.put('credits/config/invite', config)
+  },
+
+  getInviteRecords: (params?: { page?: number; size?: number; keyword?: string }) => {
+    return request.get<{ content: InviteRecord[]; totalElements: number; totalPages: number }>('credits/invite-records', { params })
+  },
+
+  blockInviteRelation: (id: number) => {
+    return request.put(`credits/invite-records/${id}/block`)
+  },
+}
+
+export interface InviteConfig {
+  enabled: boolean
+  rewardMode: 'REGISTER_ONLY' | 'RECHARGE_ONLY' | 'BOTH'
+  registerInviterCredits: number
+  registerInviteeCredits: number
+  rebatePercent: number
+  inviteeBonusPercent: number
+  rechargeMinAmount: number
+  rebateMaxPerOrder: number
+  maxRewardedInvitees: number
+  dailyRewardCap: number
+  blockSameIP: boolean
+  blockSameDevice: boolean
+  requireInviteeVerified: boolean
+  maxBindPerIPPerDay: number
+  uninitialized?: boolean
+}
+
+export type InviteConfigPayload = Partial<InviteConfig>
+
+export interface InviteRecord {
+  id: number
+  inviterId: number
+  inviterName: string
+  inviteeId: number
+  inviteeName: string
+  inviteeEmail?: string
+  inviteeIP?: string
+  registerReward: number
+  rebateTotal: number
+  status: 'ACTIVE' | 'BLOCKED'
+  createdAt: string
 }

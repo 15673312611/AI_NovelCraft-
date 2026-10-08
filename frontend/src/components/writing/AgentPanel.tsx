@@ -11,6 +11,7 @@ import {
   LinkOutlined,
   LoadingOutlined,
   NodeIndexOutlined,
+  BookOutlined,
   PlusOutlined,
   SearchOutlined,
   SendOutlined,
@@ -414,9 +415,9 @@ const AgentPanel: React.FC<AgentPanelProps> = ({
               Agent
             </button>
           </div>
-          <button className="tp-tool-btn" onClick={onShowGraph} title="图谱">
-            <NodeIndexOutlined className="tp-tool-icon" />
-            <span>图谱</span>
+          <button className="tp-tool-btn" onClick={onShowGraph} title="叙事账本">
+            <BookOutlined className="tp-tool-icon" />
+            <span>账本</span>
           </button>
           <button className="tp-tool-btn" onClick={onShowHistory} title="历史版本">
             <HistoryOutlined className="tp-tool-icon" />

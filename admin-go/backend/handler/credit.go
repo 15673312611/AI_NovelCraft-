@@ -65,14 +65,15 @@ func (h *CreditHandler) GetUsers(c *gin.Context) {
 			"last_auth.fingerprint_hash",
 		)
 	}
-	kw := keywordClause(keyword, keywordCols...)
+	kw, kwArgs := keywordClause(keyword, keywordCols...)
+	listArgs := append(append([]interface{}{}, kwArgs...), size, offset)
 	h.db.Raw(`SELECT `+selectSQL+`
 		FROM user_credits uc JOIN users u ON u.id = uc.user_id
 		`+joinSQL+`
-		WHERE 1=1`+kw+` ORDER BY uc.balance DESC LIMIT ? OFFSET ?`, size, offset).Scan(&rows)
+		WHERE 1=1`+kw+` ORDER BY uc.balance DESC LIMIT ? OFFSET ?`, listArgs...).Scan(&rows)
 	h.db.Raw(`SELECT COUNT(*) FROM user_credits uc JOIN users u ON u.id = uc.user_id
 		` + joinSQL + `
-		WHERE 1=1` + kw).Scan(&total)
+		WHERE 1=1` + kw, kwArgs...).Scan(&total)
 
 	c.JSON(http.StatusOK, model.NewSpringPageResult(rows, total, page, size))
 }
@@ -115,13 +116,29 @@ func (h *CreditHandler) Recharge(c *gin.Context) {
 
 	var credit model.UserCredit
 	h.db.Raw("SELECT * FROM user_credits WHERE user_id=?", userID).Scan(&credit)
+	// For a brand-new account the pre-recharge balance is 0; otherwise it is the
+	// balance read above (before the incremental update below).
+	balanceBefore := credit.Balance
 	if credit.ID == 0 {
-		h.db.Exec("INSERT INTO user_credits (user_id, balance, total_recharged) VALUES (?,?,?)", userID, body.Amount, body.Amount)
-		h.db.Raw("SELECT * FROM user_credits WHERE user_id=?", userID).Scan(&credit)
-	} else {
-		h.db.Exec("UPDATE user_credits SET balance=balance+?, total_recharged=total_recharged+? WHERE user_id=?", body.Amount, body.Amount, userID)
+		balanceBefore = 0
 	}
-	h.recordTransaction(userID, "RECHARGE", body.Amount, credit.Balance, body.Description, body.OperatorID)
+
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if credit.ID == 0 {
+			if err := tx.Exec("INSERT INTO user_credits (user_id, balance, total_recharged) VALUES (?,?,?)", userID, body.Amount, body.Amount).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Exec("UPDATE user_credits SET balance=balance+?, total_recharged=total_recharged+? WHERE user_id=?", body.Amount, body.Amount, userID).Error; err != nil {
+				return err
+			}
+		}
+		return recordCreditTransaction(tx, userID, "RECHARGE", body.Amount, balanceBefore, body.Description, body.OperatorID)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "充值失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "充值成功"})
 }
 
@@ -144,13 +161,29 @@ func (h *CreditHandler) Gift(c *gin.Context) {
 
 	var credit model.UserCredit
 	h.db.Raw("SELECT * FROM user_credits WHERE user_id=?", userID).Scan(&credit)
+	// For a brand-new account the pre-gift balance is 0; otherwise it is the
+	// balance read above (before the incremental update below).
+	balanceBefore := credit.Balance
 	if credit.ID == 0 {
-		h.db.Exec("INSERT INTO user_credits (user_id, balance, total_gifted) VALUES (?,?,?)", userID, body.Amount, body.Amount)
-		h.db.Raw("SELECT * FROM user_credits WHERE user_id=?", userID).Scan(&credit)
-	} else {
-		h.db.Exec("UPDATE user_credits SET balance=balance+?, total_gifted=COALESCE(total_gifted,0)+? WHERE user_id=?", body.Amount, body.Amount, userID)
+		balanceBefore = 0
 	}
-	h.recordTransaction(userID, "GIFT", body.Amount, credit.Balance, body.Description, body.OperatorID)
+
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if credit.ID == 0 {
+			if err := tx.Exec("INSERT INTO user_credits (user_id, balance, total_gifted) VALUES (?,?,?)", userID, body.Amount, body.Amount).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Exec("UPDATE user_credits SET balance=balance+?, total_gifted=COALESCE(total_gifted,0)+? WHERE user_id=?", body.Amount, body.Amount, userID).Error; err != nil {
+				return err
+			}
+		}
+		return recordCreditTransaction(tx, userID, "GIFT", body.Amount, balanceBefore, body.Description, body.OperatorID)
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "赠送失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "赠送成功"})
 }
 
@@ -456,10 +489,16 @@ func (h *CreditHandler) VerifyPaymentConfig(c *gin.Context) {
 }
 
 func (h *CreditHandler) recordTransaction(userID interface{}, txType string, amount, balanceBefore float64, desc string, operatorID *int64) {
+	_ = recordCreditTransaction(h.db, userID, txType, amount, balanceBefore, desc, operatorID)
+}
+
+func recordCreditTransaction(db *gorm.DB, userID interface{}, txType string, amount, balanceBefore float64, desc string, operatorID *int64) error {
 	var balanceAfter float64
-	h.db.Raw("SELECT balance FROM user_credits WHERE user_id=?", userID).Scan(&balanceAfter)
-	h.db.Exec(`INSERT INTO credit_transactions (user_id, type, amount, balance_before, balance_after, description, operator_id, created_at)
-		VALUES (?,?,?,?,?,?,?,NOW())`, userID, txType, amount, balanceBefore, balanceAfter, desc, operatorID)
+	if err := db.Raw("SELECT balance FROM user_credits WHERE user_id=?", userID).Scan(&balanceAfter).Error; err != nil {
+		return err
+	}
+	return db.Exec(`INSERT INTO credit_transactions (user_id, type, amount, balance_before, balance_after, description, operator_id, created_at)
+		VALUES (?,?,?,?,?,?,?,NOW())`, userID, txType, amount, balanceBefore, balanceAfter, desc, operatorID).Error
 }
 
 func (h *CreditHandler) creditUserDetailSQL() (string, string) {

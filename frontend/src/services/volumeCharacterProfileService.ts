@@ -23,7 +23,7 @@ export interface VolumeCharacterProfile {
 export const getVolumeCharacterProfiles = async (
   volumeId: number
 ): Promise<{ volumeId: number; count: number; profiles: VolumeCharacterProfile[] }> => {
-  const res: any = await api.get(`/volumes/${volumeId}/character-profiles`)
+  const res: any = await api.get(`/volumes/${volumeId}/character-profiles?_=${Date.now()}`)
   if (res && typeof res === 'object' && Array.isArray(res.profiles)) {
     return {
       volumeId: Number(res.volumeId ?? volumeId),
@@ -36,6 +36,20 @@ export const getVolumeCharacterProfiles = async (
       volumeId,
       count: res.length,
       profiles: res as VolumeCharacterProfile[],
+    }
+  }
+  return { volumeId, count: 0, profiles: [] }
+}
+
+export const syncVolumeCharacterProfiles = async (
+  volumeId: number
+): Promise<{ volumeId: number; count: number; profiles: VolumeCharacterProfile[] }> => {
+  const res: any = await api.post(`/volumes/${volumeId}/character-profiles/sync`)
+  if (res && typeof res === 'object' && Array.isArray(res.profiles)) {
+    return {
+      volumeId: Number(res.volumeId ?? volumeId),
+      count: Number(res.count ?? res.profiles.length ?? 0),
+      profiles: res.profiles as VolumeCharacterProfile[],
     }
   }
   return { volumeId, count: 0, profiles: [] }

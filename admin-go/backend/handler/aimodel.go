@@ -178,7 +178,10 @@ func (h *AIModelHandler) Delete(c *gin.Context) {
 	}
 
 	id := c.Param("id")
-	h.db.Delete(&model.AIModel{}, id)
+	if err := h.db.Delete(&model.AIModel{}, id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "删除失败: " + err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "删除成功"})
 }
 
@@ -189,8 +192,21 @@ func (h *AIModelHandler) SetDefault(c *gin.Context) {
 	}
 
 	id := c.Param("id")
-	h.db.Model(&model.AIModel{}).Where("is_default = ?", true).Update("is_default", false)
-	h.db.Model(&model.AIModel{}).Where("id = ?", id).Update("is_default", true)
+	var target model.AIModel
+	if err := h.db.First(&target, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "模型不存在"})
+		return
+	}
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.AIModel{}).Where("is_default = ?", true).Update("is_default", false).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.AIModel{}).Where("id = ?", id).Update("is_default", true).Error
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "设置默认模型失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "设置成功"})
 }
 
@@ -246,8 +262,20 @@ func (h *AIModelHandler) GetAPIConfigs(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// allowedAPIConfigProviders mirrors the provider list exposed by GetAPIConfigs.
+var allowedAPIConfigProviders = map[string]struct{}{
+	"deepseek": {},
+	"qwen":     {},
+	"kimi":     {},
+	"openai":   {},
+}
+
 func (h *AIModelHandler) UpdateAPIConfig(c *gin.Context) {
 	provider := c.Param("provider")
+	if _, ok := allowedAPIConfigProviders[strings.ToLower(strings.TrimSpace(provider))]; !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "不支持的 provider"})
+		return
+	}
 	var body map[string]string
 	c.ShouldBindJSON(&body)
 

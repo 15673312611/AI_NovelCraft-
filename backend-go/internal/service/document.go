@@ -114,11 +114,16 @@ func (s *DocumentService) Create(folderID int64, payload map[string]any) (*model
 	if s.schema.ColumnExists(table, "updated_at") {
 		record["updated_at"] = time.Now()
 	}
-	if err := s.db.Table(table).Create(record).Error; err != nil {
+	var id int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table(table).Create(record).Error; err != nil {
+			return err
+		}
+		return tx.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-	var id int64
-	_ = s.db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
 	return s.GetByID(id)
 }
 

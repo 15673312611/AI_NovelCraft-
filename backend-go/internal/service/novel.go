@@ -172,19 +172,24 @@ func (s *NovelService) CreateSimple(userID int64, payload map[string]any) (*mode
 	assignOptionalInt(record, payload, "totalWordTarget", "total_word_target")
 	s.filterNovelColumns(record)
 
-	if err := s.db.Table("novels").Create(record).Error; err != nil {
-		return nil, err
-	}
-
 	var id int64
-	switch raw := record["id"].(type) {
-	case int64:
-		id = raw
-	case int:
-		id = int64(raw)
-	}
-	if id == 0 {
-		_ = s.db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("novels").Create(record).Error; err != nil {
+			return err
+		}
+		switch raw := record["id"].(type) {
+		case int64:
+			id = raw
+		case int:
+			id = int64(raw)
+		}
+		if id == 0 {
+			return tx.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return s.GetByID(id)
 }

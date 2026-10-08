@@ -295,8 +295,15 @@ func (h *NovelHandler) Update(c *gin.Context) {
 		return
 	}
 
-	h.db.Table("novels").Where("id = ?", id).Updates(updates)
-	novel, _ := h.loadNovelOverview(id)
+	if err := h.db.Table("novels").Where("id = ?", id).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败"})
+		return
+	}
+	novel, found := h.loadNovelOverview(id)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"message": "小说不存在"})
+		return
+	}
 	c.JSON(http.StatusOK, novel)
 }
 
@@ -313,6 +320,17 @@ func (h *NovelHandler) Delete(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "\u5220\u9664\u6210\u529f"})
 }
 
+// allowedNovelStatuses is the whitelist of novel.status values used by the
+// admin UI (filter options and batch/quick status actions).
+var allowedNovelStatuses = map[string]struct{}{
+	"DRAFT":     {},
+	"WRITING":   {},
+	"COMPLETED": {},
+	"PUBLISHED": {},
+	"REVIEWING": {},
+	"ARCHIVED":  {},
+}
+
 func (h *NovelHandler) QuickUpdateStatus(c *gin.Context) {
 	id := c.Param("id")
 	var req struct {
@@ -323,10 +341,17 @@ func (h *NovelHandler) QuickUpdateStatus(c *gin.Context) {
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(req.Status))
-	h.db.Table("novels").Where("id = ?", id).Updates(map[string]interface{}{
+	if _, ok := allowedNovelStatuses[status]; !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "不支持的状态值"})
+		return
+	}
+	if err := h.db.Table("novels").Where("id = ?", id).Updates(map[string]interface{}{
 		"status":     status,
 		"updated_at": gorm.Expr("NOW()"),
-	})
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "状态更新成功", "status": status})
 }
 
@@ -340,10 +365,17 @@ func (h *NovelHandler) BatchStatus(c *gin.Context) {
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(req.Status))
-	h.db.Table("novels").Where("id IN (?)", req.NovelIDs).Updates(map[string]interface{}{
+	if _, ok := allowedNovelStatuses[status]; !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "不支持的状态值"})
+		return
+	}
+	if err := h.db.Table("novels").Where("id IN (?)", req.NovelIDs).Updates(map[string]interface{}{
 		"status":     status,
 		"updated_at": gorm.Expr("NOW()"),
-	})
+	}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "批量更新状态失败"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "批量更新状态成功", "count": len(req.NovelIDs)})
 }
 

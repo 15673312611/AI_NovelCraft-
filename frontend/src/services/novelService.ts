@@ -76,7 +76,8 @@ class NovelService {
       return []
     } catch (error) {
       console.error('Error fetching novels:', error)
-      return []
+      // 不吞错：让调用方（如 thunk 的 rejected 分支）能感知失败
+      throw error
     }
   }
 

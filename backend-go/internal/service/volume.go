@@ -225,11 +225,16 @@ func (s *VolumeService) CreateChapterOutline(payload map[string]any) (*model.Vol
 		"foreshadow_detail":     normalizeJSONColumn(payload["foreshadowDetail"]),
 		"status":                valueOrDefault(asString(payload["status"]), "PENDING"),
 	}
-	if err := s.db.Table("volume_chapter_outlines").Create(record).Error; err != nil {
+	var id int64
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("volume_chapter_outlines").Create(record).Error; err != nil {
+			return err
+		}
+		return tx.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-	var id int64
-	_ = s.db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
 	return s.getChapterOutlineByID(id)
 }
 
@@ -350,11 +355,16 @@ func (s *VolumeService) CreateCharacterProfile(volumeID int64, payload map[strin
 		"summary":        firstNonEmpty(asString(payload["summary"])),
 		"description":    firstNonEmpty(asString(payload["description"])),
 	}
-	if err := s.db.Table("volume_character_profiles").Create(record).Error; err != nil {
+	var id int64
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("volume_character_profiles").Create(record).Error; err != nil {
+			return err
+		}
+		return tx.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-	var id int64
-	_ = s.db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
 	return s.getCharacterProfileByID(id)
 }
 

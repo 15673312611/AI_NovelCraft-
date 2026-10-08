@@ -19,6 +19,7 @@ import NovelCreateWizard from '@/pages/NovelCreateWizard.new'
 import NovelEditorPage from '@/pages/NovelEditorPage'
 import ProfilePage from '@/pages/ProfilePage'
 import SettingsPage from '@/pages/SettingsPage'
+import InvitePage from '@/pages/InvitePage'
 
 import NovelCraftStudio from '@/pages/NovelCraftStudio'
 import VolumeManagementPage from '@/pages/VolumeManagementPage'
@@ -103,6 +104,7 @@ const App: React.FC = () => {
             <Route path="/welcome" element={<ProtectedRoute><WelcomeGuide /></ProtectedRoute>} />
             <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+            <Route path="/invite" element={<ProtectedRoute><InvitePage /></ProtectedRoute>} />
             <Route path="/ai-control-panel" element={<ProtectedRoute><AIControlPanelPage /></ProtectedRoute>} />
             <Route path="/prompt-library" element={<ProtectedRoute><PromptLibraryPage /></ProtectedRoute>} />
             {/* Skill Center 暂时不启用，先隐藏入口和路由。 */}

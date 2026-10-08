@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
@@ -307,22 +309,53 @@ func (h *UserHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "参数错误"})
 		return
 	}
+	if strings.TrimSpace(dto.Username) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "用户名不能为空"})
+		return
+	}
+	if len(strings.TrimSpace(dto.Password)) < 6 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "密码至少需要 6 个字符"})
+		return
+	}
 
-	hashed, _ := bcrypt.GenerateFromPassword([]byte(dto.Password), bcrypt.DefaultCost)
+	hashed, err := bcrypt.GenerateFromPassword([]byte(dto.Password), bcrypt.DefaultCost)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "密码加密失败"})
+		return
+	}
 	status := dto.Status
 	if status == "" {
 		status = "ACTIVE"
 	}
 	primaryRole := primaryRoleFromCSV(dto.Roles)
 
-	var userID int64
-	h.db.Raw(`INSERT INTO users (username, email, password, nickname, role, status, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,NOW(),NOW())`, dto.Username, dto.Email, string(hashed), dto.Nickname, primaryRole, status).Scan(&userID)
-	h.db.Raw("SELECT LAST_INSERT_ID()").Scan(&userID)
-
-	for _, roleName := range splitRoleNames(dto.Roles) {
-		h.db.Exec(`INSERT IGNORE INTO user_roles (user_id, role_id)
-			SELECT ?, id FROM roles WHERE name = ?`, userID, roleName)
+	// Run the insert and the role links in one transaction so LAST_INSERT_ID()
+	// is read on the same connection that performed the INSERT.
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		var userID int64
+		if err := tx.Exec(`INSERT INTO users (username, email, password, nickname, role, status, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,NOW(),NOW())`, dto.Username, dto.Email, string(hashed), dto.Nickname, primaryRole, status).Error; err != nil {
+			return err
+		}
+		if err := tx.Raw("SELECT LAST_INSERT_ID()").Scan(&userID).Error; err != nil {
+			return err
+		}
+		for _, roleName := range splitRoleNames(dto.Roles) {
+			if err := tx.Exec(`INSERT IGNORE INTO user_roles (user_id, role_id)
+				SELECT ?, id FROM roles WHERE name = ?`, userID, roleName).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		var mysqlErr *mysqlDriver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			c.JSON(http.StatusConflict, gin.H{"message": "用户名已存在"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "创建用户失败"})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "创建成功"})
@@ -415,6 +448,10 @@ func (h *UserHandler) UpdateStatus(c *gin.Context) {
 	result := h.db.Exec("UPDATE users SET status = ?, updated_at = NOW() WHERE id = ?", status, id)
 	if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "更新状态失败"})
+		return
+	}
+	if result.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"message": "用户不存在"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "状态更新成功", "status": status})
@@ -641,16 +678,20 @@ func queryIntDefault(c *gin.Context, key string, def int) int {
 	return n
 }
 
-func keywordClause(keyword string, cols ...string) string {
+// keywordClause builds a parameterized LIKE filter. Column names must come from
+// a whitelist (callers pass literal column expressions); the keyword is bound
+// as a "?" argument so it can never break out of the string literal.
+func keywordClause(keyword string, cols ...string) (string, []interface{}) {
 	if keyword == "" {
-		return ""
+		return "", nil
 	}
-	kw := strings.ReplaceAll(keyword, "'", "''")
 	parts := make([]string, len(cols))
+	args := make([]interface{}, len(cols))
 	for i, col := range cols {
-		parts[i] = col + " LIKE '%" + kw + "%'"
+		parts[i] = col + " LIKE ?"
+		args[i] = "%" + keyword + "%"
 	}
-	return " AND (" + strings.Join(parts, " OR ") + ")"
+	return " AND (" + strings.Join(parts, " OR ") + ")", args
 }
 
 func splitRoleNames(raw string) []string {

@@ -108,21 +108,37 @@ func (s *ChapterService) GetSummary(id int64) (map[string]any, error) {
 }
 
 func (s *ChapterService) Create(payload map[string]any) (*model.ChapterDetail, error) {
+	var id int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var createErr error
+		id, createErr = s.createChapter(tx, payload)
+		return createErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetByID(id)
+}
+
+// createChapter validates and inserts a chapter on the given executor. The
+// executor may be an open transaction (ImportService batches inserts that
+// way); CREATE and SELECT LAST_INSERT_ID must share one connection.
+func (s *ChapterService) createChapter(db *gorm.DB, payload map[string]any) (int64, error) {
 	novelID, ok := toInt64(payload["novelId"])
 	if !ok || novelID <= 0 {
-		return nil, errors.New("novelId不能为空")
+		return 0, errors.New("novelId不能为空")
 	}
 	title, _ := payload["title"].(string)
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return nil, errors.New("章节标题不能为空")
+		return 0, errors.New("章节标题不能为空")
 	}
 	if !s.NovelExists(novelID) {
-		return nil, errors.New("指定的小说不存在")
+		return 0, errors.New("指定的小说不存在")
 	}
 	chapterNumber := pickInt(payload["chapterNumber"], 0)
 	if chapterNumber > 0 && s.ChapterNumberExists(novelID, chapterNumber, 0) {
-		return nil, fmt.Errorf("章节编号已存在: %d", chapterNumber)
+		return 0, fmt.Errorf("章节编号已存在: %d", chapterNumber)
 	}
 	content := asString(payload["content"])
 	wordCount := countTextUnits(content)
@@ -144,12 +160,14 @@ func (s *ChapterService) Create(payload map[string]any) (*model.ChapterDetail, e
 	if value, ok := payload["isPublic"]; ok {
 		record["is_public"] = value
 	}
-	if err := s.db.Table("chapters").Create(record).Error; err != nil {
-		return nil, err
+	if err := db.Table("chapters").Create(record).Error; err != nil {
+		return 0, err
 	}
 	var id int64
-	_ = s.db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
-	return s.GetByID(id)
+	if err := db.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error; err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *ChapterService) Update(id int64, payload map[string]any) (*model.ChapterDetail, error) {
@@ -206,15 +224,19 @@ func (s *ChapterService) Delete(id int64) error {
 	if err != nil {
 		return err
 	}
-	s.CleanupChapterDerivedData(existing.NovelID, existing.ChapterNumber)
-	result := s.db.Table("chapters").Where("id = ?", id).Delete(nil)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := s.cleanupChapterDerivedData(tx, existing.NovelID, existing.ChapterNumber); err != nil {
+			return err
+		}
+		result := tx.Table("chapters").Where("id = ?", id).Delete(nil)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 }
 
 func (s *ChapterService) Publish(id int64) (*model.ChapterDetail, error) {
@@ -322,16 +344,26 @@ func (s *ChapterService) SaveChapterSummary(novelID int64, chapterNumber int, su
 }
 
 func (s *ChapterService) DeleteChapterSummary(novelID int64, chapterNumber int) {
+	_ = s.deleteChapterSummary(s.db, novelID, chapterNumber)
+}
+
+func (s *ChapterService) deleteChapterSummary(db *gorm.DB, novelID int64, chapterNumber int) error {
 	if novelID <= 0 || chapterNumber <= 0 || !s.schema.TableExists("chapter_summaries") {
-		return
+		return nil
 	}
-	_ = s.db.Exec(`DELETE FROM chapter_summaries WHERE novel_id = ? AND chapter_number = ?`, novelID, chapterNumber).Error
+	return db.Exec(`DELETE FROM chapter_summaries WHERE novel_id = ? AND chapter_number = ?`, novelID, chapterNumber).Error
 }
 
 func (s *ChapterService) CleanupChapterDerivedData(novelID int64, chapterNumber int) {
-	s.DeleteChapterSummary(novelID, chapterNumber)
+	_ = s.cleanupChapterDerivedData(s.db, novelID, chapterNumber)
+}
+
+func (s *ChapterService) cleanupChapterDerivedData(db *gorm.DB, novelID int64, chapterNumber int) error {
+	if err := s.deleteChapterSummary(db, novelID, chapterNumber); err != nil {
+		return err
+	}
 	if novelID <= 0 || chapterNumber <= 0 {
-		return
+		return nil
 	}
 	deleteByChapter := []string{
 		"graph_event",
@@ -341,9 +373,17 @@ func (s *ChapterService) CleanupChapterDerivedData(novelID int64, chapterNumber 
 	}
 	for _, table := range deleteByChapter {
 		if s.schema.TableExists(table) && s.schema.ColumnExists(table, "chapter_number") {
-			_ = s.db.Exec("DELETE FROM "+table+" WHERE novel_id = ? AND chapter_number = ?", novelID, chapterNumber).Error
+			if err := db.Exec("DELETE FROM "+table+" WHERE novel_id = ? AND chapter_number = ?", novelID, chapterNumber).Error; err != nil {
+				return err
+			}
 		}
 	}
+	if s.schema.TableExists("chapter_narrative_states") {
+		if err := db.Exec("DELETE FROM chapter_narrative_states WHERE novel_id = ? AND chapter_number >= ?", novelID, chapterNumber).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isContentRewrite(oldContent, newContent string) bool {
