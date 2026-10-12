@@ -120,7 +120,8 @@ export const generateVolumeChapterOutlines = async (
   volumeId: number,
   count?: number,
   model?: string,
-  userRequirement?: string
+  userRequirement?: string,
+  outlinePromptTemplateId?: number
 ): Promise<{
   volumeId: number
   novelId: number
@@ -135,7 +136,7 @@ export const generateVolumeChapterOutlines = async (
     body.userRequirement = trimmedRequirement
   }
 
-  const requestBody = withAIConfig(body, { model })
+  const requestBody = withAIConfig({ ...body, outlinePromptTemplateId }, { model })
   const res: any = await api.post(
     `/volumes/${volumeId}/chapter-outlines/generate`,
     requestBody
@@ -166,7 +167,8 @@ export const regenerateVolumeChapterOutlines = async (
   startInVolume: number,
   endInVolume: number,
   model?: string,
-  userRequirement?: string
+  userRequirement?: string,
+  outlinePromptTemplateId?: number
 ): Promise<{
   volumeId: number
   novelId: number
@@ -183,7 +185,7 @@ export const regenerateVolumeChapterOutlines = async (
     body.userRequirement = trimmedRequirement
   }
 
-  const requestBody = withAIConfig(body, { model })
+  const requestBody = withAIConfig({ ...body, outlinePromptTemplateId }, { model })
   const res: any = await api.post(
     `/volumes/${volumeId}/chapter-outlines/regenerate`,
     requestBody

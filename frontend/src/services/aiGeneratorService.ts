@@ -1,10 +1,11 @@
-﻿import api from './api';
+import api from './api';
 
 export interface AiGenerator {
   id: number;
   name: string;
   description: string;
   icon: string;
+  prompt?: string;
   category: string;
   sortOrder: number;
   status: number;

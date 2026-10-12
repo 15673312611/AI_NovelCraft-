@@ -141,6 +141,25 @@ func (s *ChapterService) createChapter(db *gorm.DB, payload map[string]any) (int
 		return 0, fmt.Errorf("章节编号已存在: %d", chapterNumber)
 	}
 	content := asString(payload["content"])
+	if s.schema.TableExists("chapter_memory_jobs") {
+		if err := LockStoryNovel(db, novelID); err != nil {
+			return 0, err
+		}
+		if expected := asString(payload["expectedMemoryRevision"]); expected != "" {
+			revision, err := StoryMemoryRevision(db, novelID, chapterNumber)
+			if err != nil {
+				return 0, err
+			}
+			if revision != expected {
+				return 0, fmt.Errorf("前文记忆在生成期间变化，已保留生成预览，请重新生成")
+			}
+		}
+		if strings.TrimSpace(content) != "" {
+			if err := InvalidateStoryMemory(db, novelID, chapterNumber); err != nil {
+				return 0, err
+			}
+		}
+	}
 	wordCount := countTextUnits(content)
 	record := map[string]any{
 		"novel_id":             novelID,
@@ -197,7 +216,7 @@ func (s *ChapterService) Update(id int64, payload map[string]any) (*model.Chapte
 		wordCount := countTextUnits(content)
 		updates["word_count"] = wordCount
 		updates["reading_time_minutes"] = estimateReadingMinutes(wordCount)
-		contentRewrite = isContentRewrite(existing.Content, content)
+		contentRewrite = existing.Content != content
 	}
 	if value, ok := payload["isPublic"]; ok {
 		updates["is_public"] = value
@@ -206,11 +225,79 @@ func (s *ChapterService) Update(id int64, payload map[string]any) (*model.Chapte
 		updates["published_at"] = value
 	}
 
-	if err := s.db.Table("chapters").Where("id = ?", id).Updates(updates).Error; err != nil {
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if s.schema.TableExists("chapter_memory_jobs") {
+			if err := LockStoryNovel(tx, existing.NovelID); err != nil {
+				return err
+			}
+			// Classify against the version actually being replaced, not a read
+			// performed before another autosave acquired the novel lock.
+			var persisted struct {
+				Content       string
+				ChapterNumber int
+			}
+			if err := tx.Table("chapters").Select("content, chapter_number").Where("id = ?", id).Take(&persisted).Error; err != nil {
+				return err
+			}
+			existing.Content, existing.ChapterNumber = persisted.Content, persisted.ChapterNumber
+			if content, ok := payload["content"].(string); ok {
+				contentRewrite = content != persisted.Content
+			}
+			if expected := asString(payload["expectedMemoryRevision"]); expected != "" {
+				revision, err := StoryMemoryRevision(tx, existing.NovelID, existing.ChapterNumber)
+				if err != nil {
+					return err
+				}
+				if revision != expected {
+					return fmt.Errorf("前文记忆在生成期间变化，已保留生成预览，请重新生成")
+				}
+			}
+			if expected := asString(payload["expectedContentHash"]); expected != "" {
+				var current struct{ Content string }
+				if err := tx.Table("chapters").Select("content").Where("id = ?", id).Take(&current).Error; err != nil {
+					return err
+				}
+				if ContentHash(current.Content) != expected {
+					return fmt.Errorf("目标正文在生成期间已修改，不能覆盖，请重新生成")
+				}
+			}
+		}
+		if err := tx.Table("chapters").Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		from := existing.ChapterNumber
+		if number, ok := toInt(updates["chapter_number"]); ok && number != existing.ChapterNumber {
+			contentRewrite = true
+			if number < from {
+				from = number
+			}
+		}
+		if contentRewrite && s.schema.TableExists("chapter_memory_jobs") {
+			if number, moved := toInt(updates["chapter_number"]); !moved || number == existing.ChapterNumber {
+				if content, ok := payload["content"].(string); ok {
+					reused, err := reuseEditorialStoryMemory(tx, existing.NovelID, existing.ChapterNumber, existing.Content, content)
+					if err != nil {
+						return err
+					}
+					if reused {
+						return nil
+					}
+				}
+			}
+			if err := InvalidateStoryMemory(tx, existing.NovelID, from); err != nil {
+				return err
+			}
+			if err := s.deleteChapterSummary(tx, existing.NovelID, existing.ChapterNumber); err != nil {
+				return err
+			}
+			return tx.Table("chapters").Where("novel_id = ? AND chapter_number = ?", existing.NovelID, existing.ChapterNumber).Update("summary", "").Error
+		}
+		if contentRewrite {
+			return s.cleanupChapterDerivedData(tx, existing.NovelID, from)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
-	}
-	if contentRewrite {
-		s.CleanupChapterDerivedData(existing.NovelID, existing.ChapterNumber)
 	}
 	updated, err := s.GetByID(id)
 	if err == nil {
@@ -225,6 +312,14 @@ func (s *ChapterService) Delete(id int64) error {
 		return err
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if s.schema.TableExists("chapter_memory_jobs") {
+			if err := LockStoryNovel(tx, existing.NovelID); err != nil {
+				return err
+			}
+			if err := InvalidateStoryMemory(tx, existing.NovelID, existing.ChapterNumber); err != nil {
+				return err
+			}
+		}
 		if err := s.cleanupChapterDerivedData(tx, existing.NovelID, existing.ChapterNumber); err != nil {
 			return err
 		}

@@ -14,16 +14,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"novel-backend-go/internal/service"
 	"novel-backend-go/internal/store"
 )
 
 type NarrativeLedger struct {
+	Facts            []StoryFact                `json:"facts,omitempty"`
 	Protagonist      ProtagonistLedger          `json:"protagonist"`
 	Characters       map[string]CharacterLedger `json:"characters"`
 	Crises           []CrisisLedger             `json:"crises"`
 	VolumeAnchors    []string                   `json:"volumeAnchors,omitempty"`    // 本卷不可逆核心定局大事实（整卷不淘汰）
-	RecentMilestones []string                   `json:"recentMilestones,omitempty"`  // 近期章节落地事实（滚动保留3-5条）
-	Milestones       []string                   `json:"milestones,omitempty"`        // 兼容旧字段
+	RecentMilestones []string                   `json:"recentMilestones,omitempty"` // 近期章节落地事实（滚动保留3-5条）
+	Milestones       []string                   `json:"milestones,omitempty"`       // 兼容旧字段
 	SeedBank         []SeedLedger               `json:"seedBank,omitempty"`
 }
 
@@ -186,6 +188,13 @@ func (h *CompatHandler) getNarrativeLedger(novelID int64, chapterNumber int) *Na
 	if h == nil || h.services == nil {
 		return createInitialNarrativeLedger(nil, nil, novelID)
 	}
+	if h.services.Schema.TableExists("chapter_memory_jobs") {
+		status, err := h.services.StoryMemoryStatus(novelID, chapterNumber)
+		if err != nil {
+			return createInitialNarrativeLedger(h.services.DB, h.services.Schema, novelID)
+		}
+		chapterNumber = status.ValidThrough + 1
+	}
 	if ledger, _ := loadNarrativeLedgerRow(h.services.DB, h.services.Schema, novelID, chapterNumber); ledger != nil {
 		return ledger
 	}
@@ -229,6 +238,9 @@ func (h *CompatHandler) renderNarrativeLedgerForProse(novelID int64, chapterNumb
 		}
 		// Sort by most recently appeared
 		sort.SliceStable(entries, func(i, j int) bool {
+			if entries[i].char.LastAppearedChapter == entries[j].char.LastAppearedChapter {
+				return entries[i].name < entries[j].name
+			}
 			return entries[i].char.LastAppearedChapter > entries[j].char.LastAppearedChapter
 		})
 
@@ -309,35 +321,75 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 		return fmt.Errorf("invalid novelID %d or chapterNumber %d", novelID, chapterNumber)
 	}
 
+	attempt, claimErr := h.services.ClaimStoryMemoryIfNeeded(novelID, chapterNumber, content)
+	if err := claimErr; err != nil {
+		return err
+	}
+	if attempt == 0 {
+		return nil
+	}
+	committed := false
+	failure := fmt.Errorf("记忆同步未完成")
+	defer func() {
+		if !committed {
+			if err := h.services.FailStoryMemory(novelID, chapterNumber, service.ContentHash(content), attempt, failure); err != nil {
+				log.Printf("record memory failure: %v", err)
+			}
+		}
+	}()
 	prevLedger := h.getNarrativeLedger(novelID, chapterNumber)
+	previousArchive := h.lastStoryArchive(novelID, chapterNumber)
+	for name, char := range previousArchive.Characters {
+		if strings.Contains(content, name) {
+			prevLedger.Characters[name] = char
+		}
+	}
+	for _, fact := range previousArchive.Facts {
+		matched := strings.Contains(content, fact.Entity)
+		for _, alias := range fact.Aliases {
+			if alias != "" && strings.Contains(content, alias) {
+				matched = true
+			}
+		}
+		if matched {
+			prevLedger.Facts = append(prevLedger.Facts, fact)
+		}
+	}
+	// All seeds remain available during state extraction, including resolved ones.
+	prevLedger.SeedBank = previousArchive.SeedBank
 	prevJSONBytes, _ := json.MarshalIndent(prevLedger, "", "  ")
 	prevJSON := string(prevJSONBytes)
 
-	truncatedContent := truncateRunes(content, 7500)
+	truncatedContent := content // Process the complete saved chapter, including its ending.
 	prompt := h.buildNarrativeLedgerRollPrompt(prevJSON, chapterNumber, title, truncatedContent)
+	prompt += "\n\n另外请输出 facts 数组，只提取本章新增或改变的重要事实，每项包含 entity（人物/物品/地点/技能名称）、aliases（别名数组）、kind（如知情度/持有者/生死/能力限制）、value（本章结束时的值）、evidence（必须逐字摘录本章原句）、certainty（explicit/claim/inferred）、removed（本章明确取消时为true）。角色说法用claim，推测用inferred，未来计划不可作为已发生事实。没有变化返回空数组。"
+	if err := checkStoryMemoryPromptSize(prompt); err != nil {
+		failure = err
+		return failure
+	}
 
 	extractionModel := h.baseModelIDForExtraction(selectedModel)
 	result, err := h.services.AI.Call(ctx, userID, prompt, extractionModel, nil, nil, "narrative_ledger_roll")
 
-	var newLedger NarrativeLedger
-	success := false
-	if err == nil && strings.TrimSpace(result.Content) != "" {
-		cleanJSON := extractJSONPayload(result.Content)
-		if jsonErr := json.Unmarshal([]byte(cleanJSON), &newLedger); jsonErr == nil && newLedger.Protagonist.Name != "" {
-			success = true
-		} else {
-			log.Printf("narrative ledger JSON parse warning for novel %d ch %d: %v. Raw: %s", novelID, chapterNumber, jsonErr, truncateRunes(result.Content, 200))
-		}
+	if err != nil {
+		failure = err
+		return failure
+	}
+	newLedger, decodeErr := decodeStoryLedger(result.Content)
+	if decodeErr != nil {
+		failure = decodeErr
+		return failure
 	}
 
-	if !success {
-		// Fallback: inherit previous ledger, append synthetic milestone
-		newLedger = *prevLedger
-		if newLedger.Characters == nil {
-			newLedger.Characters = make(map[string]CharacterLedger)
-		}
-		fallbackMilestone := fmt.Sprintf("第%d章：%s", chapterNumber, title)
-		newLedger.Milestones = append(newLedger.Milestones, fallbackMilestone)
+	for i := range newLedger.Facts {
+		newLedger.Facts[i].SourceChapter = chapterNumber
+		newLedger.Facts[i].SourceHash = service.ContentHash(content)
+	}
+	archive := mergeStoryArchive(previousArchive, newLedger, content)
+	archiveJSONBytes, marshalErr := json.Marshal(archive)
+	if marshalErr != nil {
+		failure = marshalErr
+		return failure
 	}
 
 	// Enforce hard programmatic guardrails
@@ -467,56 +519,30 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 		newLedger.Characters[name] = char
 	}
 
-	// Save to database
-	stateJSONBytes, _ := json.MarshalIndent(newLedger, "", "  ")
-	stateJSON := string(stateJSONBytes)
-
+	// Keep only the short snapshot in the prompt-facing ledger; the complete
+	// archive retains pruned entities, facts and resolved clues with a revision.
+	newLedger.Facts = nil
+	stateJSONBytes, marshalErr := json.Marshal(newLedger)
+	if marshalErr != nil {
+		failure = marshalErr
+		return failure
+	}
 	volumeRow := h.agenticCurrentVolumeRow(novelID, chapterNumber)
 	volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
-
-	if h.services.Schema.TableExists("chapter_narrative_states") {
-		var existingID int64
-		_ = h.services.DB.Raw(`
-			SELECT id FROM chapter_narrative_states
-			WHERE novel_id = ? AND chapter_number = ?
-			LIMIT 1
-		`, novelID, chapterNumber).Scan(&existingID).Error
-
-		now := time.Now()
-		if existingID > 0 {
-			_ = h.services.DB.Table("chapter_narrative_states").Where("id = ?", existingID).Updates(map[string]any{
-				"volume_id":  volumeID,
-				"state_json": stateJSON,
-				"updated_at": now,
-			}).Error
-		} else {
-			_ = h.services.DB.Table("chapter_narrative_states").Create(map[string]any{
-				"novel_id":       novelID,
-				"volume_id":      volumeID,
-				"chapter_number": chapterNumber,
-				"state_json":     stateJSON,
-				"created_at":     now,
-				"updated_at":     now,
-			}).Error
-		}
+	failure = h.services.CommitStoryMemory(novelID, chapterNumber, content, string(stateJSONBytes), string(archiveJSONBytes), service.MemorySummary(newLedger.Milestones, chapterNumber, title), volumeID, attempt)
+	if failure != nil {
+		return failure
 	}
+	committed = true
+	return nil
+}
 
-	// Sync chapter summary for UI compatibility
-	summary := ""
-	if len(newLedger.Milestones) > 0 {
-		summary = newLedger.Milestones[len(newLedger.Milestones)-1]
+// This bounds input characters, not provider-specific token counts. Do not
+// silently truncate prose or facts merely to fit a model request.
+func checkStoryMemoryPromptSize(prompt string) error {
+	if len([]rune(prompt)) > 64000 {
+		return fmt.Errorf("本章正文与历史记忆合计超过 64000 字符，本次未调用模型；请拆分长章节或整理过长的记忆后重试")
 	}
-	if strings.TrimSpace(summary) == "" {
-		summary = fmt.Sprintf("第%d章：%s", chapterNumber, title)
-	}
-	h.services.Chapter.SaveChapterSummary(novelID, chapterNumber, summary)
-	if h.services.Schema.TableExists("chapters") {
-		_ = h.services.DB.Table("chapters").Where("novel_id = ? AND chapter_number = ?", novelID, chapterNumber).Updates(map[string]any{
-			"summary":    summary,
-			"updated_at": time.Now(),
-		}).Error
-	}
-
 	return nil
 }
 
@@ -817,48 +843,20 @@ func (h *CompatHandler) SaveNarrativeLedger(c *gin.Context) {
 	volumeRow := h.agenticCurrentVolumeRow(novelID, payload.ChapterNumber)
 	volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
 
-	var existingID int64
-	_ = h.services.DB.Raw(`
-		SELECT id FROM chapter_narrative_states
-		WHERE novel_id = ? AND chapter_number = ?
-		LIMIT 1
-	`, novelID, payload.ChapterNumber).Scan(&existingID).Error
-
-	now := time.Now()
-	if existingID > 0 {
-		err = h.services.DB.Table("chapter_narrative_states").Where("id = ?", existingID).Updates(map[string]any{
-			"volume_id":  volumeID,
-			"state_json": stateJSON,
-			"updated_at": now,
-		}).Error
-	} else {
-		err = h.services.DB.Table("chapter_narrative_states").Create(map[string]any{
-			"novel_id":       novelID,
-			"volume_id":      volumeID,
-			"chapter_number": payload.ChapterNumber,
-			"state_json":     stateJSON,
-			"created_at":     now,
-			"updated_at":     now,
-		}).Error
+	previous := h.lastStoryArchive(novelID, payload.ChapterNumber+1)
+	archive := mergeStoryArchive(previous, *payload.Ledger, "")
+	// Author supplied current character states win over old extracted facts.
+	for i, fact := range archive.Facts {
+		if char, ok := payload.Ledger.Characters[fact.Entity]; ok && fact.Kind == "知情度" {
+			archive.Facts[i].Value = char.KnownTruth
+			archive.Facts[i].Certainty = "author_override"
+			archive.Facts[i].Evidence = "作者修正"
+		}
 	}
-
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"status": "error", "message": "保存账本失败: " + err.Error()})
+	archiveBytes, _ := json.Marshal(archive)
+	if err := h.services.SaveStoryMemoryOverride(novelID, payload.ChapterNumber, stateJSON, string(archiveBytes), volumeID); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": "保存账本失败：" + err.Error()})
 		return
-	}
-
-	// Sync summary to chapters table if recent milestones or milestones exist
-	summaryText := ""
-	if len(payload.Ledger.RecentMilestones) > 0 {
-		summaryText = payload.Ledger.RecentMilestones[len(payload.Ledger.RecentMilestones)-1]
-	} else if len(payload.Ledger.Milestones) > 0 {
-		summaryText = payload.Ledger.Milestones[len(payload.Ledger.Milestones)-1]
-	}
-	if strings.TrimSpace(summaryText) != "" && h.services.Schema.TableExists("chapters") {
-		_ = h.services.DB.Table("chapters").Where("novel_id = ? AND chapter_number = ?", novelID, payload.ChapterNumber).Updates(map[string]any{
-			"summary":    summaryText,
-			"updated_at": now,
-		}).Error
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -866,8 +864,7 @@ func (h *CompatHandler) SaveNarrativeLedger(c *gin.Context) {
 		"message": "叙事状态账本保存成功",
 		"data": gin.H{
 			"chapterNumber": payload.ChapterNumber,
-			"ledger":         payload.Ledger,
+			"ledger":        payload.Ledger,
 		},
 	})
 }
-

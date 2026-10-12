@@ -2667,7 +2667,7 @@ const VolumeWritingStudio: React.FC = () => {
                             setLoading(false);
                             setIsStreaming(false);
                             streamingCompleteRef.current = true; // 设置完成标志
-                            message.success('AI写作完成，已更新记忆库与一致性');
+                            message.success('AI写作完成');
                             break;
                           }
 

@@ -56,28 +56,16 @@ func (h *CompatHandler) ChapterSummarize(c *gin.Context) {
 		return
 	}
 	modelID := requestedModelFromRequest(c)
-	summary, extracted, err := h.generateChapterMemorySummary(c, *chapter, modelID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "概要章节失败", "message": err.Error()})
+	if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), chapter.NovelID, chapter.ChapterNumber+1, modelID, nil); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 		return
 	}
-	if strings.TrimSpace(summary) != "" {
-		_, _ = h.services.Chapter.Update(id, map[string]any{"summary": summary})
-		h.services.Chapter.SaveChapterSummary(chapter.NovelID, chapter.ChapterNumber, summary)
+	latest, err := h.services.Chapter.GetByID(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+		return
 	}
-	if chapter.NovelID > 0 && chapter.ChapterNumber > 0 {
-		_, _ = h.extractAndSaveGraphForChapter(c.Request.Context(), middleware.CurrentUserID(c), chapter.NovelID, chapter.ChapterNumber, map[string]any{
-			"title":   chapter.Title,
-			"content": chapter.Content,
-		}, modelID)
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"message":        "章节概要完成",
-		"chapterId":      id,
-		"characterCount": lenCompatList(extracted["characterUpdates"]),
-		"eventCount":     lenCompatList(extracted["eventUpdates"]),
-		"summary":        summary,
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "章节概要与故事记忆已同步", "chapterId": id, "summary": latest.Summary, "characterCount": 0, "eventCount": 0})
 }
 
 func requestedModelFromRequest(c *gin.Context) string {

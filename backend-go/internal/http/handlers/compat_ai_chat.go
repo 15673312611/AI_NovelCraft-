@@ -28,6 +28,19 @@ func (h *CompatHandler) AIText(c *gin.Context) {
 		}
 	}
 	prompt := buildAIPrompt(path, payload)
+	if generatorPrompt := h.generatorPrompt(payload); generatorPrompt != "" {
+		prompt = generatorPrompt + "\n\n【用户任务】\n" + prompt
+	}
+	if strings.Contains(path, "polish-selection") || strings.Contains(path, "proofread") {
+		var contextErr error
+		prompt, contextErr = h.taskStoryPrompt(c, payload, prompt)
+		if contextErr != nil {
+			if !c.Writer.Written() {
+				resultError(c, contextErr.Error())
+			}
+			return
+		}
+	}
 	if strings.TrimSpace(prompt) == "" {
 		resultError(c, "内容不能为空")
 		return
@@ -86,6 +99,13 @@ func (h *CompatHandler) SmartSuggestions(c *gin.Context) {
 		return
 	}
 	prompt := "你是一名资深网络小说编辑。请诊断下面文本并只返回 JSON 数组，每项包含 type、action、original、suggested、position、length、context、reason、severity。type 只能是 grammar/logic/redundant/improvement/inconsistency/style，action 只能是 replace/delete/insert，severity 只能是 high/medium/low。如果没有建议返回 []。\n\n【待诊断文本】\n" + content
+	prompt, contextErr := h.taskStoryPrompt(c, payload, prompt)
+	if contextErr != nil {
+		if !c.Writer.Written() {
+			resultError(c, contextErr.Error())
+		}
+		return
+	}
 	result, err := h.services.AI.CallWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), nil, "smart_suggestions")
 	if err != nil {
 		resultError(c, "AI智能建议失败: "+result.ErrorMessage)
@@ -121,6 +141,39 @@ func (h *CompatHandler) AIStream(c *gin.Context) {
 		return
 	}
 	prompt := buildAIPrompt(c.Request.URL.Path, payload)
+	category, key := "", ""
+	if strings.Contains(path, "remove-trace") {
+		category, key = "remove", "editing.trace_removal.system"
+	}
+	if strings.Contains(path, "review-manuscript") {
+		category, key = "review", "editing.manuscript_review.system"
+	}
+	if category != "" {
+		template, err := taskTemplateContent(h.services, pickCompatInt64(payload["taskPromptTemplateId"], 0), category, key)
+		if err != nil {
+			writeSSE(c, "error", gin.H{"message": err.Error()})
+			c.Writer.Flush()
+			return
+		}
+		if strings.TrimSpace(template) != "" {
+			prompt = renderPromptTemplate(template, map[string]any{}) + "\n\n【待处理文本】\n" + firstPayloadText(payload, "content", "chapterContent")
+		}
+	}
+
+	if generatorPrompt := h.generatorPrompt(payload); generatorPrompt != "" {
+		prompt = generatorPrompt + "\n\n【用户任务】\n" + prompt
+	}
+	if strings.Contains(path, "review-manuscript") || strings.Contains(path, "remove-trace") || strings.Contains(path, "rewrite/stream") {
+		var contextErr error
+		prompt, contextErr = h.taskStoryPrompt(c, payload, prompt)
+		if contextErr != nil {
+			if !c.Writer.Written() {
+				writeSSE(c, "error", gin.H{"message": contextErr.Error()})
+				c.Writer.Flush()
+			}
+			return
+		}
+	}
 	if strings.TrimSpace(prompt) == "" {
 		writeSSE(c, "error", gin.H{"message": "内容不能为空"})
 		c.Writer.Flush()
@@ -143,6 +196,21 @@ func (h *CompatHandler) AIStream(c *gin.Context) {
 	}
 	_, _ = c.Writer.WriteString("data: [DONE]\n\n")
 	c.Writer.Flush()
+}
+
+// generatorPrompt resolves the prompt stored with the toolbox card. Editing
+// it in admin therefore takes effect for every client without a new build.
+func (h *CompatHandler) generatorPrompt(payload map[string]any) string {
+	if h == nil || h.services == nil || h.services.DB == nil || h.services.Schema == nil || !h.services.Schema.TableExists("ai_generator") {
+		return ""
+	}
+	id := pickCompatInt64(payload["generatorId"], 0)
+	if id <= 0 {
+		return ""
+	}
+	var prompt string
+	_ = h.services.DB.Raw(`SELECT COALESCE(prompt, '') FROM ai_generator WHERE id = ? AND status = 1 LIMIT 1`, id).Scan(&prompt).Error
+	return strings.TrimSpace(prompt)
 }
 
 func (h *CompatHandler) AIHistoryList(c *gin.Context) {

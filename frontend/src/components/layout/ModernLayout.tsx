@@ -274,8 +274,10 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
     )
   }
 
+  const isAIChat = location.pathname.startsWith('/ai-chat')
+
   return (
-    <div className="modern-layout">
+    <div className={`modern-layout ${isAIChat ? 'is-ai-chat' : ''}`}>
       {/* Sidebar */}
       <aside className="modern-sidebar">
         <div className="sidebar-logo">
@@ -368,8 +370,9 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
       />
 
       {/* Main Content */}
-      <main className="modern-main">
-        <header className="modern-header">
+      <main className={`modern-main ${isAIChat ? 'is-ai-chat' : ''}`}>
+        {!isAIChat && (
+          <header className="modern-header">
           <div className="header-left">
             <div className="header-title" aria-label={`当前位置：NovelCraft，${getPageTitle()}`}>
               <span className="header-product-name">NovelCraft</span>
@@ -528,8 +531,9 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
             </div>
           </div>
         </header>
+        )}
 
-        <div className="modern-content">
+        <div className={`modern-content ${isAIChat ? 'is-ai-chat' : ''}`}>
           {children || <Outlet />}
         </div>
       </main>

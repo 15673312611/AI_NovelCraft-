@@ -269,6 +269,11 @@
   font-weight: 600;
 }
 
+.zen-form-card .zen-count-error {
+  color: #ef4444;
+  font-weight: 600;
+}
+
 /* 输入框风格 - 沉浸式 */
 .zen-input {
   height: 44px !important;

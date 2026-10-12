@@ -18,6 +18,7 @@ import ChapterWritingMessageInjections from './pages/Templates/ChapterWritingMes
 import QimaoList from './pages/Qimao/QimaoList'
 import SystemConfig from './pages/System/SystemConfig'
 import TemplateList from './pages/Templates/TemplateList'
+import Generators from './pages/Generators'
 import UserList from './pages/Users/UserList'
 import WechatConfigPage from './pages/WechatConfig'
 import { subscribeAdminAuthRequired } from './services/adminAuthEvents'
@@ -80,6 +81,7 @@ function App() {
           <Route path="email-verification-logs" element={<EmailVerificationLogs />} />
           <Route path="announcement" element={<AnnouncementPage />} />
           <Route path="templates" element={<TemplateList />} />
+          <Route path="generators" element={<Generators />} />
           <Route path="agent-skills" element={<AgentSkillList />} />
           <Route path="templates/chapter-writing-message-injections" element={<ChapterWritingMessageInjections />} />
           <Route path="prompt-optimizer" element={<PromptOptimizer />} />

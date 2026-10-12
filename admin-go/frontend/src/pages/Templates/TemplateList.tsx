@@ -11,6 +11,7 @@ import {
   Row,
   Col,
   Segmented,
+  Select,
   Space,
   Switch,
   Table,
@@ -103,6 +104,8 @@ const Block = styled.div`
 `
 
 const CATEGORY_META: Record<string, { label: string; icon: ReactNode; accent: string; background: string }> = {
+  chapter_outline: { label: '卷内细纲', icon: <PartitionOutlined />, accent: '#7c3aed', background: '#f5f3ff' },
+  review: { label: 'AI 审稿', icon: <FileTextOutlined />, accent: '#0f766e', background: '#ecfeff' },
   system_chain: { label: '系统链路', icon: <KeyOutlined />, accent: '#1d4ed8', background: '#dbeafe' },
   '创作设定·世界观': { label: '创作设定·世界观', icon: <ClusterOutlined />, accent: '#0f766e', background: '#ecfeff' },
   '创作设定·角色档案': { label: '创作设定·角色档案', icon: <ClusterOutlined />, accent: '#0f766e', background: '#ecfeff' },
@@ -123,6 +126,8 @@ const CATEGORY_META: Record<string, { label: string; icon: ReactNode; accent: st
 }
 
 const CATEGORY_ORDER = [
+  'chapter_outline',
+  'review',
   'system_chain',
   '创作设定·世界观',
   '创作设定·角色档案',
@@ -204,6 +209,9 @@ function getCategoryMeta(category?: string) {
 function getBoundCategoryByPromptKey(promptKey?: string | null) {
   const key = String(promptKey || '').trim()
   if (!key) return null
+  if (key === 'volume.chapter_outline.next_batch.json.v2') return 'chapter_outline'
+  if (key === 'editing.trace_removal.system') return 'remove'
+  if (key === 'editing.manuscript_review.system') return 'review'
   if (SYSTEM_CHAIN_PROMPT_KEYS.has(key)) return 'system_chain'
   if (key.startsWith('short_story.')) return 'short_story'
   if (key.startsWith('script.')) return 'script'
@@ -410,7 +418,7 @@ const TemplateList = () => {
     if (rankDiff !== 0) return rankDiff
     return getCategoryMeta(a).label.localeCompare(getCategoryMeta(b).label, 'zh-CN')
   }
-  const categories = Array.from(new Set(templates.map((item) => getEffectiveCategory(item)))).sort(compareCategories)
+  const categories = Array.from(new Set(['chapter_outline', 'remove', 'review', ...templates.map((item) => getEffectiveCategory(item))])).sort(compareCategories)
 
   const searchText = keyword.trim().toLowerCase()
   const filteredTemplates = templates
@@ -532,7 +540,7 @@ const TemplateList = () => {
       fixed: 'right',
       render: (_, record) => {
         const scope = getScope(record)
-        const canSetDefault = record.type === 'official' && scope !== 'required' && !record.isDefault
+        const canSetDefault = record.type === 'official' && (scope !== 'required' || ['chapter_outline', 'remove', 'review'].includes(getEffectiveCategory(record))) && !record.isDefault
         const canDelete = scope !== 'required'
         return (
           <Space wrap size={6}>
@@ -695,7 +703,7 @@ const TemplateList = () => {
             <Space direction="vertical" size={14} style={{ display: 'flex' }}>
               <Text style={{ color: designTokens.text.primary, fontWeight: 700 }}>基本信息</Text>
               <Form.Item name="name" label="模板名称" rules={[{ required: true, message: '请输入模板名称' }]}><Input placeholder="例如：卷规划批量章纲 JSON 输出模板" /></Form.Item>
-              <Form.Item name="category" label="业务分类" rules={[{ required: true, message: '请选择业务分类' }]}><Segmented block options={['system_chain', '创作设定·世界观', '创作设定·角色档案', '创作设定·爽点体系', '创作设定·第一卷蓝图', 'short_story', 'script', 'outline', 'volume', 'volume_split', 'writing', 'summary', 'agentic', 'editing'].map((category) => ({ label: getCategoryMeta(category).label, value: category }))} /></Form.Item>
+              <Form.Item name="category" label="业务分类" rules={[{ required: true, message: '请选择业务分类' }]}><Select style={{ width: '100%' }} options={['chapter_outline', 'remove', 'review', 'system_chain', '创作设定·世界观', '创作设定·角色档案', '创作设定·爽点体系', '创作设定·第一卷蓝图', 'short_story', 'script', 'outline', 'volume', 'volume_split', 'writing', 'summary', 'agentic', 'editing'].map((category) => ({ label: getCategoryMeta(category).label, value: category }))} /></Form.Item>
               {editingCategory === 'volume_split' && (
                 <Alert
                   type="info"
@@ -703,6 +711,12 @@ const TemplateList = () => {
                   message="拆分卷模板变量"
                   description="推荐使用 {{novel_title}}、{{outline_content}}、{{volume_count}}。历史模板里的 %s / %d 占位符也兼容。"
                 />
+              )}
+              {['chapter_outline', 'remove', 'review'].includes(editingCategory) && (
+                <Alert type="info" showIcon message="可在写作工作台选择，也可设为本分类默认模板"
+                  description={editingCategory === 'chapter_outline'
+                    ? '填写细纲规划要求即可，小说设定、卷蓝图、角色和历史章节会自动提供。输出需为 JSON 数组，每章包含 chapterInVolume、title、mainCharacters、unitPurpose 和恰好五条 plotPoints。新模板无需填写 Prompt Key。'
+                    : '填写处理要求即可，原文与章节上下文会自动提供。消痕请要求只输出改写正文；审稿可使用 Markdown 输出问题与建议。新模板无需填写 Prompt Key。'} />
               )}
               <Form.Item name="description" label="模板说明"><Input.TextArea rows={3} placeholder="说明这个模板对应的业务步骤、作用范围和修改注意事项" /></Form.Item>
               <Form.Item name="remark" label="调用备注"><Input.TextArea rows={3} placeholder="说明实际调用入口、触发条件和当前是否属于兼容链路" /></Form.Item>

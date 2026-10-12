@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react'
-import { Button, Input, Empty, Spin, Modal, message, Form, Select } from 'antd'
-import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, DownOutlined, ClockCircleOutlined, NodeIndexOutlined, EllipsisOutlined, ArrowRightOutlined, MoonFilled, PictureOutlined, BookOutlined } from '@ant-design/icons'
+import React, { useEffect, useState, useRef } from 'react'
+import { Button, Input, Empty, Spin, Modal, message, Form } from 'antd'
+import { PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, ClockCircleOutlined, EllipsisOutlined, ArrowRightOutlined, MoonFilled, PictureOutlined, BookOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useDispatch, useSelector } from 'react-redux'
 import { AppDispatch, RootState } from '@/store'
@@ -23,6 +23,30 @@ const NovelListPage: React.FC = () => {
   
   const [searchQuery, setSearchQuery] = useState('')
   const [sortBy, setSortBy] = useState<string>('updatedAt') // 排序方式：updatedAt, createdAt, title, wordCount
+  const [sortMenuOpen, setSortMenuOpen] = useState(false)
+  const currentSortLabel = sortOptions.find((o) => o.key === sortBy)?.label || '最近更新'
+  const sortDropdownRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!sortMenuOpen) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (sortDropdownRef.current && !sortDropdownRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSortMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [sortMenuOpen])
+
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [isFirstLoad, setIsFirstLoad] = useState(true) // 新增：是否首次加载
   const [editModalVisible, setEditModalVisible] = useState(false)
@@ -256,23 +280,56 @@ const NovelListPage: React.FC = () => {
         </div>
 
         <div className="actions-section">
-          {/* 排序下拉 */}
-          <div className="sort-select-shell">
-            <Select
-              className="sort-select-modern"
-              value={sortBy}
-              onChange={setSortBy}
-              popupClassName="sort-select-dropdown"
-              suffixIcon={<DownOutlined className="sort-select-caret" />}
-              getPopupContainer={(triggerNode) => triggerNode.parentElement ?? triggerNode}
-              aria-label="排序方式"
+          {/* 排序与筛选下拉 */}
+          <div className="sort-filter-wrapper" ref={sortDropdownRef}>
+            <button
+              type="button"
+              className={`sort-filter-btn ${sortMenuOpen ? 'open' : ''}`}
+              onClick={() => setSortMenuOpen((prev) => !prev)}
+              aria-label="排序与筛选"
+              aria-expanded={sortMenuOpen}
             >
-              {sortOptions.map(({ key, label }) => (
-                <Select.Option key={key} value={key}>
-                  {label}
-                </Select.Option>
-              ))}
-            </Select>
+              <span className="sort-filter-lead-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M2.5 4H13.5M4.5 8H11.5M6.5 12H9.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+              <span className="sort-filter-text">{currentSortLabel}</span>
+              <span className="sort-filter-arrow" aria-hidden="true">
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+            </button>
+
+            {sortMenuOpen && (
+              <div className="sort-filter-menu" role="menu">
+                {sortOptions.map((opt) => {
+                  const isSelected = sortBy === opt.key
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="menuitem"
+                      className={`sort-filter-menu-item ${isSelected ? 'selected' : ''}`}
+                      onClick={() => {
+                        setSortBy(opt.key)
+                        setSortMenuOpen(false)
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {isSelected && (
+                        <span className="sort-filter-check" aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M2.5 6.5L4.5 8.5L9.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {/* 新建按钮 */}

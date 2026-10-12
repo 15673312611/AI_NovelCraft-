@@ -90,6 +90,10 @@ const NovelCreateWizard: React.FC = () => {
   }
 
   const createOriginalNovel = async (values: CreateNovelForm) => {
+    if (values.description && values.description.length > 20000) {
+      message.error('核心构思字数不能超过20000字')
+      return
+    }
     const result = await dispatch(createNovel({
       title: values.title,
       description: values.description,
@@ -131,6 +135,10 @@ const NovelCreateWizard: React.FC = () => {
   }
 
   const createImportedNovel = async (values: CreateNovelForm) => {
+    if (values.description && values.description.length > 20000) {
+      message.error('小说简介字数不能超过20000字')
+      return
+    }
     if (!importPreview) {
       message.warning('请先上传小说文件并完成预解析')
       return
@@ -460,6 +468,14 @@ const NovelCreateWizard: React.FC = () => {
                 rules={[
                   { required: true, message: mode === 'import' ? '请输入小说简介' : '请输入作品构思' },
                   { min: 50, message: '请至少输入 50 个字，方便后续生成有效卷纲' },
+                  {
+                    validator: (_, value) => {
+                      if (value && value.length > 20000) {
+                        return Promise.reject(new Error(`${mode === 'import' ? '小说简介' : '核心构思'}字数不能超过20000字（当前 ${value.length} 字）`))
+                      }
+                      return Promise.resolve()
+                    },
+                  },
                 ]}
                 style={{ marginBottom: 0 }}
               >
@@ -469,8 +485,14 @@ const NovelCreateWizard: React.FC = () => {
                     : '描述你的世界观、主角处境、核心冲突、题材钩子或最想写的那股劲...'}
                   className="zen-textarea"
                   autoSize={{ minRows: 6, maxRows: 12 }}
-                  showCount={{ formatter: ({ count }) => <span className="zen-count">{count}/3000</span> }}
-                  maxLength={3000}
+                  showCount={{
+                    formatter: ({ count }) => {
+                      if (count > 20000) {
+                        return <span className="zen-count zen-count-error">已超过20000字限制（当前 {count} 字）</span>
+                      }
+                      return null
+                    },
+                  }}
                 />
               </Form.Item>
             </div>

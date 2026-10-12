@@ -31,6 +31,7 @@ func registerRouteSet(r *gin.Engine, prefix string, db *gorm.DB, jwtExpMs int64)
 	aiImageModelH := handler.NewAIImageModelHandler(db)
 	creditH := handler.NewCreditHandler(db)
 	templateH := handler.NewTemplateHandler(db)
+	generatorH := handler.NewGeneratorHandler(db)
 	agentSkillH := handler.NewAgentSkillHandler(db)
 	sysH := handler.NewSystemConfigHandler(db)
 	qimaoH := handler.NewQimaoHandler(db)
@@ -180,6 +181,15 @@ func registerRouteSet(r *gin.Engine, prefix string, db *gorm.DB, jwtExpMs int64)
 			templates.POST("/:id/set-default", templateH.SetDefault)
 			templates.PUT("/:id/sort-order", templateH.UpdateSortOrder)
 			templates.POST("/sort-order", templateH.BatchSortOrder)
+		}
+
+		generators := api.Group("/generators")
+		{
+			generators.GET("", generatorH.List)
+			generators.GET("/:id", generatorH.Get)
+			generators.POST("", generatorH.Create)
+			generators.PUT("/:id", generatorH.Update)
+			generators.DELETE("/:id", generatorH.Delete)
 		}
 
 		agentSkills := api.Group("/agent-skills")

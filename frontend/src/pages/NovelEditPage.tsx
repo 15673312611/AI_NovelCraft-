@@ -166,17 +166,30 @@ const NovelEditPage: React.FC = () => {
 
           <Form.Item
             name="description"
-            label="小说简介"
+            label="小说简介 / 核心构思"
             rules={[
               { required: true, message: '请输入小说简介' },
-              { max: 1000, message: '简介长度不能超过1000个字符' },
+              {
+                validator: (_, value) => {
+                  if (value && value.length > 20000) {
+                    return Promise.reject(new Error(`字数不能超过20000字（当前 ${value.length} 字）`))
+                  }
+                  return Promise.resolve()
+                },
+              },
             ]}
           >
             <TextArea 
               placeholder="请输入小说简介" 
               rows={4}
-              showCount
-              maxLength={1000}
+              showCount={{
+                formatter: ({ count }) => {
+                  if (count > 20000) {
+                    return <span style={{ color: '#ef4444' }}>已超过20000字限制（当前 {count} 字）</span>
+                  }
+                  return null
+                },
+              }}
             />
           </Form.Item>
 

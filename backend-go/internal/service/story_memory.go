@@ -1,0 +1,347 @@
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// One durable job per chapter. The source hash ties every result to saved prose.
+type ChapterMemoryJob struct {
+	ID             int64     `gorm:"primaryKey" json:"-"`
+	NovelID        int64     `gorm:"uniqueIndex:memory_chapter" json:"-"`
+	ChapterNumber  int       `gorm:"uniqueIndex:memory_chapter" json:"chapterNumber"`
+	SourceHash     string    `gorm:"size:64" json:"sourceHash"`
+	AcceptedHash   string    `gorm:"size:64" json:"-"`
+	SourceContent  string    `gorm:"type:longtext" json:"-"`
+	State          string    `gorm:"size:20" json:"state"`
+	LastError      string    `gorm:"type:text" json:"lastError"`
+	AttemptCount   int       `json:"attemptCount"`
+	ReviewRequired bool      `json:"reviewRequired"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// Archives survive invalidation and are only recalled when their job is valid.
+type StoryMemoryArchive struct {
+	ID            int64  `gorm:"primaryKey"`
+	NovelID       int64  `gorm:"uniqueIndex:memory_revision"`
+	ChapterNumber int    `gorm:"uniqueIndex:memory_revision"`
+	SourceHash    string `gorm:"size:64;uniqueIndex:memory_revision"`
+	StateJSON     string `gorm:"type:longtext"`
+	CreatedAt     time.Time
+}
+
+type MemoryChapterStatus struct {
+	ChapterNumber  int    `json:"chapterNumber"`
+	State          string `json:"state"`
+	LastError      string `json:"lastError,omitempty"`
+	ReviewRequired bool   `json:"reviewRequired"`
+	EditorialReuse bool   `json:"editorialReuse"`
+	ContentChars   int    `json:"contentChars"`
+}
+
+type StoryMemoryStatus struct {
+	Revision     string                `json:"revision"`
+	ValidThrough int                   `json:"validThrough"`
+	PendingFrom  int                   `json:"pendingFrom"`
+	Chapters     []MemoryChapterStatus `json:"chapters"`
+	PendingCount int                   `json:"pendingCount"`
+	PendingChars int                   `json:"pendingChars"`
+}
+
+func ContentHash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Services) EnsureStoryMemorySchema() error {
+	if err := s.DB.AutoMigrate(&ChapterMemoryJob{}, &StoryMemoryArchive{}); err != nil {
+		return err
+	}
+	s.Schema.MarkTableExists("chapter_memory_jobs")
+	s.Schema.MarkTableExists("story_memory_archives")
+	return s.adoptLegacyStoryMemory()
+}
+
+// All writers lock the novel first so edits cannot race a memory commit.
+func LockStoryNovel(tx *gorm.DB, novelID int64) error {
+	var row struct{ ID int64 }
+	return tx.Table("novels").Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", novelID).Take(&row).Error
+}
+
+func InvalidateStoryMemory(tx *gorm.DB, novelID int64, from int) error {
+	if err := tx.Model(&ChapterMemoryJob{}).Where("novel_id = ? AND chapter_number > ?", novelID, from).Update("review_required", true).Error; err != nil {
+		return err
+	}
+	return tx.Model(&ChapterMemoryJob{}).Where("novel_id = ? AND chapter_number >= ?", novelID, from).
+		Updates(map[string]any{"state": "stale", "last_error": "正文或前置记忆发生变化，需要顺序同步", "updated_at": time.Now()}).Error
+}
+
+type storyRevisionRow struct {
+	ChapterNumber  int
+	ContentHash    string
+	ContentChars   int
+	SourceHash     string
+	AcceptedHash   string
+	State          string
+	LastError      string
+	ReviewRequired bool
+	AttemptCount   int
+	UpdatedAt      time.Time
+}
+
+// Read hashes and metadata, never whole chapters or extraction baselines.
+// Status and revision share one query rather than reading the prose twice.
+func storyRevisionRows(db *gorm.DB, novelID int64, before int) ([]storyRevisionRow, error) {
+	var rows []storyRevisionRow
+	q := db.Table("chapters c").Select("c.chapter_number, SHA2(c.content, 256) AS content_hash, CHAR_LENGTH(c.content) AS content_chars, COALESCE(j.source_hash, '') AS source_hash, COALESCE(j.accepted_hash, '') AS accepted_hash, COALESCE(j.state, '') AS state, COALESCE(j.last_error, '') AS last_error, COALESCE(j.review_required, 0) AS review_required, COALESCE(j.attempt_count, 0) AS attempt_count, j.updated_at").Joins("LEFT JOIN chapter_memory_jobs j ON j.novel_id = c.novel_id AND j.chapter_number = c.chapter_number").Where("c.novel_id = ? AND TRIM(COALESCE(c.content, '')) <> ''", novelID)
+	if before > 0 {
+		q = q.Where("c.chapter_number < ?", before)
+	}
+	err := q.Order("c.chapter_number ASC").Scan(&rows).Error
+	return rows, err
+}
+
+func storyRevisionHash(rows []storyRevisionRow) string {
+	var b strings.Builder
+	for _, row := range rows {
+		fmt.Fprintf(&b, "%d:%s:%s:%s:%s:%d:%s\n", row.ChapterNumber, row.ContentHash, row.SourceHash, row.AcceptedHash, row.State, row.AttemptCount, row.UpdatedAt.Format(time.RFC3339Nano))
+	}
+	return ContentHash(b.String())
+}
+
+func (s *Services) StoryMemoryStatus(novelID int64, before int) (StoryMemoryStatus, error) {
+	status := StoryMemoryStatus{Chapters: []MemoryChapterStatus{}}
+	rows, err := storyRevisionRows(s.DB, novelID, before)
+	if err != nil {
+		return status, err
+	}
+	for _, chapter := range rows {
+		state, reason := "pending", "尚未同步当前正文"
+		if chapter.State != "" {
+			state, reason = chapter.State, chapter.LastError
+		}
+		if state == "running" && time.Since(chapter.UpdatedAt) > 15*time.Minute {
+			state, reason = "failed", "上次同步已中断，可以重试"
+		}
+		accepted := chapter.AcceptedHash
+		if accepted == "" {
+			accepted = chapter.SourceHash
+		}
+		if chapter.State != "" && accepted != chapter.ContentHash && state != "running" {
+			state, reason = "stale", "正文版本已经变化"
+		}
+		if status.PendingFrom > 0 && state == "ready" {
+			state, reason = "stale", "前置章节记忆尚未同步"
+		}
+		if state != "ready" && status.PendingFrom == 0 {
+			status.PendingFrom = chapter.ChapterNumber
+		}
+		if status.PendingFrom == 0 {
+			status.ValidThrough = chapter.ChapterNumber
+		}
+		if state != "ready" {
+			status.PendingCount++
+			status.PendingChars += chapter.ContentChars
+		}
+		status.Chapters = append(status.Chapters, MemoryChapterStatus{ChapterNumber: chapter.ChapterNumber, State: state, LastError: reason, ReviewRequired: chapter.ReviewRequired, EditorialReuse: state == "ready" && chapter.SourceHash != chapter.ContentHash, ContentChars: chapter.ContentChars})
+	}
+	status.Revision = storyRevisionHash(rows)
+	return status, nil
+}
+
+func StoryMemoryRevision(db *gorm.DB, novelID int64, before int) (string, error) {
+	rows, err := storyRevisionRows(db, novelID, before)
+	if err != nil {
+		return "", err
+	}
+	return storyRevisionHash(rows), nil
+}
+
+func (s *Services) ClaimStoryMemory(novelID int64, number int, content string) (int, error) {
+	return s.claimStoryMemory(novelID, number, content, false)
+}
+
+// A stale UI/status response must not charge for a chapter another request
+// already completed. Zero means its current memory can simply be reused.
+func (s *Services) ClaimStoryMemoryIfNeeded(novelID int64, number int, content string) (int, error) {
+	return s.claimStoryMemory(novelID, number, content, true)
+}
+
+func (s *Services) claimStoryMemory(novelID int64, number int, content string, onlyIfNeeded bool) (int, error) {
+	attempt := 0
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		var current struct{ Content string }
+		if err := tx.Table("chapters").Select("content").Where("novel_id = ? AND chapter_number = ?", novelID, number).Take(&current).Error; err != nil {
+			return err
+		}
+		if ContentHash(current.Content) != ContentHash(content) {
+			return fmt.Errorf("正文已变化，请重新同步")
+		}
+		var unresolved int64
+		if err := tx.Table("chapters c").Joins("LEFT JOIN chapter_memory_jobs j ON j.novel_id = c.novel_id AND j.chapter_number = c.chapter_number").Where("c.novel_id = ? AND c.chapter_number < ? AND TRIM(COALESCE(c.content, '')) <> '' AND (j.id IS NULL OR j.state <> 'ready' OR COALESCE(NULLIF(j.accepted_hash, ''), j.source_hash) <> SHA2(c.content, 256))", novelID, number).Count(&unresolved).Error; err != nil {
+			return err
+		}
+		if unresolved > 0 {
+			return fmt.Errorf("前置记忆尚未同步，请先更新前文")
+		}
+		if onlyIfNeeded {
+			var stored []ChapterMemoryJob
+			if err := tx.Select("state, source_hash, accepted_hash").Where("novel_id = ? AND chapter_number = ?", novelID, number).Limit(1).Find(&stored).Error; err != nil {
+				return err
+			}
+			if len(stored) > 0 {
+				accepted := stored[0].AcceptedHash
+				if accepted == "" {
+					accepted = stored[0].SourceHash
+				}
+				if stored[0].State == "ready" && accepted == ContentHash(content) {
+					return nil
+				}
+			}
+		}
+		var running int64
+		if err := tx.Model(&ChapterMemoryJob{}).Where("novel_id = ? AND state = 'running' AND updated_at > ?", novelID, time.Now().Add(-15*time.Minute)).Count(&running).Error; err != nil {
+			return err
+		}
+		if running > 0 {
+			return fmt.Errorf("故事记忆正在同步，请等待完成")
+		}
+		job := ChapterMemoryJob{NovelID: novelID, ChapterNumber: number, SourceHash: ContentHash(content), State: "running", AttemptCount: 1, UpdatedAt: time.Now()}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}}, DoUpdates: clause.Assignments(map[string]any{"source_hash": job.SourceHash, "accepted_hash": job.SourceHash, "state": "running", "last_error": "", "attempt_count": gorm.Expr("attempt_count + 1"), "updated_at": job.UpdatedAt})}).Create(&job).Error; err != nil {
+			return err
+		}
+		var stored ChapterMemoryJob
+		if err := tx.Where("novel_id = ? AND chapter_number = ?", novelID, number).Take(&stored).Error; err != nil {
+			return err
+		}
+		attempt = stored.AttemptCount
+		return nil
+	})
+	return attempt, err
+}
+
+func (s *Services) FailStoryMemory(novelID int64, number int, hash string, attempt int, cause error) error {
+	return s.DB.Model(&ChapterMemoryJob{}).Where("novel_id = ? AND chapter_number = ? AND source_hash = ? AND state = 'running' AND attempt_count = ?", novelID, number, hash, attempt).
+		Updates(map[string]any{"state": "failed", "last_error": cause.Error(), "updated_at": time.Now()}).Error
+}
+
+func (s *Services) CommitStoryMemory(novelID int64, number int, content, stateJSON, archiveJSON, summary string, volumeID int64, attempt int) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		var current string
+		if err := tx.Table("chapters").Select("content").Where("novel_id = ? AND chapter_number = ?", novelID, number).Scan(&current).Error; err != nil {
+			return err
+		}
+		hash := ContentHash(content)
+		if ContentHash(current) != hash {
+			return fmt.Errorf("正文在同步期间发生变化，请重新同步")
+		}
+		var job ChapterMemoryJob
+		if err := tx.Where("novel_id = ? AND chapter_number = ?", novelID, number).Take(&job).Error; err != nil {
+			return err
+		}
+		if job.State != "running" || job.SourceHash != hash || job.AttemptCount != attempt {
+			return fmt.Errorf("前置记忆或正文版本变化，本次结果已失效")
+		}
+		var unresolved int64
+		if err := tx.Table("chapters c").Joins("LEFT JOIN chapter_memory_jobs j ON j.novel_id = c.novel_id AND j.chapter_number = c.chapter_number").Where("c.novel_id = ? AND c.chapter_number < ? AND TRIM(COALESCE(c.content, '')) <> '' AND (j.id IS NULL OR j.state <> 'ready' OR COALESCE(NULLIF(j.accepted_hash, ''), j.source_hash) <> SHA2(c.content, 256))", novelID, number).Count(&unresolved).Error; err != nil {
+			return err
+		}
+		if unresolved > 0 {
+			return fmt.Errorf("前置记忆尚未同步")
+		}
+		row := map[string]any{"novel_id": novelID, "chapter_number": number, "volume_id": volumeID, "state_json": stateJSON, "created_at": time.Now(), "updated_at": time.Now()}
+		if err := tx.Table("chapter_narrative_states").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}}, DoUpdates: clause.AssignmentColumns([]string{"volume_id", "state_json", "updated_at"})}).Create(row).Error; err != nil {
+			return err
+		}
+		archive := StoryMemoryArchive{NovelID: novelID, ChapterNumber: number, SourceHash: hash, StateJSON: archiveJSON, CreatedAt: time.Now()}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}, {Name: "source_hash"}}, DoUpdates: clause.AssignmentColumns([]string{"state_json"})}).Create(&archive).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("chapters").Where("novel_id = ? AND chapter_number = ?", novelID, number).Update("summary", summary).Error; err != nil {
+			return err
+		}
+		if s.Schema.TableExists("chapter_summaries") {
+			var existingID int64
+			if err := tx.Table("chapter_summaries").Select("id").Where("novel_id = ? AND chapter_number = ?", novelID, number).Scan(&existingID).Error; err != nil {
+				return err
+			}
+			if existingID > 0 {
+				if err := tx.Table("chapter_summaries").Where("id = ?", existingID).Update("summary", summary).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Table("chapter_summaries").Create(map[string]any{"novel_id": novelID, "chapter_number": number, "summary": summary, "created_at": time.Now(), "updated_at": time.Now()}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Model(&job).Updates(map[string]any{"state": "ready", "accepted_hash": hash, "source_content": content, "last_error": "", "updated_at": time.Now()}).Error
+	})
+}
+
+func (s *Services) ValidStoryArchives(novelID int64, before int) ([]StoryMemoryArchive, error) {
+	status, err := s.StoryMemoryStatus(novelID, before)
+	if err != nil {
+		return nil, err
+	}
+	var rows []StoryMemoryArchive
+	err = s.DB.Table("story_memory_archives a").Select("a.*").Joins("JOIN chapter_memory_jobs j ON j.novel_id = a.novel_id AND j.chapter_number = a.chapter_number AND j.source_hash = a.source_hash").
+		Where("a.novel_id = ? AND a.chapter_number < ? AND a.chapter_number <= ? AND j.state = 'ready'", novelID, before, status.ValidThrough).Order("a.chapter_number ASC").Scan(&rows).Error
+	return rows, err
+}
+
+func MemorySummary(milestones []string, number int, title string) string {
+	if len(milestones) > 0 && strings.TrimSpace(milestones[len(milestones)-1]) != "" {
+		return milestones[len(milestones)-1]
+	}
+	return fmt.Sprintf("第%d章：%s", number, title)
+}
+
+// Manual corrections are tied to prose and propagated to later snapshots.
+func (s *Services) SaveStoryMemoryOverride(novelID int64, number int, stateJSON, archiveJSON string, volumeID int64) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		var chapter struct{ Content string }
+		if err := tx.Table("chapters").Select("content").Where("novel_id = ? AND chapter_number = ?", novelID, number).Take(&chapter).Error; err != nil {
+			return err
+		}
+		if strings.TrimSpace(chapter.Content) == "" {
+			return fmt.Errorf("无法修正空章节的记忆")
+		}
+		var unresolved int64
+		if err := tx.Table("chapters c").Joins("LEFT JOIN chapter_memory_jobs j ON j.novel_id = c.novel_id AND j.chapter_number = c.chapter_number").Where("c.novel_id = ? AND c.chapter_number < ? AND TRIM(COALESCE(c.content, '')) <> '' AND (j.id IS NULL OR j.state <> 'ready' OR COALESCE(NULLIF(j.accepted_hash, ''), j.source_hash) <> SHA2(c.content, 256))", novelID, number).Count(&unresolved).Error; err != nil {
+			return err
+		}
+		if unresolved > 0 {
+			return fmt.Errorf("请先同步前置章节的记忆，再修正本章")
+		}
+		if err := InvalidateStoryMemory(tx, novelID, number); err != nil {
+			return err
+		}
+		row := map[string]any{"novel_id": novelID, "chapter_number": number, "volume_id": volumeID, "state_json": stateJSON, "created_at": time.Now(), "updated_at": time.Now()}
+		if err := tx.Table("chapter_narrative_states").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}}, DoUpdates: clause.AssignmentColumns([]string{"state_json", "volume_id", "updated_at"})}).Create(row).Error; err != nil {
+			return err
+		}
+		hash := ContentHash(chapter.Content)
+		archive := StoryMemoryArchive{NovelID: novelID, ChapterNumber: number, SourceHash: hash, StateJSON: archiveJSON, CreatedAt: time.Now()}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}, {Name: "source_hash"}}, DoUpdates: clause.AssignmentColumns([]string{"state_json"})}).Create(&archive).Error; err != nil {
+			return err
+		}
+		job := ChapterMemoryJob{NovelID: novelID, ChapterNumber: number, SourceHash: hash, AcceptedHash: hash, SourceContent: chapter.Content, State: "ready", UpdatedAt: time.Now()}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "novel_id"}, {Name: "chapter_number"}}, DoUpdates: clause.AssignmentColumns([]string{"source_hash", "accepted_hash", "source_content", "state", "last_error", "updated_at"})}).Create(&job).Error
+	})
+}

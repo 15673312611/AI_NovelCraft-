@@ -1,9 +1,14 @@
 import { withAIConfig } from '@/utils/aiRequest'
+import { extractSseEvents } from '@/utils/sse'
 
 interface RewriteRequest {
   content: string
   requirements?: string
   concise?: boolean
+  documentMode?: boolean
+  promptTemplateId?: string | number
+  referenceFileIds?: number[]
+  linkedDocumentIds?: number[]
   chapterNumber?: number  // 章节号（用于获取上下文）
 }
 
@@ -53,87 +58,36 @@ const rewriteService = {
     }
     
     let buffer = ''
-    let accumulated = ''
-    let hasReceivedContent = false
-    
-    while (true) {
-      const { done, value } = await reader.read()
-      
-      if (done) {
-        if (onDone) {
-          onDone()
-        }
-        break
-      }
-      
-      const chunk = decoder.decode(value, { stream: true })
-      buffer += chunk
-      
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-      
-      let currentEvent = ''
-      
-      for (const line of lines) {
-        if (line.startsWith('event:')) {
-          currentEvent = line.slice(6).trim()
-          continue
-        }
-        
-        if (line.startsWith('data:')) {
-          const data = line.startsWith('data: ') ? line.slice(6) : line.slice(5)
-          
-          if (data === '[DONE]') {
-            if (onDone) {
-              onDone()
-            }
-            continue
+    let completed = false
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        buffer += decoder.decode(value, { stream: !done })
+        if (done && buffer.trim()) buffer += '\n\n'
+        const parsedEvents = extractSseEvents(buffer)
+        buffer = parsedEvents.remaining
+        for (const event of parsedEvents.events) {
+          if (event.event === 'error') {
+            let reason = event.data
+            try { reason = JSON.parse(event.data).message || reason } catch { /* Plain error text. */ }
+            onError?.(reason)
+            throw new Error(reason)
           }
-          
-          // 处理错误事件
-          if (currentEvent === 'error' || line.trim().startsWith('error')) {
-            if (onError) {
-              onError(data || line)
-            }
-            continue
-          }
-          
-          // 解析JSON格式数据
+          if (event.data === '[DONE]') { completed = true; continue }
+          if (event.event !== 'message') continue
+          let text = event.data
           try {
-            const parsed = JSON.parse(data)
-            if (parsed && parsed.content) {
-              if (!hasReceivedContent) {
-                accumulated = ''
-                hasReceivedContent = true
-              }
-              accumulated += parsed.content
-              onChunk(parsed.content)
-            } else if (parsed && typeof parsed === 'string') {
-              // 如果直接是字符串内容
-              if (!hasReceivedContent) {
-                accumulated = ''
-                hasReceivedContent = true
-              }
-              accumulated += parsed
-              onChunk(parsed)
-            }
-          } catch (e) {
-            // 如果不是JSON，直接作为内容（向后兼容）
-            if (data && data !== '[DONE]') {
-              if (!hasReceivedContent) {
-                accumulated = ''
-                hasReceivedContent = true
-              }
-              accumulated += data
-              onChunk(data)
-            }
-          }
-          
-          // 重置事件类型
-          currentEvent = ''
+            const parsed = JSON.parse(event.data)
+            text = typeof parsed === 'string' ? parsed : parsed.content || ''
+          } catch { /* Legacy plain text chunks. */ }
+          if (text) onChunk(text)
         }
+        if (done) break
       }
-    }
+      if (!completed) throw new Error('修改结果未完整返回，请重试；原文已保留')
+      onDone?.()
+    } finally { reader.releaseLock() }
+
   },
 }
 

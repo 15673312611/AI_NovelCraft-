@@ -288,7 +288,7 @@ func (h *CompatHandler) AIGenerators(c *gin.Context) {
 	rows := make([]map[string]any, 0)
 	if h.services.Schema.TableExists("ai_generator") {
 		_ = h.services.DB.Raw(`
-			SELECT id, name, description, icon, category, sort_order AS sortOrder, status, created_at AS createdAt, updated_at AS updatedAt
+			SELECT id, name, description, icon, prompt, category, sort_order AS sortOrder, status, created_at AS createdAt, updated_at AS updatedAt
 			FROM ai_generator
 			WHERE status = 1
 			ORDER BY sort_order ASC, id ASC
@@ -302,7 +302,7 @@ func (h *CompatHandler) AIGeneratorGet(c *gin.Context) {
 	row := map[string]any{}
 	if h.services.Schema.TableExists("ai_generator") {
 		_ = h.services.DB.Raw(`
-			SELECT id, name, description, icon, category, sort_order AS sortOrder, status, created_at AS createdAt, updated_at AS updatedAt
+			SELECT id, name, description, icon, prompt, category, sort_order AS sortOrder, status, created_at AS createdAt, updated_at AS updatedAt
 			FROM ai_generator
 			WHERE id = ?
 		`, id).Scan(&row).Error

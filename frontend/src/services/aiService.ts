@@ -11,11 +11,19 @@ class AIService {
   async polishSelection(params: {
     fullContent: string
     selection: string
+    selectionStart?: number
+    selectionEnd?: number
     instructions?: string
     chapterTitle?: string
+    novelId?: number
+    promptTemplateId?: string | number
+    chapterNumber?: number
+    referenceFileIds?: number[]
+    linkedDocumentIds?: number[]
   }): Promise<any> {
     const { fullContent, selection, instructions, chapterTitle } = params;
     const requestBody = withAIConfig({
+      ...params,
       chapterContent: fullContent,
       selection,
       instructions,
@@ -30,8 +38,14 @@ class AIService {
   async proofread(params: {
     content: string
     characterNames?: string[]
+    novelId?: number
+    promptTemplateId?: string | number
+    chapterNumber?: number
+    referenceFileIds?: number[]
+    linkedDocumentIds?: number[]
   }): Promise<any> {
     const requestBody = withAIConfig({
+      ...params,
       content: params.content,
       characterNames: params.characterNames || []
     });

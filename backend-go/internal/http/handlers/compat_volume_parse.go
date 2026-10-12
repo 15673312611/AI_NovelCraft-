@@ -221,6 +221,12 @@ func (h *CompatHandler) nextVolumeContinuationContext(novelID int64, lastVolume 
 		return "（未读取到实际写作上下文，请谨慎承接上一卷蓝图。）"
 	}
 
+	if h.services.Schema.TableExists("chapter_memory_jobs") {
+		end := pickCompatInt(firstNonNil(lastVolume, "chapter_end", "chapterEnd"), 0)
+		ledger := renderNarrativeLedgerForOutline(h.services.DB, h.services.Schema, novelID, end+1)
+		snapshot := nextVolumeContinuationSnapshot{chapters: h.nextVolumeWrittenChapterRows(novelID, lastVolume), chapterOutlines: h.nextVolumeWrittenChapterOutlineRows(novelID, lastVolume)}
+		return formatNextVolumeContinuationSnapshot(snapshot) + "\n\n【有效故事记忆】\n" + ledger + "\n\n【相关长期事实】\n" + h.storyRecallBlock(novelID, end+1, asString(lastVolume["content_outline"])+ledger)
+	}
 	snapshot := nextVolumeContinuationSnapshot{
 		chapters:        h.nextVolumeWrittenChapterRows(novelID, lastVolume),
 		chapterOutlines: h.nextVolumeWrittenChapterOutlineRows(novelID, lastVolume),

@@ -70,6 +70,7 @@ const navigationSections: Array<{ title: string; items: NavigationItem[] }> = [
     items: [
       { key: '/ai-models', label: 'AI \u6a21\u578b', blurb: '\u6a21\u578b\u4e0e\u8c03\u7528\u914d\u7f6e', section: 'AI', icon: <ApiOutlined /> },
       { key: '/templates', label: '\u6a21\u677f\u7ba1\u7406', blurb: '\u6a21\u677f\u4e0e\u63d0\u793a\u8bcd\u5e93', section: '\u6a21\u677f', icon: <FileTextOutlined /> },
+      { key: '/generators', label: '\u751f\u6210\u5668\u63d0\u793a\u8bcd', blurb: '\u5de5\u5177\u7bb1\u751f\u6210\u5668\u4e0e\u5b9e\u9645 Prompt', section: '\u6a21\u677f', icon: <RobotOutlined /> },
       { key: '/agent-skills', label: 'Agent Skills', blurb: 'Agent 可用 skills 与策略资产', section: 'AI', icon: <RobotOutlined /> },
       { key: '/prompt-optimizer', label: '\u63d0\u793a\u8bcd\u4f18\u5316', blurb: '\u63d0\u793a\u8bcd\u5b9e\u9a8c\u4e0e\u8ba8\u8bba', section: '\u5b9e\u9a8c\u5ba4', icon: <BulbOutlined /> },
       { key: '/system', label: '\u7cfb\u7edf\u914d\u7f6e', blurb: '\u5e73\u53f0\u8fd0\u884c\u53c2\u6570', section: '\u7cfb\u7edf', icon: <SettingOutlined /> },

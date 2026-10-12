@@ -195,6 +195,10 @@ export default function NovelOutlineSetup({
   const startOutlineGeneration = (mode: 'fresh' | 'refine' = 'fresh', continueAll = false) => {
     const basicIdea = idea.trim()
     if (!basicIdea) return
+    if (basicIdea.length > 20000) {
+      message.error('核心构思字数不能超过20000字')
+      return
+    }
     setGenerateAllAfterOutline(continueAll)
     setEditing(false)
     void onGenerateOutline({
@@ -490,12 +494,26 @@ export default function NovelOutlineSetup({
         <div className="foundation-paper-generator-icon"><BookOutlined /></div>
         <h2>{outlineGenerating ? '正在生成大纲' : '从构思开始规划全书'}</h2>
         <p>{outlineGenerating ? 'AI 正在梳理主线、人物、世界规则与卷级推进。' : '填写核心构思后，生成可用于后续卷蓝图和正文写作的全书大纲。'}</p>
-        <TextArea value={idea} onChange={(event) => setIdea(event.target.value)} placeholder="描述题材、主角、核心冲突、故事钩子或想写的内容" autoSize={{ minRows: 5, maxRows: 9 }} disabled={outlineGenerating} maxLength={3000} showCount />
+        <TextArea
+          value={idea}
+          onChange={(event) => setIdea(event.target.value)}
+          placeholder="描述题材、主角、核心冲突、故事钩子或想写的内容"
+          autoSize={{ minRows: 5, maxRows: 9 }}
+          disabled={outlineGenerating}
+          showCount={{
+            formatter: ({ count }) => {
+              if (count > 20000) {
+                return <span style={{ color: '#ef4444', fontSize: '12px', fontWeight: 600 }}>已超过20000字限制（当前 {count} 字）</span>
+              }
+              return null
+            },
+          }}
+        />
         <div className="foundation-paper-outline-fields">
           <label><span>预计总章数</span><InputNumber value={targetChapters} onChange={(value) => setTargetChapters(Number(value) || defaultTargetChapters)} min={1} max={5000} disabled={outlineGenerating} addonAfter="章" /></label>
           <label><span>单章平均字数</span><InputNumber value={wordsPerChapter} onChange={(value) => setWordsPerChapter(Number(value) || defaultWordsPerChapter)} min={500} max={20000} disabled={outlineGenerating} addonAfter="字" /></label>
         </div>
-        <button className="foundation-paper-generate foundation-paper-sequence-button" type="button" disabled={outlineGenerating || !idea.trim()} onClick={() => startOutlineGeneration('fresh')}><PlayCircleFilled />{outlineGenerating ? '正在生成...' : '生成大纲'}</button>
+        <button className="foundation-paper-generate foundation-paper-sequence-button" type="button" disabled={outlineGenerating || !idea.trim() || idea.length > 20000} onClick={() => startOutlineGeneration('fresh')}><PlayCircleFilled />{outlineGenerating ? '正在生成...' : '生成大纲'}</button>
       </div>
     </div>
   }

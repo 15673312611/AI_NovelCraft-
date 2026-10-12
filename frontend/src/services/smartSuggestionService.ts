@@ -48,8 +48,8 @@ class SmartSuggestionService {
    * @param content 待诊断的内容
    * @returns 建议列表
    */
-  async getSmartSuggestions(content: string): Promise<SmartSuggestionsResponse> {
-    const requestBody = withAIConfig({ content });
+  async getSmartSuggestions(content: string, storyContext: Record<string, unknown> = {}): Promise<SmartSuggestionsResponse> {
+    const requestBody = withAIConfig({ ...storyContext, content });
     // 智能建议需要更长的处理时间，设置120秒超时（2分钟）
     const response = await api.post('/ai/smart-suggestions', requestBody, {
       timeout: 120000  // 120秒 = 2分钟

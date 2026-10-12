@@ -11,6 +11,7 @@ import (
 	"novel-backend-go/internal/service"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -684,8 +685,12 @@ func (h *CompatHandler) initOutlineRecord(novelID int64, payload map[string]any,
 		return map[string]any{"id": int64(0), "novel_id": novelID}, nil
 	}
 	now := time.Now()
+	basicIdea := firstPayloadText(payload, "basicIdea", "idea", "description", "prompt")
+	if utf8.RuneCountInString(strings.TrimSpace(basicIdea)) > 20000 {
+		return nil, errors.New("核心构思字数不能超过20000字")
+	}
 	record := map[string]any{
-		"basic_idea":           firstPayloadText(payload, "basicIdea", "idea", "description", "prompt"),
+		"basic_idea":           basicIdea,
 		"target_word_count":    pickCompatInt(firstNonNil(payload, "targetWordCount", "target_word_count"), 0),
 		"target_chapter_count": pickCompatInt(firstNonNil(payload, "targetChapterCount", "target_chapter_count"), 0),
 		"status":               "DRAFT",

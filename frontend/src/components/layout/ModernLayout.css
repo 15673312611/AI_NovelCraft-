@@ -415,7 +415,36 @@
   overflow-y: auto;
 }
 
-/* 针对移动端的适配留给后续 */
+/* AI Chat 页面沉浸式适配：隐藏外层滚动条，全屏适配 */
+.modern-layout.is-ai-chat {
+  height: 100vh;
+  min-height: 100vh;
+  overflow: hidden;
+  padding: 20px;
+}
+
+.modern-main.is-ai-chat {
+  height: calc(100vh - 40px);
+  overflow: hidden;
+}
+
+.modern-content.is-ai-chat {
+  padding: 0;
+  overflow: hidden;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The result workspace owns its navigation and needs the full viewport. */
+.modern-layout.is-ai-chat .modern-sidebar { display: none; }
+.modern-layout.is-ai-chat .modern-main { margin-left: 0; min-height: 0; }
+.modern-layout.is-ai-chat .modern-content { min-height: 0; }
+@media (max-width: 800px) {
+  .modern-layout.is-ai-chat { padding: 0; height: 100dvh; min-height: 100dvh; }
+  .modern-layout.is-ai-chat .modern-main { height: 100dvh; }
+  .modern-layout.is-ai-chat .modern-content { border: 0; border-radius: 0; }
+}
 
 
 /* User Dropdown Styles */

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -66,7 +67,26 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 		chapterPayload := copyMap(payload)
 		chapterPayload["startChapter"] = chapterNumber
 		chapterPayload["chapterNumber"] = chapterNumber
-		messages := h.buildAgenticChapterWritingMessages(novelID, chapterNumber, chapterPayload)
+		if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, chapterNumber, requestedModelDeep(payload), func(phase string) { writeSSERaw(c, "phase", phase); c.Writer.Flush() }); err != nil {
+			writeSSERaw(c, "error", err.Error())
+			c.Writer.Flush()
+			return
+		}
+		prepared, contextErr := h.buildStoryContext(novelID, chapterNumber, "writing", chapterPayload)
+		if contextErr != nil {
+			writeSSERaw(c, "error", contextErr.Error())
+			c.Writer.Flush()
+			return
+		}
+		writeSSE(c, "context", prepared)
+		c.Writer.Flush()
+		var targetContent string
+		if err := h.services.DB.Table("chapters").Select("content").Where("novel_id = ? AND chapter_number = ?", novelID, chapterNumber).Scan(&targetContent).Error; err != nil {
+			writeSSERaw(c, "error", err.Error())
+			c.Writer.Flush()
+			return
+		}
+		messages := prepared.Messages
 		if len(messages) == 0 {
 			writeSSERaw(c, "error", "内容不能为空")
 			c.Writer.Flush()
@@ -103,8 +123,7 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 
 		writeSSERaw(c, "phase", "💾 保存中...")
 		c.Writer.Flush()
-		h.cleanupAgenticChapterMetadata(novelID, chapterNumber)
-		savedChapter, err := h.saveAgenticGeneratedChapter(novelID, chapterNumber, chapterContent)
+		savedChapter, err := h.saveAgenticGeneratedChapter(novelID, chapterNumber, chapterContent, prepared.Memory.Revision, service.ContentHash(targetContent))
 		if err != nil {
 			writeSSERaw(c, "error", "保存失败: "+err.Error())
 			c.Writer.Flush()
@@ -120,6 +139,9 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 		if err := h.rollNarrativeLedgerForChapter(c.Request.Context(), userID, novelID, chapterNumber, savedChapter.Title, chapterContent, selectedModel); err != nil {
 			writeSSERaw(c, "warning", "账本滚动更新异常："+err.Error())
 			c.Writer.Flush()
+			writeSSERaw(c, "complete", "正文已保存，故事记忆待重试")
+			c.Writer.Flush()
+			return
 		}
 		generated++
 		writeSSERaw(c, "complete", fmt.Sprintf("✅ 生成完成！共 %d 字", len([]rune(chapterContent))))
@@ -182,6 +204,11 @@ func (h *CompatHandler) continueChapterStream(c *gin.Context, payload map[string
 	writeSSERaw(c, "phase", "📥 正在收集与章节生成一致的写作上下文...")
 	c.Writer.Flush()
 
+	if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, chapterNumber, requestedModelDeep(payload), nil); err != nil {
+		writeSSERaw(c, "error", err.Error())
+		c.Writer.Flush()
+		return
+	}
 	messages := h.buildAgenticChapterWritingMessages(novelID, chapterNumber, payload)
 	if len(messages) == 0 {
 		writeSSERaw(c, "error", "无法构建当前章节的写作上下文")
@@ -235,7 +262,7 @@ func (h *CompatHandler) nextAgenticChapterNumber(novelID int64) int {
 	return next
 }
 
-func (h *CompatHandler) saveAgenticGeneratedChapter(novelID int64, chapterNumber int, content string) (*model.ChapterDetail, error) {
+func (h *CompatHandler) saveAgenticGeneratedChapter(novelID int64, chapterNumber int, content, expectedRevision, expectedContentHash string) (*model.ChapterDetail, error) {
 	if novelID <= 0 || chapterNumber <= 0 {
 		return nil, errors.New("章节参数无效")
 	}
@@ -254,21 +281,24 @@ func (h *CompatHandler) saveAgenticGeneratedChapter(novelID int64, chapterNumber
 	}
 	if existing.ID > 0 {
 		return h.services.Chapter.Update(existing.ID, map[string]any{
-			"title":   title,
-			"content": content,
+			"expectedMemoryRevision": expectedRevision,
+			"expectedContentHash":    expectedContentHash,
+			"title":                  title,
+			"content":                content,
 		})
 	}
 	return h.services.Chapter.Create(map[string]any{
-		"novelId":       novelID,
-		"chapterNumber": chapterNumber,
-		"title":         title,
-		"content":       content,
-		"status":        "DRAFT",
-		"orderNum":      chapterNumber,
+		"expectedMemoryRevision": expectedRevision,
+		"novelId":                novelID,
+		"chapterNumber":          chapterNumber,
+		"title":                  title,
+		"content":                content,
+		"status":                 "DRAFT",
+		"orderNum":               chapterNumber,
 	})
 }
 
-func (h *CompatHandler) buildAgenticChapterWritingMessages(novelID int64, chapterNumber int, payload map[string]any) []service.AIMessage {
+func (h *CompatHandler) rawStoryWritingMessages(novelID int64, chapterNumber int, payload map[string]any) []service.AIMessage {
 	novel := h.agenticNovelRow(novelID)
 	if len(novel) == 0 {
 		return nil
@@ -1305,6 +1335,12 @@ func (h *CompatHandler) outlineGenerateStream(c *gin.Context, payload map[string
 		return
 	}
 	if !requireNovelOwner(c, h.services, novelID) {
+		return
+	}
+	basicIdea := firstPayloadText(payload, "basicIdea", "idea", "prompt", "description")
+	if utf8.RuneCountInString(strings.TrimSpace(basicIdea)) > 20000 {
+		writeSSERaw(c, "error", "核心构思字数不能超过20000字")
+		c.Writer.Flush()
 		return
 	}
 	previousOutline := ""

@@ -39,7 +39,11 @@ func Run() error {
 	services.EnsureFoundationAssetsSchema()
 	services.EnsureCharacterProfileStorageSchema()
 	services.EnsureNarrativeLedgerSchema()
+	if err := services.EnsureStoryMemorySchema(); err != nil {
+		return fmt.Errorf("initialize story memory: %w", err)
+	}
 	services.EnsureManagedPromptSeeds()
+	services.EnsureGeneratorSeeds()
 	services.Image.EnsureImageModelSchema()
 	services.Invite.EnsureInviteSchema()
 	router := httpapp.NewRouter(cfg, services)

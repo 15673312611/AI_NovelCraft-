@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAllGenerators, AiGenerator } from '../services/aiGeneratorService';
 import './GeneratorListPage.css';
+import GeneratorTaskModal from '@/components/generators/GeneratorTaskModal';
+import type { GeneratorTask, WorkspaceSession } from '@/utils/generatorWorkspace';
 
 const GeneratorListPage: React.FC = () => {
   const navigate = useNavigate();
@@ -9,6 +11,8 @@ const GeneratorListPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [selectedGenerator, setSelectedGenerator] = useState<AiGenerator | null>(null);
+  const [modalTab, setModalTab] = useState<'create' | 'history'>('create');
 
   useEffect(() => {
     loadGenerators();
@@ -21,16 +25,20 @@ const GeneratorListPage: React.FC = () => {
       const data = await getAllGenerators();
       setGenerators(data);
     } catch (err: any) {
-      console.error('Lỗi khi tải generator:', err);
-      setError(err.message || 'Không thể tải danh sách generator');
+      console.error('工具加载失败:', err);
+      setError(err.message || '暂时无法加载工具列表');
     } finally {
       setLoading(false);
     }
   };
 
   const handleGeneratorClick = (generator: AiGenerator) => {
-    navigate(`/ai-chat?generatorId=${generator.id}`);
+    setModalTab('create');
+    setSelectedGenerator(generator);
   };
+
+  const submitTask = (task: GeneratorTask) => navigate(`/ai-chat?generatorId=${task.generatorId}&task=${task.id}`, { state: { task } });
+  const openHistory = (session: WorkspaceSession) => navigate(`/ai-chat?sessionId=${encodeURIComponent(session.id)}`);
 
   const getVisual = (iconName: string, category: string) => {
     const iconMap: Record<string, { iconClass: string; decoClass: string }> = {
@@ -44,6 +52,14 @@ const GeneratorListPage: React.FC = () => {
       'document-duplicate': { iconClass: 'fa-solid fa-file-lines', decoClass: 'fa-solid fa-align-left' },
       'chat-bubble': { iconClass: 'fa-solid fa-comment-dots', decoClass: 'fa-solid fa-robot' },
       image: { iconClass: 'fa-solid fa-wand-magic-sparkles', decoClass: 'fa-solid fa-image' },
+      'list-ol': { iconClass: 'fa-solid fa-list-ol', decoClass: 'fa-solid fa-diagram-project' },
+      tags: { iconClass: 'fa-solid fa-tags', decoClass: 'fa-solid fa-tag' },
+      globe: { iconClass: 'fa-solid fa-globe', decoClass: 'fa-solid fa-earth-asia' },
+      'table-cells': { iconClass: 'fa-solid fa-table-cells', decoClass: 'fa-solid fa-table-list' },
+      'chart-line': { iconClass: 'fa-solid fa-chart-line', decoClass: 'fa-solid fa-arrow-trend-up' },
+      crosshairs: { iconClass: 'fa-solid fa-crosshairs', decoClass: 'fa-solid fa-bullseye' },
+      'magnifying-glass-chart': { iconClass: 'fa-solid fa-magnifying-glass-chart', decoClass: 'fa-solid fa-magnifying-glass' },
+      'file-chart-column': { iconClass: 'fa-solid fa-file-circle-check', decoClass: 'fa-solid fa-chart-column' },
     };
     const toneMap: Record<string, string> = {
       document: 'purple',
@@ -82,10 +98,11 @@ const GeneratorListPage: React.FC = () => {
             <i className="workshop-magic-icon fa-solid fa-hat-wizard" aria-hidden="true" />
             AI写作工坊
           </h1>
-          <p className="workshop-subtitle">AI赋能创作，从小说构思、正文撰写到商业封面一站式生成</p>
+          <p className="workshop-subtitle">选择工具，填写需求，生成结果后继续打磨。</p>
         </div>
 
-        {/* 快捷进入封面工坊 */}
+        <div className="workshop-quick-actions">
+        <button type="button" className="workshop-history-link" onClick={() => navigate('/ai-chat')}><i className="fa-solid fa-clock-rotate-left" /> 创作记录</button>
         <button
           type="button"
           onClick={() => navigate('/cover-generator')}
@@ -116,6 +133,7 @@ const GeneratorListPage: React.FC = () => {
           <i className="fa-solid fa-wand-magic-sparkles" />
           <span>小说封面工坊</span>
         </button>
+        </div>
       </div>
 
       {/* 分类过滤 */}
@@ -266,12 +284,11 @@ const GeneratorListPage: React.FC = () => {
           {filteredGenerators.map((generator) => {
             const visual = getVisual(generator.icon, generator.category);
             return (
-              <button
+              <article
                 key={generator.id}
-                type="button"
-                className="generator-card"
-                onClick={() => handleGeneratorClick(generator)}
+                className="generator-card generator-tool-card"
               >
+                <button type="button" className="generator-tool-main" onClick={() => handleGeneratorClick(generator)}>
                 <i className={`generator-card-deco ${visual.decoClass}`} aria-hidden="true" />
                 <span className="generator-card-header">
                   <span className={`generator-icon tone-${visual.tone}`}>
@@ -282,16 +299,19 @@ const GeneratorListPage: React.FC = () => {
                   <strong>{generator.name}</strong>
                   <span>{generator.description}</span>
                 </span>
+                </button>
                 <span className="generator-card-footer">
                   <span className={`generator-category-badge ${generator.category}`}>
                     {getCategoryLabel(generator.category)}
                   </span>
+                  <span className="generator-tool-actions"><button type="button" onClick={() => { setModalTab('history'); setSelectedGenerator(generator); }}>历史结果</button><button type="button" onClick={() => handleGeneratorClick(generator)}>开始创作 <i className="fa-solid fa-arrow-right" /></button></span>
                 </span>
-              </button>
+              </article>
             );
           })}
         </div>
       </div>
+      <GeneratorTaskModal open={Boolean(selectedGenerator)} generator={selectedGenerator} initialTab={modalTab} onCancel={() => setSelectedGenerator(null)} onSubmit={submitTask} onOpenHistory={openHistory} />
     </div>
   );
 };

@@ -411,6 +411,10 @@ func (h *TemplateHandler) SetDefault(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "仅官方模板可设置默认"})
 		return
 	}
+	if !tpl.IsActive {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请先启用模板，再设置默认"})
+		return
+	}
 
 	if err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Table("prompt_templates").Where("category = ? AND type = ?", tpl.Category, "official").Update("is_default", false).Error; err != nil {

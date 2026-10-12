@@ -250,6 +250,11 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.GET("/video-scripts/:id/workflow/state", compatHandler.VideoScriptWorkflowState)
 		protected.PUT("/video-scripts/:id/config", compatHandler.VideoScriptAction)
 
+		protected.GET("/novels/:novelId/memory/status", compatHandler.StoryMemoryStatus)
+		protected.POST("/novels/:novelId/memory/rebuild", compatHandler.RebuildStoryMemory)
+		protected.POST("/novels/:novelId/context-preview", compatHandler.StoryContextPreview)
+		protected.POST("/novels/:novelId/continuity-check", compatHandler.StoryContinuityCheck)
+
 		// 叙事状态账本（单章事实审计与连续性状态管理）
 		protected.GET("/agentic/narrative-ledger/:novelId", compatHandler.GetNarrativeLedger)
 		protected.PUT("/agentic/narrative-ledger/:novelId", compatHandler.SaveNarrativeLedger)

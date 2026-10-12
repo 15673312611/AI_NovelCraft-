@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Card, Button, Form, Input, InputNumber, Typography, Space,
@@ -1848,6 +1848,11 @@ const checkSuperOutline = async () => {
     // 防止重复提交
     if (isGenerating || currentTaskId) {
       message.warning('任务正在进行中，请勿重复提交');
+      return;
+    }
+
+    if (values.basicIdea && values.basicIdea.length > 20000) {
+      message.error('核心构思字数不能超过20000字');
       return;
     }
 
@@ -3965,13 +3970,29 @@ const enterWriting = (volume: NovelVolume) => {
           <Form.Item
             name="basicIdea"
             label="基本创作构思"
-            rules={[{ required: true, message: '请输入创作构思' }]}
+            rules={[
+              { required: true, message: '请输入创作构思' },
+              {
+                validator: (_, value) => {
+                  if (value && value.length > 20000) {
+                    return Promise.reject(new Error(`基本创作构思字数不能超过20000字（当前 ${value.length} 字）`));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
           >
             <TextArea
               rows={6}
               placeholder="请详细描述您的小说构思，包括故事背景、主要角色、核心冲突、独特设定等...&#10;&#10;描述越详细，后续当前卷蓝图越精准！"
-              showCount
-              maxLength={2000}
+              showCount={{
+                formatter: ({ count }) => {
+                  if (count > 20000) {
+                    return <span style={{ color: '#ef4444' }}>已超过20000字限制（当前 {count} 字）</span>;
+                  }
+                  return null;
+                },
+              }}
             />
           </Form.Item>
 

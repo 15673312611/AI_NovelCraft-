@@ -113,6 +113,9 @@ admin-go/backend/admin-go/
 *.txt
 !backend-go/internal/service/prompts/*.txt
 
+# Archived miscellaneous files kept outside the active project
+杂物/
+
 # Configuration files with sensitive data
 application.yml
 application-dev.yml

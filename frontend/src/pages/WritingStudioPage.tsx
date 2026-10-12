@@ -1,3 +1,5 @@
+import { readTaskStream } from '@/utils/taskStream'
+import TaskAISettings from '@/components/writing/TaskAISettings'
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { App, Layout, Spin, Modal, List, Button, Tag, Drawer, Progress, Input, InputNumber, Tooltip } from 'antd'
@@ -894,6 +896,7 @@ const WritingStudioPage: React.FC = () => {
   const nextVolumeGenerationRequestRef = useRef(0)
   const generateStreamAbortRef = useRef<AbortController | null>(null)
   const traceRemovalAbortRef = useRef<AbortController | null>(null)
+  const traceSourceRef = useRef<{ id: number; type: string; content: string } | null>(null)
   const reviewStreamAbortRef = useRef<AbortController | null>(null)
   const outlineGenerateIntervalRef = useRef<number | null>(null)
   const outlineGenerateTimeoutRef = useRef<number | null>(null)
@@ -955,8 +958,15 @@ const WritingStudioPage: React.FC = () => {
   const [isRegenerating, setIsRegenerating] = useState(false)
   
   // AI审稿相关状态
+  const [outlineTaskModel, setOutlineTaskModel] = useState('')
+  const [outlineTaskTemplate, setOutlineTaskTemplate] = useState<number>(0)
+  const [traceTaskModel, setTraceTaskModel] = useState('')
+  const [traceTaskTemplate, setTraceTaskTemplate] = useState<number>(0)
+  const [reviewTaskModel, setReviewTaskModel] = useState('')
+  const [reviewTaskTemplate, setReviewTaskTemplate] = useState<number>(0)
   const [reviewDrawerVisible, setReviewDrawerVisible] = useState(false)
   const [reviewResult, setReviewResult] = useState<string>('')
+  const [reviewInput, setReviewInput] = useState('')
   const [isReviewing, setIsReviewing] = useState(false)
   
   // 导出相关状态
@@ -966,6 +976,7 @@ const WritingStudioPage: React.FC = () => {
   // AI消痕相关状态
   const [traceRemovalDrawerVisible, setTraceRemovalDrawerVisible] = useState(false)
   const [processedContent, setProcessedContent] = useState<string>('')
+  const [traceInput, setTraceInput] = useState('')
   const [isRemovingTrace, setIsRemovingTrace] = useState(false)
 
   // 概要相关状态
@@ -3167,6 +3178,10 @@ const WritingStudioPage: React.FC = () => {
           return
         }
 
+        if (normalizedEvent === 'context') {
+          return
+        }
+
         if (normalizedEvent === 'complete') {
           receivedComplete = true
           return
@@ -3452,6 +3467,7 @@ const WritingStudioPage: React.FC = () => {
   }
 
   const handleSendAIRequest = async (skipPlanningCheck?: boolean | React.MouseEvent) => {
+    if (isSaving) { message.warning('请等待正文保存完成后再生成'); return }
     if (!selectedChapter && !selectedDocument) {
       message.warning('请选择要编辑的内容')
       return
@@ -3720,7 +3736,7 @@ const WritingStudioPage: React.FC = () => {
     // 只有内容真正改变时才触发自动保存
     const hasContent = editingType === 'chapter' ? selectedChapter : selectedDocument
     if (hasContent && prevContent !== content && prevContent !== undefined) {
-      setIsSaving(false)
+      setIsSaving(true)
       
       // 设置1秒后自动保存
       const timer = window.setTimeout(async () => {
@@ -3801,11 +3817,8 @@ const WritingStudioPage: React.FC = () => {
   // AI消痕处理 - 第一次点击打开抽屉
   const handleRemoveAITrace = () => {
     const currentContent = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
-    
-    if (!currentContent) {
-      message.warning('请先编辑内容后再进行AI消痕')
-      return
-    }
+    if (isRemovingTrace) { setTraceRemovalDrawerVisible(true); return }
+    setTraceInput(currentContent || '')
     
     if (!checkAIConfig()) {
       message.error(AI_CONFIG_ERROR_MESSAGE)
@@ -3820,14 +3833,16 @@ const WritingStudioPage: React.FC = () => {
   
   // 执行AI消痕的实际逻辑
   const executeRemoveAITrace = async () => {
-    const currentContent = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
+    if (isRemovingTrace) return
+    const currentContent = traceInput
     
-    if (!currentContent) {
-      message.warning('请先编辑内容后再进行AI消痕')
+    if (!currentContent.trim()) {
+      message.warning('请粘贴需要消痕的文本')
       return
     }
     const controller = new AbortController()
     traceRemovalAbortRef.current = controller
+    traceSourceRef.current = { id: Number(editingType === 'chapter' ? selectedChapter?.id : selectedDocument?.id), type: editingType, content: (editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content) || '' }
 
     try {
       setIsRemovingTrace(true)
@@ -3838,7 +3853,9 @@ const WritingStudioPage: React.FC = () => {
       // 直接传递内容，后端使用系统配置的AI模型
       const requestBody = {
         content: currentContent,
-        model: selectedModel // 可选：传递选中的模型ID
+        ...(editingType === 'chapter' ? { novelId: novelIdNumber, chapterNumber: selectedChapter?.chapterNumber, promptTemplateId: writingStyleId, referenceFileIds: selectedReferenceIds, linkedDocumentIds: selectedLinkedIds } : {}),
+        model: traceTaskModel || selectedModel,
+        taskPromptTemplateId: traceTaskTemplate
       }
 
       const response = await fetch('/api/ai/remove-trace-stream', {
@@ -3858,79 +3875,12 @@ const WritingStudioPage: React.FC = () => {
         throw new Error(errorMessage)
       }
       
-      const reader = response.body?.getReader()
-      const decoder = new TextDecoder()
-      
-      if (!reader) {
-        throw new Error('无法获取响应流')
-      }
-      
-      message.info('开始AI消痕处理...')
-      
-      let buffer = ''
-      let accumulated = ''
-      const progressRegex = /(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/i
-      
-      while (true) {
-        const { done, value } = await reader.read()
-        
-        if (done) {
-          setIsRemovingTrace(false)
-          message.success('AI消痕完成')
-          break
-        }
-        
-        const chunk = decoder.decode(value, { stream: true })
-        buffer += chunk
-        
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        
-        for (const line of lines) {
-          if (line.startsWith('data:')) {
-            const data = line.startsWith('data: ') ? line.slice(6) : line.slice(5)
-            
-            if (data === '[DONE]') {
-              continue
-            }
-            
-            try {
-              const parsed = JSON.parse(data)
-              let contentToAdd = ''
-              
-              if (typeof parsed === 'string' || typeof parsed === 'number') {
-                contentToAdd = String(parsed)
-              } else if (Array.isArray(parsed)) {
-                contentToAdd = parsed
-                  .map((v) => (typeof v === 'string' || typeof v === 'number') ? String(v) : '')
-                  .join('')
-              } else if (parsed && typeof parsed === 'object') {
-                if (parsed.content) {
-                  contentToAdd = String(parsed.content)
-                } else if (parsed.delta) {
-                  contentToAdd = String(parsed.delta)
-                } else if (parsed.text) {
-                  contentToAdd = String(parsed.text)
-                }
-              }
-              
-              if (contentToAdd && !progressRegex.test(contentToAdd)) {
-                accumulated += contentToAdd
-                const sanitized = accumulated.replace(progressRegex, '')
-                setProcessedContent(safeFormatStreamOutput(sanitized))
-              }
-            } catch (e) {
-              if (data && data !== '[DONE]' && !progressRegex.test(data)) {
-                accumulated += data
-                const sanitized = accumulated.replace(progressRegex, '')
-                setProcessedContent(safeFormatStreamOutput(sanitized))
-              }
-            }
-          }
-        }
-      }
+      await readTaskStream(response, content => setProcessedContent(content))
+      setIsRemovingTrace(false)
+      message.success('AI消痕完成')
     } catch (error: any) {
       console.error('AI消痕失败:', error)
+      setProcessedContent('')
       setIsRemovingTrace(false)
       if (error?.name !== 'AbortError') {
         message.error(formatAIErrorMessage(error))
@@ -3945,11 +3895,8 @@ const WritingStudioPage: React.FC = () => {
   // AI审稿处理 - 第一次点击打开弹窗
   const handleReviewManuscript = () => {
     const currentContent = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
-    
-    if (!currentContent) {
-      message.warning('请先编辑内容后再审稿')
-      return
-    }
+    if (isReviewing) { setReviewDrawerVisible(true); return }
+    setReviewInput(currentContent || '')
     
     // 第一次点击：打开弹窗，不请求接口
     setReviewResult('')
@@ -3959,10 +3906,11 @@ const WritingStudioPage: React.FC = () => {
   
   // 执行AI审稿的实际逻辑
   const executeReviewManuscript = async () => {
-    const currentContent = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
+    if (isReviewing) return
+    const currentContent = reviewInput
     
-    if (!currentContent) {
-      message.warning('请先编辑内容后再审稿')
+    if (!currentContent.trim()) {
+      message.warning('请粘贴需要审稿的文本')
       return
     }
     
@@ -3977,7 +3925,9 @@ const WritingStudioPage: React.FC = () => {
       // 直接传递内容，后端使用系统配置的AI模型
       const requestBody = {
         content: currentContent,
-        model: selectedModel // 可选：传递选中的模型ID
+        ...(editingType === 'chapter' ? { novelId: novelIdNumber, chapterNumber: selectedChapter?.chapterNumber, promptTemplateId: writingStyleId, referenceFileIds: selectedReferenceIds, linkedDocumentIds: selectedLinkedIds } : {}),
+        model: reviewTaskModel || selectedModel,
+        taskPromptTemplateId: reviewTaskTemplate
       }
 
       const response = await fetch('/api/ai/review-manuscript-stream', {
@@ -3997,68 +3947,9 @@ const WritingStudioPage: React.FC = () => {
         throw new Error(errorMessage)
       }
       
-      const reader = response.body?.getReader()
-      const decoder = new TextDecoder()
-      
-      if (!reader) {
-        throw new Error('无法获取响应流')
-      }
-      
-      message.info('开始AI审稿...')
-      
-      let buffer = ''
-      let accumulated = ''
-      
-      while (true) {
-        const { done, value } = await reader.read()
-        
-        if (done) {
-          setIsReviewing(false)
-          message.success('AI审稿完成')
-          break
-        }
-        
-        const chunk = decoder.decode(value, { stream: true })
-        buffer += chunk
-        
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-        
-        for (const line of lines) {
-          if (line.startsWith('data:')) {
-            const data = line.startsWith('data: ') ? line.slice(6) : line.slice(5)
-            
-            if (data === '[DONE]') {
-              continue
-            }
-            
-            try {
-              const parsed = JSON.parse(data)
-              let contentToAdd = ''
-              
-              if (typeof parsed === 'string' || typeof parsed === 'number') {
-                contentToAdd = String(parsed)
-              } else if (Array.isArray(parsed)) {
-                contentToAdd = parsed
-                  .map((v) => (typeof v === 'string' || typeof v === 'number') ? String(v) : '')
-                  .join('')
-              } else if (parsed && typeof parsed === 'object' && parsed.content) {
-                contentToAdd = String(parsed.content)
-              }
-              
-              if (contentToAdd) {
-                accumulated += contentToAdd
-                setReviewResult(safeFormatStreamOutput(accumulated))
-              }
-            } catch (e) {
-              if (data && data !== '[DONE]') {
-                accumulated += data
-                setReviewResult(safeFormatStreamOutput(accumulated))
-              }
-            }
-          }
-        }
-      }
+      await readTaskStream(response, content => setReviewResult(content))
+      setIsReviewing(false)
+      message.success('AI审稿完成')
     } catch (error: any) {
       console.error('AI审稿失败:', error)
       setIsReviewing(false)
@@ -4070,6 +3961,22 @@ const WritingStudioPage: React.FC = () => {
         reviewStreamAbortRef.current = null
       }
     }
+  }
+
+  const handleStopReviewManuscript = () => {
+    if (reviewStreamAbortRef.current) {
+      reviewStreamAbortRef.current.abort()
+      reviewStreamAbortRef.current = null
+    }
+    setIsReviewing(false)
+  }
+
+  const handleStopRemoveAITrace = () => {
+    if (traceRemovalAbortRef.current) {
+      traceRemovalAbortRef.current.abort()
+      traceRemovalAbortRef.current = null
+    }
+    setIsRemovingTrace(false)
   }
 
   // 处理章纲生成
@@ -4173,8 +4080,9 @@ const WritingStudioPage: React.FC = () => {
         const result = await generateVolumeChapterOutlines(
           currentTargetVolumeId,
           remaining,
-          selectedModel,
-          outlineGenerationRequirement
+          outlineTaskModel || selectedModel,
+          outlineGenerationRequirement,
+          outlineTaskTemplate
         )
 
         const generatedCount = Math.max(0, Number(result.count ?? 0))
@@ -4533,8 +4441,9 @@ const WritingStudioPage: React.FC = () => {
         volumeId,
         fromChapter,
         toChapter,
-        selectedModel,
-        outlineGenerationRequirement
+        outlineTaskModel || selectedModel,
+        outlineGenerationRequirement,
+        outlineTaskTemplate
       )
       const actualStart = result.batchStartInVolume ?? fromChapter
       const actualEnd = result.batchEndInVolume ?? toChapter
@@ -5005,30 +4914,6 @@ const WritingStudioPage: React.FC = () => {
     : outlineReminderInfo?.currentChapterInVolume
     ? `当前进度 第 ${outlineReminderInfo.currentChapterInVolume} 章`
     : '当前进度待定'
-  const outlineGenerationHint = useMemo(() => {
-    if (!planningVolume) {
-      return '若本次生成数量超出当前卷剩余范围，系统会停止在当前卷边界，并提示先生成下一卷蓝图。'
-    }
-
-    const totalChapters = resolveTotalChaptersInVolume(planningVolume)
-    const lastOutlineChapter = sortedOutlineList.reduce((max, item) => {
-      const civ = Number(item.chapterInVolume ?? 0)
-      return civ > max ? civ : max
-    }, 0)
-    const nextChapter = Math.max(1, lastOutlineChapter + 1)
-
-    if (!totalChapters || nextChapter > totalChapters) {
-      return '当前卷已经结束，需要先生成下一卷蓝图后再继续写。'
-    }
-
-    const remainingInCurrentVolume = totalChapters - nextChapter + 1
-    if (outlineBatchSize > remainingInCurrentVolume) {
-      return `当前卷只剩 ${remainingInCurrentVolume} 章可生成；超出部分不会自动切换，需要生成下一卷蓝图后继续。`
-    }
-
-    return '若本次生成数量超出当前卷剩余范围，系统会停止在当前卷边界，并提示先生成下一卷蓝图。'
-  }, [planningVolume, sortedOutlineList, outlineBatchSize])
-
   const visibleAgentRuns = useMemo(() => {
     if (agentThreadRunIds === null) {
       return agentRuns
@@ -5266,6 +5151,10 @@ const WritingStudioPage: React.FC = () => {
           </div>
         )}
         <EditorPanel
+          storyNovelId={editingType === 'chapter' ? novelIdNumber : undefined}
+          storyPromptTemplateId={writingStyleId ?? undefined}
+          storyReferenceIds={selectedReferenceIds}
+          storyDocumentIds={selectedLinkedIds}
           document={
             editingType === 'chapter' && selectedChapter
               ? {
@@ -5726,13 +5615,6 @@ const WritingStudioPage: React.FC = () => {
             </div>
           </div>
 
-          <div className={`vpm-tip ${profileReady ? 'ready' : 'warn'}`}>
-            <span className="vpm-tip-dot" />
-            {profileReady
-              ? '已生成人设，细纲与正文生成都会自动引用本卷人设作为上下文。'
-              : '建议先生成本卷人设，细纲与正文生成都会引用人设作为上下文，剧情一致性更好。'}
-          </div>
-
           <div className="vpm-body">
             <div className="vpm-panel">
               <div className="vpm-panel-header">
@@ -5829,7 +5711,6 @@ const WritingStudioPage: React.FC = () => {
                 ) : (
                   <div className="vpm-empty">
                     <div className="vpm-empty-title">暂无人设</div>
-                    <div className="vpm-empty-desc">生成本卷人设后，细纲和正文生成都会引用角色设定。</div>
                     <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
                       <Button
                         type="primary"
@@ -5931,9 +5812,6 @@ const WritingStudioPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="vpm-panel-hint">
-                {profileReady ? '细纲和正文生成都会自动引用本卷人设作为上下文。' : '建议先生成人设，再生成细纲或正文。'}
-              </div>
 
               <div className="vpm-panel-content">
                 {isGeneratingOutline && (
@@ -6385,6 +6263,8 @@ const WritingStudioPage: React.FC = () => {
       <Modal
         title="重新生成细纲"
         open={regenModalVisible}
+        width={560}
+        className="vpm-generation-config-modal"
         onCancel={() => setRegenModalVisible(false)}
         centered
         zIndex={VOLUME_PLANNING_REGEN_MODAL_Z_INDEX}
@@ -6423,11 +6303,13 @@ const WritingStudioPage: React.FC = () => {
             />
             <span style={{ fontSize: 13, color: '#334155' }}>章</span>
           </div>
+          <div className="vpm-ai-settings-card" style={{ marginTop: 24 }}>
+            <TaskAISettings category="chapter_outline" model={outlineTaskModel} templateId={outlineTaskTemplate} onModelChange={setOutlineTaskModel} onTemplateChange={value => setOutlineTaskTemplate(value || 0)} disabled={isRegenerating} hideDescription />
+          </div>
           <div className="vpm-requirement-card" style={{ marginTop: 16, marginBottom: 0 }}>
             <div className="vpm-requirement-head">
               <div>
-                <div className="vpm-requirement-title">重新生成要求</div>
-                <div className="vpm-requirement-desc">可选，本次重新生成会参考这里的要求。</div>
+                <div className="vpm-requirement-title">生成要求 <span className="outline-config-optional">选填</span></div>
               </div>
               {outlineGenerationRequirement.trim() ? (
                 <button
@@ -6446,11 +6328,8 @@ const WritingStudioPage: React.FC = () => {
               onChange={(e) => setOutlineGenerationRequirement(e.target.value)}
               rows={4}
               disabled={isRegenerating}
-              placeholder="例如：把这一段节奏再压紧一些；减少解释，多用冲突推动；这一批重点强化反派压迫感。"
+              placeholder="例如：减少解释，用冲突推动情节"
             />
-          </div>
-          <div style={{ marginTop: 12, fontSize: 12, color: '#94a3b8' }}>
-            将重新生成第 {regenFrom} - {regenTo} 章共 {regenTo - regenFrom + 1} 个细纲，会携带前序细纲、人设和当前填写的生成要求作为上下文。
           </div>
         </div>
       </Modal>
@@ -6735,895 +6614,303 @@ const WritingStudioPage: React.FC = () => {
         </div>
       </Drawer>
 
-      {/* AI审稿抽屉 - 大厂级极简高级设计 */}
       <Drawer
+        title={
+          <div className="studio-task-drawer-title">
+            <span className="studio-task-title-badge review">审</span>
+            <span className="studio-task-title-text">AI 审稿</span>
+          </div>
+        }
         open={reviewDrawerVisible}
         onClose={() => setReviewDrawerVisible(false)}
-        width={680}
-        placement="right"
-        closable={false}
-        mask={false}
-        headerStyle={{ display: 'none' }}
+        width="min(740px, 94vw)"
+        className="studio-task-drawer"
         bodyStyle={{ padding: 0, overflow: 'hidden' }}
-        style={{ 
-          boxShadow: '-1px 0 0 0 rgba(0,0,0,0.04), -16px 0 48px -12px rgba(0,0,0,0.12)',
-        }}
       >
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          background: '#ffffff',
-          position: 'relative'
-        }}>
-          {/* 顶部导航栏 */}
-          <div style={{
-            padding: '20px 24px',
-            borderBottom: '1px solid rgba(0,0,0,0.06)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexShrink: 0,
-            background: '#fff'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: '#000',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: '16px'
-              }}>
-                <span style={{ filter: 'brightness(10)' }}>📝</span>
-              </div>
-              <div>
-                <div style={{ 
-                  fontSize: '15px', 
-                  fontWeight: 600, 
-                  color: '#0a0a0a',
-                  letterSpacing: '-0.3px'
-                }}>
-                  AI 审稿
-                </div>
-                <div style={{ 
-                  fontSize: '12px', 
-                  color: '#737373', 
-                  marginTop: '1px',
-                  fontWeight: 400
-                }}>
-                  智能分析内容质量
-                </div>
-              </div>
+        {!isReviewing && !reviewResult ? (
+          <div className="studio-task-shell">
+            <div className="studio-task-header-bar">
+              <TaskAISettings
+                category="review"
+                model={reviewTaskModel || selectedModel}
+                templateId={reviewTaskTemplate}
+                onModelChange={setReviewTaskModel}
+                onTemplateChange={value => setReviewTaskTemplate(value || 0)}
+                disabled={isReviewing}
+                hideDescription
+              />
             </div>
-
-            <button
-              onClick={() => setReviewDrawerVisible(false)}
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '50%',
-                border: 'none',
-                background: 'transparent',
-                color: '#a3a3a3',
-                fontSize: '18px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'all 0.15s ease'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = '#f5f5f5';
-                e.currentTarget.style.color = '#525252';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = '#a3a3a3';
-              }}
-            >
-              ×
-            </button>
-          </div>
-
-          {/* 主内容区域 */}
-          <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '24px 20px',
-            display: 'flex',
-            flexDirection: 'column',
-            background: '#f0fdf4'
-          }}>
-            {isReviewing ? (
-              /* ===== 流式输出状态：实时显示审稿内容 ===== */
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {/* 状态标签栏 */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0 4px'
-                }}>
-                  <div style={{ 
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px'
-                  }}>
-                    {/* 加载动画：内联小圆环 */}
-                    <div style={{ position: 'relative', width: '14px', height: '14px' }}>
-                      <div style={{
-                        position: 'absolute',
-                        inset: 0,
-                        borderRadius: '50%',
-                        border: '2px solid transparent',
-                        borderTopColor: '#16a34a',
-                        animation: 'spin 0.6s linear infinite'
-                      }} />
-                    </div>
-                    <span style={{ 
-                      fontSize: '13px', 
-                      fontWeight: 500, 
-                      color: '#166534'
-                    }}>
-                      正在分析
-                    </span>
-                  </div>
-                  <span style={{ 
-                    fontSize: '12px', 
-                    color: '#6b7280',
-                    fontFamily: 'SF Mono, Monaco, monospace'
-                  }}>
-                    {reviewResult.length.toLocaleString()} 字符
+            <div className="studio-task-input-card">
+              <div className="studio-task-input-meta">
+                <span className="studio-task-input-heading">待审稿文本</span>
+                <div className="studio-task-meta-tools">
+                  <span className="studio-task-wordcount">
+                    {reviewInput ? `${reviewInput.length} 字` : '0 字'}
                   </span>
-                </div>
-                
-                {/* 流式输出内容卡片 */}
-                <div style={{
-                  flex: 1,
-                  background: '#ffffff',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(22, 163, 74, 0.15)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column'
-                }}>
-                  <div style={{
-                    flex: 1,
-                    padding: '20px 24px',
-                    overflowY: 'auto'
-                  }}>
-                    <MarkdownRenderer content={reviewResult || '等待 AI 响应...'} />
-                  </div>
+                  {reviewInput && (
+                    <Button
+                      type="link"
+                      size="small"
+                      className="studio-task-clear-btn"
+                      onClick={() => setReviewInput('')}
+                      disabled={isReviewing}
+                    >
+                      清空
+                    </Button>
+                  )}
                 </div>
               </div>
-            ) : reviewResult ? (
-              /* ===== 结果展示：Markdown渲染 ===== */
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {/* 状态标签栏 */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0 4px'
-                }}>
-                  <div style={{ 
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px'
-                  }}>
-                    <div style={{
-                      width: '6px',
-                      height: '6px',
-                      borderRadius: '50%',
-                      background: '#22c55e'
-                    }} />
-                    <span style={{ 
-                      fontSize: '13px', 
-                      fontWeight: 500, 
-                      color: '#166534'
-                    }}>
-                      分析完成
-                    </span>
-                  </div>
-                  <span style={{ 
-                    fontSize: '12px', 
-                    color: '#6b7280',
-                    fontFamily: 'SF Mono, Monaco, monospace'
-                  }}>
-                    {reviewResult.length.toLocaleString()} 字符
-                  </span>
-                </div>
-                
-                {/* 结果内容卡片 - 使用MarkdownRenderer */}
-                <div style={{
-                  flex: 1,
-                  background: '#ffffff',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(22, 163, 74, 0.15)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column'
-                }}>
-                  <div style={{
-                    flex: 1,
-                    padding: '20px 24px',
-                    overflowY: 'auto'
-                  }}>
-                    <MarkdownRenderer content={reviewResult} />
-                  </div>
-                </div>
+              <div className="studio-task-textarea-wrap">
+                <Input.TextArea
+                  className="studio-task-textarea"
+                  value={reviewInput}
+                  onChange={event => setReviewInput(event.target.value)}
+                  placeholder="粘贴需要审稿的正文内容…"
+                />
               </div>
-            ) : (
-              /* ===== 初始状态：引导用户操作 ===== */
-              <div style={{
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '40px 20px'
-              }}>
-                <div style={{ 
-                  width: '72px', 
-                  height: '72px', 
-                  borderRadius: '20px',
-                  background: '#fff',
-                  border: '1px solid rgba(0,0,0,0.08)',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginBottom: '24px'
-                }}>
-                  <span style={{ fontSize: '28px' }}>📝</span>
-                </div>
-                
-                <div style={{ 
-                  fontSize: '16px', 
-                  fontWeight: 600, 
-                  color: '#171717', 
-                  marginBottom: '8px',
-                  letterSpacing: '-0.3px'
-                }}>
-                  准备审稿
-                </div>
-                <div style={{ 
-                  fontSize: '14px', 
-                  color: '#737373', 
-                  textAlign: 'center', 
-                  maxWidth: '280px', 
-                  lineHeight: '1.6', 
-                  marginBottom: '32px'
-                }}>
-                  AI 将从多个维度分析您的内容，提供专业的改进建议
-                </div>
-                
-                <button
-                  onClick={executeReviewManuscript}
-                  style={{
-                    padding: '12px 24px',
-                    border: 'none',
-                    borderRadius: '8px',
-                    background: '#171717',
-                    color: '#fff',
-                    cursor: 'pointer',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    transition: 'all 0.15s ease',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = '#404040';
-                    e.currentTarget.style.transform = 'translateY(-1px)';
-                    e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = '#171717';
-                    e.currentTarget.style.transform = 'translateY(0)';
-                    e.currentTarget.style.boxShadow = '0 1px 2px rgba(0,0,0,0.1)';
-                  }}
-                >
-                  开始审稿
-                </button>
-              </div>
-            )}
+            </div>
+            <div className="studio-task-footer-bar">
+              <Button
+                type="primary"
+                size="large"
+                className="studio-task-primary-btn"
+                onClick={executeReviewManuscript}
+                disabled={!reviewInput.trim() || isReviewing}
+                loading={isReviewing}
+              >
+                开始审稿
+              </Button>
+            </div>
           </div>
-
-          {/* 底部操作栏 */}
-          {reviewResult && (
-            <div style={{
-              padding: '16px 28px',
-              background: '#fff',
-              borderTop: '1px solid rgba(0,0,0,0.06)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexShrink: 0
-            }}>
-              {/* 左侧：辅助操作 */}
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(reviewResult);
-                  message.success('已复制到剪贴板');
-                }}
-                style={{
-                  padding: '8px 14px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: '#525252',
-                  fontWeight: 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = '#f5f5f5';
-                  e.currentTarget.style.color = '#171717';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = 'transparent';
-                  e.currentTarget.style.color = '#525252';
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                复制
-              </button>
-              
-              {/* 右侧：主操作 */}
-              <button
-                onClick={() => setReviewDrawerVisible(false)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  background: '#171717',
-                  color: '#fff',
-                  fontWeight: 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = '#404040';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = '#171717';
-                }}
-              >
-                完成
-              </button>
+        ) : (
+          <div className="studio-task-output-shell">
+            <div className="studio-task-output-bar">
+              <div className="studio-task-status-info">
+                <span className="studio-task-output-badge">审稿意见</span>
+                {isReviewing ? (
+                  <span className="studio-task-live-tag">
+                    <i /> 实时审稿生成中...
+                  </span>
+                ) : (
+                  reviewResult && (
+                    <span className="studio-task-count-tag">
+                      {reviewResult.length} 字
+                    </span>
+                  )
+                )}
+              </div>
+              <div className="studio-task-output-actions">
+                {isReviewing && (
+                  <Button
+                    danger
+                    size="middle"
+                    onClick={handleStopReviewManuscript}
+                  >
+                    停止生成
+                  </Button>
+                )}
+                {!isReviewing && (
+                  <Button
+                    type="default"
+                    size="middle"
+                    onClick={() => setReviewResult('')}
+                  >
+                    重新审稿
+                  </Button>
+                )}
+                {reviewResult && (
+                  <Button
+                    type="primary"
+                    size="middle"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(reviewResult)
+                        .then(() => message.success('已复制审稿结果'))
+                        .catch(() => message.error('复制失败'))
+                    }
+                  >
+                    复制结果
+                  </Button>
+                )}
+              </div>
             </div>
-          )}
-          
-          {/* 未处理时的底部栏 */}
-          {!reviewResult && !isReviewing && (
-            <div style={{
-              padding: '16px 28px',
-              background: '#fff',
-              borderTop: '1px solid rgba(0,0,0,0.06)',
-              display: 'flex',
-              justifyContent: 'flex-end',
-              flexShrink: 0
-            }}>
-              <button
-                onClick={() => setReviewDrawerVisible(false)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '6px',
-                  border: '1px solid rgba(0,0,0,0.15)',
-                  background: '#fff',
-                  color: '#525252',
-                  fontWeight: 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = 'rgba(0,0,0,0.3)';
-                  e.currentTarget.style.color = '#171717';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = 'rgba(0,0,0,0.15)';
-                  e.currentTarget.style.color = '#525252';
-                }}
-              >
-                关闭
-              </button>
+            <div className="studio-task-output-body">
+              {reviewResult ? (
+                <div className="studio-task-markdown">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{reviewResult}</ReactMarkdown>
+                  {isReviewing && <span className="studio-task-cursor" />}
+                </div>
+              ) : (
+                <div className="studio-task-loading-state">
+                  <div className="studio-task-thinking-icon"><Spin /></div>
+                  <strong>正在思考，准备审稿意见</strong>
+                  <p>模型正在阅读正文，分析剧情、人物和表达。首段结果返回后会实时展示。</p>
+                  <div className="studio-task-skeleton" aria-hidden="true"><i /><i /><i /></div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </Drawer>
-      
-      {/* AI消痕抽屉 - 大厂级极简高级设计 */}
       <Drawer
+        title={
+          <div className="studio-task-drawer-title">
+            <span className="studio-task-title-badge trace">痕</span>
+            <span className="studio-task-title-text">AI 消痕</span>
+          </div>
+        }
         open={traceRemovalDrawerVisible}
         onClose={() => setTraceRemovalDrawerVisible(false)}
-        width={680}
-        placement="right"
-        closable={false}
-        mask={false}
-        headerStyle={{ display: 'none' }}
+        width="min(740px, 94vw)"
+        className="studio-task-drawer"
         bodyStyle={{ padding: 0, overflow: 'hidden' }}
-        style={{ 
-          boxShadow: '-1px 0 0 0 rgba(0,0,0,0.04), -16px 0 48px -12px rgba(0,0,0,0.12)',
-        }}
       >
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          background: '#ffffff',
-          position: 'relative'
-        }}>
-          {/* 
-            ========== 顶部导航栏 ==========
-            设计理念：参考 Linear/Notion 的极简导航
-            - 纯白背景 + 极细分割线，干净利落
-            - 去掉花哨的渐变，用留白和字重建立层次
-            - 关闭按钮使用 ghost 风格，不抢视觉焦点
-          */}
-          <div style={{
-            padding: '20px 24px',
-            borderBottom: '1px solid rgba(0,0,0,0.06)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexShrink: 0,
-            background: '#fff'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              {/* 图标：使用微妙的背景而非强烈渐变 */}
-              <div style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: '#000',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: '16px'
-              }}>
-                <span style={{ filter: 'brightness(10)' }}>✦</span>
+        {!isRemovingTrace && !processedContent ? (
+          <div className="studio-task-shell">
+            <div className="studio-task-header-bar">
+              <TaskAISettings
+                category="remove"
+                model={traceTaskModel || selectedModel}
+                templateId={traceTaskTemplate}
+                onModelChange={setTraceTaskModel}
+                onTemplateChange={value => setTraceTaskTemplate(value || 0)}
+                disabled={isRemovingTrace}
+                hideDescription
+              />
+            </div>
+            <div className="studio-task-input-card">
+              <div className="studio-task-input-meta">
+                <span className="studio-task-input-heading">待消痕文本</span>
+                <div className="studio-task-meta-tools">
+                  <span className="studio-task-wordcount">
+                    {traceInput ? `${traceInput.length} 字` : '0 字'}
+                  </span>
+                  {traceInput && (
+                    <Button
+                      type="link"
+                      size="small"
+                      className="studio-task-clear-btn"
+                      onClick={() => setTraceInput('')}
+                      disabled={isRemovingTrace}
+                    >
+                      清空
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div>
-                <div style={{ 
-                  fontSize: '15px', 
-                  fontWeight: 600, 
-                  color: '#0a0a0a',
-                  letterSpacing: '-0.3px'
-                }}>
-                  AI 消痕
-                </div>
-                <div style={{ 
-                  fontSize: '12px', 
-                  color: '#737373', 
-                  marginTop: '1px',
-                  fontWeight: 400
-                }}>
-                  智能优化文本自然度
-                </div>
+              <div className="studio-task-textarea-wrap">
+                <Input.TextArea
+                  className="studio-task-textarea"
+                  value={traceInput}
+                  onChange={event => setTraceInput(event.target.value)}
+                  placeholder="粘贴需要消痕的正文内容…"
+                />
               </div>
             </div>
-
-            {/* 关闭按钮：极简圆形 */}
-            <button
-              onClick={() => setTraceRemovalDrawerVisible(false)}
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '50%',
-                border: 'none',
-                background: 'transparent',
-                color: '#a3a3a3',
-                fontSize: '18px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'all 0.15s ease'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = '#f5f5f5';
-                e.currentTarget.style.color = '#525252';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = '#a3a3a3';
-              }}
-            >
-              ×
-            </button>
-          </div>
-
-          {/* 
-            ========== 主内容区域 ==========
-            设计理念：
-            - 大量留白，让内容有呼吸感
-            - 使用卡片承载内容，但卡片本身极简
-            - 状态切换使用优雅的过渡
-          */}
-          <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '24px 20px',
-            display: 'flex',
-            flexDirection: 'column',
-            background: '#f0fdf4'
-          }}>
-            {isRemovingTrace ? (
-              /* ===== 流式输出状态：实时显示处理内容 ===== */
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {/* 状态标签栏 */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0 4px'
-                }}>
-                  <div style={{ 
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px'
-                  }}>
-                    {/* 加载动画：内联小圆环 */}
-                    <div style={{ position: 'relative', width: '14px', height: '14px' }}>
-                      <div style={{
-                        position: 'absolute',
-                        inset: 0,
-                        borderRadius: '50%',
-                        border: '2px solid transparent',
-                        borderTopColor: '#16a34a',
-                        animation: 'spin 0.6s linear infinite'
-                      }} />
-                    </div>
-                    <span style={{ 
-                      fontSize: '13px', 
-                      fontWeight: 500, 
-                      color: '#166534'
-                    }}>
-                      正在处理
-                    </span>
-                  </div>
-                  <span style={{ 
-                    fontSize: '12px', 
-                    color: '#6b7280',
-                    fontFamily: 'SF Mono, Monaco, monospace'
-                  }}>
-                    {processedContent.length.toLocaleString()} 字符
-                  </span>
-                </div>
-                
-                {/* 流式输出内容卡片 */}
-                <div style={{
-                  flex: 1,
-                  background: '#ffffff',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(22, 163, 74, 0.15)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column'
-                }}>
-                  <div style={{
-                    flex: 1,
-                    padding: '20px 24px',
-                    fontSize: '14px',
-                    lineHeight: '1.75',
-                    color: '#262626',
-                    whiteSpace: 'pre-wrap',
-                    overflowY: 'auto',
-                    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
-                  }}>
-                    {processedContent || '等待 AI 响应...'}
-                  </div>
-                </div>
-              </div>
-            ) : processedContent ? (
-              /* ===== 结果展示：清晰的信息层级 ===== */
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {/* 状态标签栏 */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0 4px'
-                }}>
-                  <div style={{ 
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px'
-                  }}>
-                    <div style={{
-                      width: '6px',
-                      height: '6px',
-                      borderRadius: '50%',
-                      background: '#22c55e'
-                    }} />
-                    <span style={{ 
-                      fontSize: '13px', 
-                      fontWeight: 500, 
-                      color: '#166534'
-                    }}>
-                      处理完成
-                    </span>
-                  </div>
-                  <span style={{ 
-                    fontSize: '12px', 
-                    color: '#6b7280',
-                    fontFamily: 'SF Mono, Monaco, monospace'
-                  }}>
-                    {processedContent.length.toLocaleString()} 字符
-                  </span>
-                </div>
-                
-                {/* 结果内容卡片 */}
-                <div style={{
-                  flex: 1,
-                  background: '#ffffff',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(22, 163, 74, 0.15)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column'
-                }}>
-                  <div style={{
-                    flex: 1,
-                    padding: '20px 24px',
-                    fontSize: '14px',
-                    lineHeight: '1.75',
-                    color: '#262626',
-                    whiteSpace: 'pre-wrap',
-                    overflowY: 'auto',
-                    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
-                  }}>
-                    {processedContent}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* ===== 初始状态：引导用户操作 ===== */
-              <div style={{
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '40px 20px'
-              }}>
-                {/* 图标：使用简洁的线性图标风格 */}
-                <div style={{ 
-                  width: '72px', 
-                  height: '72px', 
-                  borderRadius: '20px',
-                  background: '#fff',
-                  border: '1px solid rgba(0,0,0,0.08)',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginBottom: '24px'
-                }}>
-                  <span style={{ fontSize: '28px' }}>✦</span>
-                </div>
-                
-                <div style={{ 
-                  fontSize: '16px', 
-                  fontWeight: 600, 
-                  color: '#171717', 
-                  marginBottom: '8px',
-                  letterSpacing: '-0.3px'
-                }}>
-                  准备优化
-                </div>
-                <div style={{ 
-                  fontSize: '14px', 
-                  color: '#737373', 
-                  textAlign: 'center', 
-                  maxWidth: '280px', 
-                  lineHeight: '1.6', 
-                  marginBottom: '32px'
-                }}>
-                  AI 将分析并优化您的文本，去除机械感，使表达更加自然流畅
-                </div>
-                
-                {/* 主操作按钮：参考 Vercel 的黑色按钮风格 */}
-                <button
-                  onClick={executeRemoveAITrace}
-                  style={{
-                    padding: '12px 24px',
-                    border: 'none',
-                    borderRadius: '8px',
-                    background: '#171717',
-                    color: '#fff',
-                    cursor: 'pointer',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    transition: 'all 0.15s ease',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = '#404040';
-                    e.currentTarget.style.transform = 'translateY(-1px)';
-                    e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = '#171717';
-                    e.currentTarget.style.transform = 'translateY(0)';
-                    e.currentTarget.style.boxShadow = '0 1px 2px rgba(0,0,0,0.1)';
-                  }}
-                >
-                  开始消痕
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* 
-            ========== 底部操作栏 ==========
-            设计理念：
-            - 固定在底部，不随内容滚动
-            - 按钮使用明确的主次关系
-            - 主按钮黑色，次要按钮 ghost 风格
-          */}
-          {processedContent && (
-            <div style={{
-              padding: '16px 28px',
-              background: '#fff',
-              borderTop: '1px solid rgba(0,0,0,0.06)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexShrink: 0
-            }}>
-              {/* 左侧：辅助操作 */}
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(processedContent);
-                  message.success('已复制到剪贴板');
-                }}
-                style={{
-                  padding: '8px 14px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: '#525252',
-                  fontWeight: 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = '#f5f5f5';
-                  e.currentTarget.style.color = '#171717';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = 'transparent';
-                  e.currentTarget.style.color = '#525252';
-                }}
+            <div className="studio-task-footer-bar">
+              <Button
+                type="primary"
+                size="large"
+                className="studio-task-primary-btn"
+                onClick={executeRemoveAITrace}
+                disabled={!traceInput.trim() || isRemovingTrace}
+                loading={isRemovingTrace}
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                复制
-              </button>
-              
-              {/* 右侧：主操作 */}
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  onClick={() => setTraceRemovalDrawerVisible(false)}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '6px',
-                    border: '1px solid rgba(0,0,0,0.15)',
-                    background: '#fff',
-                    color: '#525252',
-                    fontWeight: 500,
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.borderColor = 'rgba(0,0,0,0.3)';
-                    e.currentTarget.style.color = '#171717';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.borderColor = 'rgba(0,0,0,0.15)';
-                    e.currentTarget.style.color = '#525252';
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  onClick={() => {
-                    if (processedContent) {
-                      if (editingType === 'chapter' && selectedChapter) {
-                        setSelectedChapter((prev) => prev ? { ...prev, content: processedContent } : prev)
-                      } else if (editingType === 'document' && selectedDocument) {
-                        setSelectedDocument((prev) => prev ? { ...prev, content: processedContent } : prev)
+                开始消痕
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="studio-task-output-shell">
+            <div className="studio-task-output-bar">
+              <div className="studio-task-status-info">
+                <span className="studio-task-output-badge">消痕后的正文</span>
+                {isRemovingTrace ? (
+                  <span className="studio-task-live-tag">
+                    <i /> 实时润色消痕中...
+                  </span>
+                ) : (
+                  processedContent && (
+                    <span className="studio-task-count-tag">
+                      {processedContent.length} 字
+                    </span>
+                  )
+                )}
+              </div>
+              <div className="studio-task-output-actions">
+                {isRemovingTrace && (
+                  <Button
+                    danger
+                    size="middle"
+                    onClick={handleStopRemoveAITrace}
+                  >
+                    停止生成
+                  </Button>
+                )}
+                {!isRemovingTrace && (
+                  <Button
+                    type="default"
+                    size="middle"
+                    onClick={() => setProcessedContent('')}
+                  >
+                    重新消痕
+                  </Button>
+                )}
+                {processedContent && (
+                  <Button
+                    type="default"
+                    size="middle"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(processedContent)
+                        .then(() => message.success('已复制正文'))
+                        .catch(() => message.error('复制失败'))
+                    }
+                  >
+                    复制正文
+                  </Button>
+                )}
+                {processedContent && (
+                  <Button
+                    type="primary"
+                    size="middle"
+                    disabled={isRemovingTrace}
+                    onClick={() => {
+                      const targetId = editingType === 'chapter' ? selectedChapter?.id : selectedDocument?.id
+                      const currentText = editingType === 'chapter' ? selectedChapter?.content : selectedDocument?.content
+                      if (traceSourceRef.current?.id !== targetId || traceSourceRef.current?.type !== editingType || traceSourceRef.current?.content !== currentText) {
+                        message.warning('目标正文已经变化，请重新生成消痕结果')
+                        return
                       }
+                      if (editingType === 'chapter' && selectedChapter) setSelectedChapter(prev => prev ? { ...prev, content: processedContent } : prev)
+                      else if (editingType === 'document' && selectedDocument) setSelectedDocument(prev => prev ? { ...prev, content: processedContent } : prev)
                       onContentChange(processedContent)
                       message.success('已应用到正文')
                       setTraceRemovalDrawerVisible(false)
-                    }
-                  }}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '6px',
-                    border: 'none',
-                    background: '#171717',
-                    color: '#fff',
-                    fontWeight: 500,
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = '#404040';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = '#171717';
-                  }}
-                >
-                  应用
-                </button>
+                    }}
+                  >
+                    应用到正文
+                  </Button>
+                )}
               </div>
             </div>
-          )}
-          
-          {/* 未处理时的底部栏 */}
-          {!processedContent && !isRemovingTrace && (
-            <div style={{
-              padding: '16px 28px',
-              background: '#fff',
-              borderTop: '1px solid rgba(0,0,0,0.06)',
-              display: 'flex',
-              justifyContent: 'flex-end',
-              flexShrink: 0
-            }}>
-              <button
-                onClick={() => setTraceRemovalDrawerVisible(false)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '6px',
-                  border: '1px solid rgba(0,0,0,0.15)',
-                  background: '#fff',
-                  color: '#525252',
-                  fontWeight: 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = 'rgba(0,0,0,0.3)';
-                  e.currentTarget.style.color = '#171717';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = 'rgba(0,0,0,0.15)';
-                  e.currentTarget.style.color = '#525252';
-                }}
-              >
-                关闭
-              </button>
+            <div className="studio-task-output-body">
+              {processedContent ? (
+                <div className="studio-task-prose">
+                  {processedContent}
+                  {isRemovingTrace && <span className="studio-task-cursor" />}
+                </div>
+              ) : (
+                <div className="studio-task-loading-state">
+                  <div className="studio-task-thinking-icon"><Spin /></div>
+                  <strong>正在思考，打磨正文表达</strong>
+                  <p>模型正在处理文本，让表达更自然。首段结果返回后会实时展示。</p>
+                  <div className="studio-task-skeleton" aria-hidden="true"><i /><i /><i /></div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </Drawer>
 
       <GraphDataModal
@@ -8108,377 +7395,54 @@ const WritingStudioPage: React.FC = () => {
         </div>
       </Modal>
 
-      {/* 细纲生成弹窗 - 美化版 */}
+      {/* 细纲生成配置 */}
       <Modal
         title={null}
         open={outlineGenerateModalVisible}
         onCancel={() => !isGeneratingOutline && setOutlineGenerateModalVisible(false)}
         closable={!isGeneratingOutline}
         maskClosable={!isGeneratingOutline}
-        width={500}
+        width={560}
         footer={null}
         centered
-        className="outline-generate-modal"
+        className="outline-generate-modal vpm-generation-config-modal"
         zIndex={VOLUME_PLANNING_GENERATE_MODAL_Z_INDEX}
-        styles={{
-          content: { borderRadius: '18px', overflow: 'hidden' },
-          body: { padding: 0 },
-        }}
+        styles={{ content: { padding: 0, borderRadius: 18, overflow: 'visible' }, body: { padding: 0 } }}
       >
-        <div style={{ padding: '24px 20px' }}>
-          {/* 图标和标题 */}
-          <div style={{ textAlign: 'center', marginBottom: 22 }}>
-            <div style={{
-              width: 60,
-              height: 60,
-              borderRadius: '50%',
-              background: isGeneratingOutline 
-                ? 'linear-gradient(135deg, #e6f7ff 0%, #bae7ff 100%)'
-                : 'linear-gradient(135deg, #f0f5ff 0%, #d6e4ff 100%)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 14px',
-              boxShadow: isGeneratingOutline 
-                ? '0 8px 24px rgba(24, 144, 255, 0.25), 0 0 0 4px rgba(24, 144, 255, 0.08)'
-                : '0 6px 16px rgba(24, 144, 255, 0.18), 0 0 0 4px rgba(24, 144, 255, 0.06)',
-              animation: isGeneratingOutline ? 'pulse 2s ease-in-out infinite' : 'none',
-              position: 'relative' as const,
-              overflow: 'hidden',
-              transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
-            }}>
-              {isGeneratingOutline ? (
-                <>
-                  <div style={{
-                    position: 'absolute',
-                    width: '100%',
-                    height: '100%',
-                    borderRadius: '50%',
-                    background: 'linear-gradient(45deg, transparent 30%, rgba(255, 255, 255, 0.3) 50%, transparent 70%)',
-                    animation: 'shimmer 2s linear infinite'
-                  }} />
-                  <Spin size="default" />
-                </>
-              ) : (
-                <FileTextOutlined style={{
-                  fontSize: 26,
-                  color: '#1890ff',
-                  transition: 'all 0.3s ease'
-                }} />
-              )}
-            </div>
-            <h3 style={{
-              fontSize: 18,
-              fontWeight: 600,
-              color: '#1f2937',
-              margin: '0 0 6px 0',
-              letterSpacing: '0.3px'
-            }}>
-              {isGeneratingOutline
-                ? `正在生成 ${nextOutlineBatchInfo.rangeLabel || ''} 细纲`
-                : (nextOutlineBatchInfo.isFirstBatch
-                    ? `生成首批细纲 (${nextOutlineBatchInfo.rangeLabel || `第 1-${outlineBatchSize} 章`})`
-                    : `生成后续细纲 (${nextOutlineBatchInfo.rangeLabel || `后 ${outlineBatchSize} 章`})`)}
-            </h3>
-            {!isGeneratingOutline && (
-              <p style={{ 
-                fontSize: 13, 
-                color: '#6366f1', 
-                margin: 0,
-                fontWeight: 500
-              }}>
-                {nextOutlineBatchInfo.fullDescription}
-              </p>
-            )}
-          </div>
-          
-          {/* 卷信息 */}
-          {(chapterOutlineVolumeId || (volumes && volumes.length > 0)) && (
-            <div style={{
-              background: 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)',
-              borderRadius: 14,
-              padding: '14px 16px',
-              marginBottom: 18,
-              border: '1px solid #e2e8f0',
-              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
-              transition: 'all 0.3s ease'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                <div style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 10,
-                  background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#fff',
-                  fontWeight: 700,
-                  fontSize: 16,
-                  boxShadow: '0 4px 12px rgba(102, 126, 234, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.2)',
-                  position: 'relative' as const,
-                  overflow: 'hidden'
-                }}>
-                  <div style={{
-                    position: 'absolute',
-                    top: -2,
-                    right: -2,
-                    width: 20,
-                    height: 20,
-                    borderRadius: '50%',
-                    background: 'rgba(255, 255, 255, 0.2)',
-                    filter: 'blur(8px)'
-                  }} />
-                  {(() => {
-                    const focusVolumeId = manualPlanningVolumeId || chapterOutlineVolumeId
-                    const vol = volumes.find(v => Number(v.id) === focusVolumeId) || volumes[0]
-                    return vol?.volumeNumber || '1'
-                  })()}
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ 
-                    fontSize: 15, 
-                    fontWeight: 600, 
-                    color: '#1f2937',
-                    marginBottom: 4,
-                    letterSpacing: '0.2px'
-                  }}>
-                    {(() => {
-                      const focusVolumeId = manualPlanningVolumeId || chapterOutlineVolumeId
-                      const vol = volumes.find(v => Number(v.id) === focusVolumeId) || volumes[0]
-                      return vol?.title || `第${vol?.volumeNumber || 1}卷`
-                    })()}
-                  </div>
-                  <div style={{ 
-                    fontSize: 12, 
-                    color: '#64748b',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6
-                  }}>
-                    <span style={{
-                      display: 'inline-block',
-                      width: 4,
-                      height: 4,
-                      borderRadius: '50%',
-                      background: '#94a3b8'
-                    }} />
-                    {(() => {
-                      const focusVolumeId = manualPlanningVolumeId || chapterOutlineVolumeId
-                      const vol = volumes.find(v => Number(v.id) === focusVolumeId) || volumes[0]
-                      if (vol?.chapterStart && vol?.chapterEnd) {
-                        return `第 ${vol.chapterStart} - ${vol.chapterEnd} 章`
-                      }
-                      return '章节范围待定'
-                    })()}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {!isGeneratingOutline && (
-            <div className="vpm-requirement-card" style={{ marginBottom: 18 }}>
-              <div className="vpm-requirement-head">
-                <div>
-                  <div className="vpm-requirement-title">本次生成要求</div>
-                  <div className="vpm-requirement-desc">可选，生成细纲时会优先参考这里的要求。</div>
-                </div>
-                {outlineGenerationRequirement.trim() ? (
-                  <button
-                    className="vpm-clear-link"
-                    onClick={() => setOutlineGenerationRequirement('')}
-                    type="button"
-                  >
-                    清空
-                  </button>
-                ) : null}
-              </div>
-              <textarea
-                className="vpm-requirement-input"
-                value={outlineGenerationRequirement}
-                onChange={(e) => setOutlineGenerationRequirement(e.target.value)}
-                rows={4}
-                placeholder="例如：前 3 章冲突拉满；少铺设新角色；强化悬念钩子；战斗节奏更快；感情线先压后扬。"
-              />
-            </div>
-          )}
-          
-          {/* 进度显示 */}
-          {isGeneratingOutline ? (
-            <div style={{ marginBottom: 28 }}>
-              <div style={{ 
-                marginBottom: 16,
-                padding: '0 8px'
-              }}>
-                <Progress 
-                  percent={outlineGeneratePercent} 
-                  status="active"
-                  strokeColor={{
-                    '0%': '#667eea',
-                    '50%': '#5a67d8',
-                    '100%': '#764ba2',
-                  }}
-                  trailColor="#e2e8f0"
-                  strokeWidth={8}
-                  showInfo={false}
-                  style={{
-                    lineHeight: 1
-                  }}
-                />
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginTop: 8
-                }}>
-                  <span style={{ fontSize: 12, color: '#94a3b8', fontWeight: 500 }}>
-                    {outlineGeneratePercent}%
-                  </span>
-                  <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                    预计 2-5 分钟
-                  </span>
-                </div>
-              </div>
-              <div style={{
-                background: 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)',
-                borderRadius: 12,
-                padding: '14px 18px',
-                border: '1px solid #bae6fd',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 12
-              }}>
-                <Spin size="small" />
-                <div style={{ flex: 1 }}>
-                  <div style={{
-                    fontSize: 13,
-                    color: '#0c4a6e',
-                    fontWeight: 500,
-                    lineHeight: 1.5
-                  }}>
-                    {outlineGenerateProgress || '正在生成...'}
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div style={{
-              background: 'linear-gradient(135deg, #fafafa 0%, #f5f5f5 100%)',
-              borderRadius: 12,
-              padding: '14px 16px',
-              marginBottom: 20,
-              border: '1px solid #e8e8e8',
-              position: 'relative' as const,
-              overflow: 'hidden'
-            }}>
-              <div style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: 4,
-                height: '100%',
-                background: 'linear-gradient(180deg, #667eea 0%, #764ba2 100%)'
-              }} />
-              <p style={{ 
-                marginBottom: 0, 
-                fontSize: 13, 
-                color: '#475569', 
-                lineHeight: 1.7,
-                paddingLeft: 8
-              }}>
-                系统采用<strong style={{ color: '#334155' }}>按批推进机制（本次规划 {nextOutlineBatchInfo.count || outlineBatchSize} 章）</strong>，连续规划章节方向、情节要点与伏笔线索，并同步滚动更新故事账本，保障长篇创作不失控、情节不崩塌。
-              </p>
-              <p style={{
-                marginTop: 10,
-                marginBottom: 0,
-                fontSize: 12,
-                color: '#6366f1',
-                lineHeight: 1.7,
-                paddingLeft: 8
-              }}>
-                {outlineGenerationHint}
-              </p>
-            </div>
-          )}
-          
-          {/* 操作按钮 */}
-          <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
-            <Button 
-              size="large"
-              onClick={() => setOutlineGenerateModalVisible(false)}
-              disabled={isGeneratingOutline}
-              className="outline-cancel-btn"
-              style={{ 
-                minWidth: 110,
-                height: 44,
-                borderRadius: 11,
-                fontWeight: 500,
-                fontSize: 14,
-                border: '1px solid #e5e7eb',
-                background: 'linear-gradient(180deg, #ffffff 0%, #f9fafb 100%)',
-                boxShadow: '0 1px 3px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.8)',
-                transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                color: '#64748b'
-              }}
-              onMouseEnter={(e) => {
-                if (!isGeneratingOutline) {
-                  e.currentTarget.style.borderColor = '#cbd5e1'
-                  e.currentTarget.style.background = 'linear-gradient(180deg, #f9fafb 0%, #f1f5f9 100%)'
-                  e.currentTarget.style.color = '#475569'
-                  e.currentTarget.style.transform = 'translateY(-1px)'
-                  e.currentTarget.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8)'
-                }
-              }}
-              onMouseLeave={(e) => {
-                if (!isGeneratingOutline) {
-                  e.currentTarget.style.borderColor = '#e5e7eb'
-                  e.currentTarget.style.background = 'linear-gradient(180deg, #ffffff 0%, #f9fafb 100%)'
-                  e.currentTarget.style.color = '#64748b'
-                  e.currentTarget.style.transform = 'translateY(0)'
-                  e.currentTarget.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.8)'
-                }
-              }}
-            >
-              {isGeneratingOutline ? '请等待...' : '取消'}
-            </Button>
-            {!isGeneratingOutline && (
-              <Button 
-                type="primary"
-                size="large"
-                icon={<RocketOutlined />}
-                onClick={() => handleGenerateChapterOutline()}
-                className="outline-generate-btn"
-                style={{ 
-                  minWidth: 150,
-                  height: 44,
-                  borderRadius: 11,
-                  fontWeight: 600,
-                  fontSize: 15,
-                  letterSpacing: '0.4px',
-                  background: 'linear-gradient(145deg, #667eea 0%, #5a67d8 50%, #764ba2 100%)',
-                  border: 'none',
-                  boxShadow: '0 4px 16px rgba(102, 126, 234, 0.4), 0 2px 8px rgba(102, 126, 234, 0.25), inset 0 1px 2px rgba(255, 255, 255, 0.2)',
-                  transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                  position: 'relative' as const,
-                  overflow: 'hidden'
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.transform = 'translateY(-2px)'
-                  e.currentTarget.style.boxShadow = '0 6px 20px rgba(102, 126, 234, 0.45), 0 3px 10px rgba(102, 126, 234, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.25)'
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.transform = 'translateY(0)'
-                  e.currentTarget.style.boxShadow = '0 4px 16px rgba(102, 126, 234, 0.4), 0 2px 8px rgba(102, 126, 234, 0.25), inset 0 1px 2px rgba(255, 255, 255, 0.2)'
-                }}
-              >
-                <span style={{ position: 'relative', zIndex: 1 }}>
-                  开始生成 ({nextOutlineBatchInfo.rangeLabel ? `${nextOutlineBatchInfo.rangeLabel} · 共${nextOutlineBatchInfo.count}章` : `下${outlineBatchSize}章`})
-                </span>
-              </Button>
-            )}
+        <div className="outline-config-header">
+          <h3>{isGeneratingOutline ? '正在生成细纲' : '生成细纲'}</h3>
+          <div className="outline-config-meta">
+            <span>{(volumes.find(v => Number(v.id) === (manualPlanningVolumeId || chapterOutlineVolumeId)) || volumes[0])?.title || '当前卷'}</span>
+            <span className="outline-config-range">{nextOutlineBatchInfo.rangeLabel || `第 1-${outlineBatchSize} 章`} · {nextOutlineBatchInfo.count || outlineBatchSize} 章</span>
           </div>
         </div>
+        <div className="outline-config-body">
+          {isGeneratingOutline ? (
+            <div className="outline-config-progress">
+              <div className="outline-config-thinking"><Spin /><strong>{outlineGenerateProgress || '正在思考章节走向…'}</strong></div>
+              <Progress percent={outlineGeneratePercent} status="active" strokeColor="#6366f1" />
+            </div>
+          ) : (
+            <>
+              <div className="vpm-ai-settings-card">
+                <TaskAISettings category="chapter_outline" model={outlineTaskModel} templateId={outlineTaskTemplate} onModelChange={setOutlineTaskModel} onTemplateChange={value => setOutlineTaskTemplate(value || 0)} hideDescription />
+              </div>
+              <div className="vpm-requirement-card">
+                <div className="vpm-requirement-head">
+                  <label className="vpm-requirement-title" htmlFor="outline-generation-requirement">生成要求 <span className="outline-config-optional">选填</span></label>
+                  {outlineGenerationRequirement.trim() && <button className="vpm-clear-link" onClick={() => setOutlineGenerationRequirement('')} type="button">清空</button>}
+                </div>
+                <textarea id="outline-generation-requirement" className="vpm-requirement-input" value={outlineGenerationRequirement} onChange={e => setOutlineGenerationRequirement(e.target.value)} rows={4} placeholder="例如：加快节奏，强化冲突与章末悬念" />
+              </div>
+            </>
+          )}
+        </div>
+        {!isGeneratingOutline && (
+          <div className="outline-config-footer">
+            <Button onClick={() => setOutlineGenerateModalVisible(false)}>取消</Button>
+            <Button type="primary" onClick={() => handleGenerateChapterOutline()}>开始生成</Button>
+          </div>
+        )}
       </Modal>
     </Layout>
   )

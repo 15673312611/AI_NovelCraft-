@@ -382,6 +382,10 @@ const NovelCraftStudio: React.FC<NovelCraftStudioProps> = () => {
       message.warning('请先输入基本创作构思')
       return
     }
+    if (basicIdea.length > 20000) {
+      message.error('核心构思字数不能超过20000字')
+      return
+    }
     
     setOutlineStatus('generating')
     startAsyncTask('init-outline', { 
@@ -728,8 +732,14 @@ const NovelCraftStudio: React.FC<NovelCraftStudioProps> = () => {
           placeholder="请详细描述你的小说创作构思，例如：主角是谁？背景设定？核心冲突？独特元素？故事风格？"
           value={basicIdea}
           onChange={e => setBasicIdea(e.target.value)}
-          maxLength={2000}
-          showCount
+          showCount={{
+            formatter: ({ count }) => {
+              if (count > 20000) {
+                return <span style={{ color: '#ef4444' }}>已超过20000字限制（当前 {count} 字）</span>
+              }
+              return null
+            },
+          }}
           disabled={outlineStatus === 'confirmed'}
         />
         

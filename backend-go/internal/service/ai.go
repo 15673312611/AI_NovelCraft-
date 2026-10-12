@@ -916,7 +916,7 @@ func parseChatContent(data []byte) (string, error) {
 	}
 	choice, _ := choices[0].(map[string]any)
 	message, _ := choice["message"].(map[string]any)
-	content, _ := message["content"].(string)
+	content := streamTextValue(message["content"])
 	return sanitizeThinkBlocks(content), nil
 }
 
@@ -930,10 +930,10 @@ func parseStreamChunk(payload string) string {
 		return content
 	}
 	choices, _ := data["choices"].([]any)
-	if len(choices) == 0 {
-		return ""
+	var choice map[string]any
+	if len(choices) > 0 {
+		choice, _ = choices[0].(map[string]any)
 	}
-	choice, _ := choices[0].(map[string]any)
 	if text := streamTextValue(choice["text"]); text != "" {
 		return text
 	}

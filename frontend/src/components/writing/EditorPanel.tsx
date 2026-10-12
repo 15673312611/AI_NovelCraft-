@@ -22,6 +22,10 @@ const TYPING_HISTORY_GROUP_WINDOW = 700
 
 
 export interface EditorPanelProps {
+  storyNovelId?: number
+  storyPromptTemplateId?: string | number
+  storyReferenceIds?: number[]
+  storyDocumentIds?: number[]
   document?: NovelDocument | null
   loading?: boolean
   onChangeContent: (content: string) => void
@@ -61,6 +65,10 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   lastSaveTime,
   isSaving = false,
   chapterNumber,
+  storyNovelId,
+  storyPromptTemplateId,
+  storyReferenceIds,
+  storyDocumentIds,
 }) => {
   const [content, setContent] = useState('')
   const [editingTitle, setEditingTitle] = useState(false)
@@ -77,6 +85,10 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     }
   }, [])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const polishSourceRef = useRef<{ content: string; documentId: number | undefined | null; selection: {start: number; end: number; text: string} } | null>(null)
+  const latestContentRef = useRef(content)
+  latestContentRef.current = content
+  const storyContext = storyNovelId && chapterNumber ? { novelId: storyNovelId, chapterNumber, promptTemplateId: storyPromptTemplateId, referenceFileIds: storyReferenceIds, linkedDocumentIds: storyDocumentIds } : {}
   const overlayRef = useRef<HTMLDivElement>(null)
   const searchButtonRef = useRef<HTMLButtonElement>(null)
   const [selectionInfo, setSelectionInfo] = useState<{ start: number; end: number; text: string } | null>(null)
@@ -461,12 +473,18 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     try {
       setIsPolishing(true)
+      const source = { content, documentId: document?.id, selection: { ...selectionInfo } }
+      polishSourceRef.current = source
       const response = await aiService.polishSelection({
+        ...storyContext,
         fullContent: content,
         selection: selectionInfo.text,
+        selectionStart: selectionInfo.start,
+        selectionEnd: selectionInfo.end,
         instructions: polishInstructions.trim() || undefined,
         chapterTitle: document?.title,
       })
+      if (polishSourceRef.current !== source || documentIdRef.current !== source.documentId) return
       if (!response || response.code !== 200) {
         throw new Error(response?.message || 'AI润色请求失败')
       }
@@ -512,6 +530,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     // 记录流开始时的目标文档/章节，流式期间用户切换章节则丢弃写入，避免改写内容写错章节
     const targetDocumentId = document?.id
+    const sourceContent = content
 
     try {
       let accumulated = ''
@@ -522,11 +541,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           content,
           requirements: finalRequirements,
           chapterNumber: chapterNumber ?? undefined,
+          referenceFileIds: storyReferenceIds,
+          linkedDocumentIds: storyDocumentIds,
+          documentMode: !chapterNumber,
+          promptTemplateId: storyPromptTemplateId,
         },
         (chunk) => {
           if (documentIdRef.current !== targetDocumentId) return
           accumulated += chunk
-          commitEditorContent(accumulated, 'transaction')
         },
         (errorMessage) => {
           setIsSmartEditing(false)
@@ -541,8 +563,18 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
             return
           }
           if (accumulated.trim()) {
-            commitEditorContent(accumulated, 'transaction')
-            message.success('智能修改完成')
+            Modal.confirm({
+              title: '确认智能修改', width: 900,
+              content: <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}><div><strong>原文</strong><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 400, overflow: 'auto' }}>{sourceContent}</pre></div><div><strong>修改后</strong><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 400, overflow: 'auto' }}>{accumulated}</pre></div></div>,
+              okText: '应用修改', cancelText: '保留原文',
+              onOk: () => {
+                if (documentIdRef.current !== targetDocumentId || latestContentRef.current !== sourceContent) {
+                  message.warning('原文已变化，请重新生成修改建议'); return Promise.reject(new Error('原文已变化'))
+                }
+                commitEditorContent(accumulated)
+                message.success('已应用修改，保存后生效')
+              },
+            })
           } else {
             message.warning('AI未返回修改结果')
           }
@@ -565,10 +597,13 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       return
     }
 
+    if (polishSourceRef.current?.content !== content || polishSourceRef.current?.documentId !== document?.id) {
+      message.warning('正文在润色期间发生变化，请重新生成'); return
+    }
     const textarea = textareaRef.current
     const savedScrollTop = textarea?.scrollTop || 0
 
-    const { start, end } = selectionInfo
+    const { start, end } = polishSourceRef.current.selection
     const replaced = content.substring(0, start) + polishResult + content.substring(end)
     commitEditorContent(replaced)
 
@@ -638,6 +673,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     try {
       setIsProofreading(true)
       const response = await aiService.proofread({
+        ...storyContext,
         content,
         characterNames: [],
       })
@@ -780,7 +816,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     try {
       setIsAnalyzingSuggestions(true)
-      const response = await smartSuggestionService.getSmartSuggestions(content)
+      const response = await smartSuggestionService.getSmartSuggestions(content, storyContext)
       
       // 处理 Result 格式的响应
       if (!response || (response as any).code !== 200) {

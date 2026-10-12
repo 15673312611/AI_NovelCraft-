@@ -379,7 +379,12 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 }
 
 func (h *VolumeHandler) buildVolumeOutlineMessages(novel, volume, outline, payload map[string]any, existingOutlines []map[string]any, startInVolume, endInVolume, startGlobal, endGlobal int) ([]service.AIMessage, error) {
-	systemPrompt, err := h.volumeChapterOutlineSystemPrompt()
+	systemPrompt, err := taskTemplateContent(h.services, pickCompatInt64(payload["outlinePromptTemplateId"], 0), "chapter_outline", "volume.chapter_outline.next_batch.json.v2")
+	if err == nil && strings.TrimSpace(systemPrompt) == "" {
+		err = fmt.Errorf("缺少细纲提示词，请在后台添加默认模板")
+	}
+	systemPrompt = strings.TrimSpace(renderPromptTemplate(systemPrompt, map[string]any{}))
+	systemPrompt += "\n\n【输出约束】只输出本次指定范围的 JSON 数组。每项必须包含 chapterInVolume（卷内章号）、title、mainCharacters（角色字符串数组）、unitPurpose、plotPoints（恰好五条完整句子）。历史正文是既成事实，禁止推翻；每章行动与结果必须有因果联系，情节点必须具体可写。不要输出 Markdown 或额外说明。"
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +434,10 @@ func (h *VolumeHandler) volumeOutlineParametersMessage(novel, volume, outline ma
 	appendVolumeParameterSection(&builder, "【当前卷蓝图】", asString(volume["content_outline"]))
 	appendVolumeParameterSection(&builder, "【本卷人设卡】", profiles)
 	appendVolumeParameterSection(&builder, "【剧情连续性快照】", h.volumeContinuitySnapshot(pickCompatInt64(volume["novel_id"], 0), startGlobal))
+	if h.services.Schema.TableExists("story_memory_archives") {
+		compat := &CompatHandler{services: h.services}
+		appendVolumeParameterSection(&builder, "【相关历史事实与线索（不是未来计划）】", compat.storyRecallBlock(pickCompatInt64(volume["novel_id"], 0), startGlobal, asString(volume["content_outline"])+profiles+requirement))
+	}
 	appendVolumeParameterSection(&builder, "【前置章纲摘要】", previousOutlines)
 	appendVolumeParameterSection(&builder, "【上一章真实正文】", previousChapter)
 	appendVolumeParameterSection(&builder, "【本次用户额外要求】", requirement)

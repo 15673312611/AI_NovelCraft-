@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -144,7 +145,12 @@ func (s *NovelService) CreateSimple(userID int64, payload map[string]any) (*mode
 	if title == "" {
 		return nil, errors.New("小说标题不能为空")
 	}
-	if s.schema.TableExists("users") && userID > 0 {
+	desc := strings.TrimSpace(asString(payload["description"]))
+	if utf8.RuneCountInString(desc) > 20000 {
+		return nil, errors.New("核心构思字数不能超过20000字")
+	}
+
+	if s.schema != nil && s.schema.TableExists("users") && userID > 0 {
 		var count int64
 		_ = s.db.Raw(`SELECT COUNT(*) FROM users WHERE id = ?`, userID).Scan(&count).Error
 		if count == 0 {
@@ -154,7 +160,7 @@ func (s *NovelService) CreateSimple(userID int64, payload map[string]any) (*mode
 
 	record := map[string]any{
 		"title":                title,
-		"description":          strings.TrimSpace(asString(payload["description"])),
+		"description":          desc,
 		"status":               valueOrDefault(strings.TrimSpace(asString(payload["status"])), "DRAFT"),
 		"creation_stage":       valueOrDefault(strings.TrimSpace(asString(payload["creationStage"])), "OUTLINE_PENDING"),
 		"outline_context_mode": valueOrDefault(strings.TrimSpace(asString(payload["outlineContextMode"])), "FULL"),
@@ -195,6 +201,13 @@ func (s *NovelService) CreateSimple(userID int64, payload map[string]any) (*mode
 }
 
 func (s *NovelService) Update(id, userID int64, payload map[string]any) (*model.NovelOverview, error) {
+	if rawDesc, ok := payload["description"]; ok {
+		desc := strings.TrimSpace(asString(rawDesc))
+		if utf8.RuneCountInString(desc) > 20000 {
+			return nil, errors.New("核心构思字数不能超过20000字")
+		}
+	}
+
 	novel, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
