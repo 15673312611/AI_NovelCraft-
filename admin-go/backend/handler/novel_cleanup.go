@@ -11,6 +11,7 @@ import (
 // created without ON DELETE CASCADE. The order also respects the known
 // document/folder, volume/outline, and conversation/document dependencies.
 var novelChildTables = []string{
+	"ledger_compactions",
 	"ai_conversation",
 	"ai_tasks",
 	"agent_runs",

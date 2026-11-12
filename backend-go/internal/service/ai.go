@@ -293,6 +293,8 @@ func (s *AIService) fallbackModelForTask(taskDescription string, primary AIModel
 
 func fallbackRouteKey(taskDescription string) string {
 	switch strings.ToLower(strings.TrimSpace(taskDescription)) {
+	case "ledger_consolidate":
+		return ""
 	case "chapter_summary", "chapter-summary":
 		return "ai_route.chapter_summary.fallback_model"
 	case "chapter_memory_extraction", "chapter-memory-extraction":

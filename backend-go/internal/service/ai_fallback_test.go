@@ -15,6 +15,7 @@ func TestFallbackRouteKey(t *testing.T) {
 		{"core_settings_extraction", "ai_route.core_state_extraction.fallback_model"},
 		{"entity_extraction", "ai_route.entity_extraction.fallback_model"},
 		{"chapter_writing", "ai_fallback_model"},
+		{"ledger_consolidate", ""},
 	}
 	for _, tt := range tests {
 		if got := fallbackRouteKey(tt.task); got != tt.want {

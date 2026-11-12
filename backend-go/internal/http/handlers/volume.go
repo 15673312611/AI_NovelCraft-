@@ -329,6 +329,7 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 	startGlobal := volumeStart + startInVolume - 1
 	endGlobal := volumeStart + endInVolume - 1
 	existingOutlines := h.volumeChapterOutlineRows(volumeID)
+	(&CompatHandler{services: h.services}).tryConsolidateLedgerBeforeOutline(c.Request.Context(), middleware.CurrentUserID(c), pickCompatInt64(volume["novel_id"], 0), startGlobal)
 	messages, err := h.buildVolumeOutlineMessages(novel, volume, outline, payload, existingOutlines, startInVolume, endInVolume, startGlobal, endGlobal)
 	if err != nil {
 		return nil, err

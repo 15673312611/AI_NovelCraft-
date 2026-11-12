@@ -7,6 +7,7 @@ import (
 )
 
 var novelRelatedTables = []string{
+	"ledger_compactions",
 	"ai_conversation",
 	"ai_tasks",
 	"agent_runs",

@@ -61,11 +61,12 @@ func ContentHash(content string) string {
 }
 
 func (s *Services) EnsureStoryMemorySchema() error {
-	if err := s.DB.AutoMigrate(&ChapterMemoryJob{}, &StoryMemoryArchive{}); err != nil {
+	if err := s.DB.AutoMigrate(&ChapterMemoryJob{}, &StoryMemoryArchive{}, &LedgerCompaction{}); err != nil {
 		return err
 	}
 	s.Schema.MarkTableExists("chapter_memory_jobs")
 	s.Schema.MarkTableExists("story_memory_archives")
+	s.Schema.MarkTableExists("ledger_compactions")
 	return s.adoptLegacyStoryMemory()
 }
 
