@@ -1,0 +1,1 @@
+{"slots":[{"prefix":"bio/","memoryType":"CONSTRAINT","persistence":"PERSISTENT"},{"prefix":"cargo/","memoryType":"STATE","persistence":"PERSISTENT"},{"prefix":"contract/","memoryType":"CONSTRAINT","persistence":"PERSISTENT"}]}

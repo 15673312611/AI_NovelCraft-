@@ -298,7 +298,7 @@ func (h *CompatHandler) saveAgenticGeneratedChapter(novelID int64, chapterNumber
 	})
 }
 
-func (h *CompatHandler) rawStoryWritingMessages(novelID int64, chapterNumber int, payload map[string]any) []service.AIMessage {
+func (h *CompatHandler) rawStoryWritingMessages(novelID int64, chapterNumber int, payload map[string]any, ledgerMessages ...service.AIMessage) []service.AIMessage {
 	novel := h.agenticNovelRow(novelID)
 	if len(novel) == 0 {
 		return nil
@@ -327,10 +327,8 @@ func (h *CompatHandler) rawStoryWritingMessages(novelID int64, chapterNumber int
 	if profiles := h.agenticVolumeCharacterProfiles(novelID, chapterNumber, currentOutline); profiles != "" {
 		addAIMessage("system", profiles)
 	}
-	// 叙事状态账本（提供主角状态/底牌、配角知情度、当前危机与定局里程碑）
-	if ledgerContext := h.renderNarrativeLedgerForProse(novelID, chapterNumber, currentOutline, ""); ledgerContext != "" {
-		addAIMessage("system", ledgerContext)
-	}
+	// The caller compiles core state and recall together from one valid archive.
+	messages = append(messages, ledgerMessages...)
 	// 上一章全部正文（衔接更稳：注入完整上一章正文，确保情节、场景细节与文风顺畅承接）
 	for _, block := range h.agenticRecentChapterMessages(novelID, chapterNumber) {
 		addAIMessage("system", block)

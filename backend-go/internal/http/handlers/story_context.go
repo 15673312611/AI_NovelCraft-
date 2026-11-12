@@ -20,12 +20,14 @@ type StoryContextResource struct {
 }
 
 type StoryContext struct {
-	ChapterNumber int                       `json:"chapterNumber"`
-	Task          string                    `json:"task"`
-	Hash          string                    `json:"hash"`
-	Memory        service.StoryMemoryStatus `json:"memory"`
-	Resources     []StoryContextResource    `json:"resources"`
-	Messages      []service.AIMessage       `json:"-"`
+	ChapterNumber   int                       `json:"chapterNumber"`
+	Task            string                    `json:"task"`
+	Hash            string                    `json:"hash"`
+	Memory          service.StoryMemoryStatus `json:"memory"`
+	Resources       []StoryContextResource    `json:"resources"`
+	Messages        []service.AIMessage       `json:"-"`
+	Stats           StoryContextStats         `json:"-"`
+	LedgerSelection ProseLedgerSelectionStats `json:"-"`
 }
 
 func contextResourceName(content string) string {
@@ -41,40 +43,44 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 	if err != nil {
 		return nil, err
 	}
-	result := &StoryContext{ChapterNumber: number, Task: task, Memory: status, Resources: []StoryContextResource{}}
-	base := h.rawStoryWritingMessages(novelID, number, payload)
-	if len(base) == 0 {
-		return nil, fmt.Errorf("无法读取小说资料")
+	if err := requireReadyStoryMemory(status); err != nil {
+		return nil, err
 	}
-	query := h.agenticCurrentChapterOutline(novelID, number) + "\n" + firstPayloadText(payload, "content", "chapterContent", "selection") + "\n" + firstPayloadText(payload, "userAdjustment", "requirements", "instructions")
-	archives, err := h.services.ValidStoryArchives(novelID, number)
+	result := &StoryContext{ChapterNumber: number, Task: task, Memory: status, Resources: []StoryContextResource{}}
+	query := h.agenticCurrentChapterOutline(novelID, number) + "\n" + firstPayloadText(payload, "content", "chapterContent", "fullContent") + "\n" + firstPayloadText(payload, "selection", "selectedText") + "\n" + asString(payload["continuationPrefix"]) + "\n" + firstPayloadText(payload, "userAdjustment", "requirements", "instructions")
+	archives, err := h.services.StoryRecallArchives(novelID, number)
 	if err != nil {
 		return nil, err
 	}
-	recalled := recallStoryItems(archives, query)
-	// Prefer explicit relevant facts over general seeds when the budget is full.
-	sort.SliceStable(recalled, func(i, j int) bool {
-		if storyTextRelated(query, recalled[i].Content) != storyTextRelated(query, recalled[j].Content) {
-			return storyTextRelated(query, recalled[i].Content)
+	archive, err := storyArchiveFromRows(archives)
+	if err != nil {
+		return nil, err
+	}
+	if archive.Protagonist.Name == "" {
+		if initial := h.getNarrativeLedger(novelID, number); initial != nil {
+			archive = *initial
 		}
-		if (recalled[i].Evidence != "") != (recalled[j].Evidence != "") {
-			return recalled[i].Evidence != ""
-		}
-		return recalled[i].Name < recalled[j].Name
-	})
-	budget := 6000
-	for _, item := range recalled {
-		text := fmt.Sprintf("【历史资料：%s】\n来源：第%d章\n%s", item.Name, item.SourceChapter, item.Content)
-		if item.Evidence != "" {
-			text += "\n原文证据：“" + item.Evidence + "”"
-		}
-		length := len([]rune(text))
-		if length > budget {
-			continue
-		}
-		budget -= length
-		base = append(base, service.AIMessage{Role: "system", Content: text})
-		result.Resources = append(result.Resources, StoryContextResource{"历史资料：" + item.Name, text, item.Reason, item.SourceChapter})
+	}
+	policy, err := h.services.LedgerPolicy(novelID)
+	if err != nil {
+		return nil, err
+	}
+	records, err := h.ledgerRecordsForTask(novelID, number, archive, policy)
+	if err != nil {
+		return nil, err
+	}
+	brief := compileStructuredProseLedger(archive, number, query, policy, policy.Budget(task), records, task != "writing" && task != "continuation")
+	result.LedgerSelection = brief.Stats
+	memoryMessages := []service.AIMessage{{Role: "system", Content: brief.Header}}
+	memoryResources := map[string]StoryContextResource{}
+	for _, item := range brief.Items {
+		text := renderProseMemoryItem(item)
+		memoryMessages = append(memoryMessages, service.AIMessage{Role: "system", Content: text})
+		memoryResources[text] = StoryContextResource{"历史资料：" + item.Name, text, item.Reason, item.SourceChapter}
+	}
+	base := h.rawStoryWritingMessages(novelID, number, payload, memoryMessages...)
+	if len(base) == 0 {
+		return nil, fmt.Errorf("无法读取小说资料")
 	}
 	if task != "writing" && task != "continuation" {
 		// Reuse exactly the same factual blocks, excluding generation instructions.
@@ -92,12 +98,13 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 		}
 		base = filtered
 	}
-	base = append(base, service.AIMessage{Role: "system", Content: "【事实使用规则】\n大纲、章纲和卷人设中的未来计划不是已发生事实。人物说法、推测和已证实事实必须区分。正文与设定冲突时指出冲突，不能擅自改写历史。对回忆、梦境、谎言和已解释的复活避免误报。"})
+	base = append(base, service.AIMessage{Role: "system", Content: "【事实使用规则】\n已写正文是事实来源。时间、地点、人物所在位置、能力和未完成动作，以紧邻上一章真实正文为准；大纲或人设中的旧阶段概括不得把现场倒退。上一章有场景切换时，区分各条线的最后现场，不把场外议事当成主角亲历，也不凭空抹去其未决事件。大纲、章纲和卷人设中的未来计划不是已发生事实。人物说法、推测和已证实事实必须区分。独立的‘知情度:具体秘密’事实只约束该秘密，并优先于人物认知摘要里的旧概括；其他认知不能据此扩展或清空。作者修正优先于自动提取。正文与设定冲突时指出冲突，不能擅自改写历史。对回忆、梦境、谎言和已解释的复活避免误报。"})
 	for _, msg := range base {
-		if strings.Contains(msg.Content, "【历史资料：") {
-			continue
+		if resource, ok := memoryResources[msg.Content]; ok {
+			result.Resources = append(result.Resources, resource)
+		} else {
+			result.Resources = append(result.Resources, StoryContextResource{contextResourceName(msg.Content), msg.Content, "本次任务实际带入的资料或要求", 0})
 		}
-		result.Resources = append(result.Resources, StoryContextResource{contextResourceName(msg.Content), msg.Content, "本次任务实际带入的资料或要求", 0})
 	}
 	revision, err := service.StoryMemoryRevision(h.services.DB, novelID, number)
 	if err != nil {
@@ -107,31 +114,35 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 		return nil, fmt.Errorf("故事资料在准备期间发生变化，请重试")
 	}
 	result.Messages = base
+	result.Stats = measureStoryContext(base)
 	bytes, _ := json.Marshal(base)
 	result.Hash = service.ContentHash(string(bytes))
 	return result, nil
 }
 
 func (h *CompatHandler) storyRecallBlock(id int64, before int, query string) string {
-	rows, err := h.services.ValidStoryArchives(id, before)
+	rows, err := h.services.StoryRecallArchives(id, before)
 	if err != nil {
 		return ""
 	}
+	if policy, err := h.services.LedgerPolicy(id); err == nil {
+		if row, err := h.services.LatestLedgerCompaction(id, before, ledgerPolicyHash(policy)); err == nil && row != nil {
+			if archive, err := storyArchiveFromRows(rows); err == nil {
+				if records, err := h.ledgerRecordsForTask(id, before, archive, policy); err == nil {
+					var b strings.Builder
+					for _, record := range records {
+						b.WriteString(fmt.Sprintf("第%d章来源[%s]：%s\n", record.SourceChapter, record.ID, record.Value))
+					}
+					return b.String()
+				}
+			}
+		}
+	}
 	items := recallStoryItems(rows, query)
-	sort.SliceStable(items, func(i, j int) bool {
-		if storyTextRelated(query, items[i].Content) != storyTextRelated(query, items[j].Content) {
-			return storyTextRelated(query, items[i].Content)
-		}
-		return items[i].Name < items[j].Name
-	})
+	sortRecalledStoryItems(items, query)
 	var b strings.Builder
-	budget := 6000
 	for _, item := range items {
-		text := fmt.Sprintf("第%d章来源：%s\n%s\n", item.SourceChapter, item.Content, item.Evidence)
-		if len([]rune(text)) > budget {
-			continue
-		}
-		budget -= len([]rune(text))
+		text := fmt.Sprintf("第%d章来源：%s\n来源摘录（模型提取，可能有省略或文字差异）：%s\n", item.SourceChapter, item.Content, item.Evidence)
 		b.WriteString(text)
 	}
 	return b.String()
@@ -215,8 +226,9 @@ func (h *CompatHandler) taskStoryPrompt(c *gin.Context, payload map[string]any, 
 func (h *CompatHandler) storyCharacterNames(id int64, number int) []string {
 	ledger := h.lastStoryArchive(id, number)
 	names := []string{}
-	for name := range ledger.Characters {
+	for name, char := range ledger.Characters {
 		names = append(names, name)
+		names = append(names, char.Aliases...)
 	}
 	for _, fact := range ledger.Facts {
 		names = append(names, fact.Aliases...)

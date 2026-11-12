@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2, "complete": true, "sourceChapter": 8,
+  "chapterSummary": "Rhea and Kaito docked at Nacre Station. The Helix Module remains with Kaito; its power seal is unrepaired.",
+  "protagonist": {"name": "Rhea", "publicIdentity": "independent orbital courier", "revealedSkills": ["Resonance Protocol"], "hiddenCards": ["Null Wake"]},
+  "characters": {
+    "Rhea": {"id":"char_rhea", "aliases":["R-7"], "lifeState":"ALIVE", "status":"ACTIVE", "location":"Nacre Station", "knownTruth":"Knows the module route but not the sponsor.", "lastAppearedChapter":8},
+    "Kaito": {"id":"char_kaito", "aliases":["Pilot K"], "lifeState":"ALIVE", "status":"ACTIVE", "location":"Nacre Station", "knownTruth":"Does not know Null Wake.", "attitude":"Cooperates but still distrusts Rhea after the oxygen fraud.", "lastAppearedChapter":8},
+    "Mira": {"id":"char_mira", "lifeState":"DEAD", "status":"EXITED", "location":"Pelagic Relay", "lastAppearedChapter":2}
+  },
+  "entities": {
+    "Helix Module": {"id":"entity_helix","name":"Helix Module","aliases":["HMX"]},
+    "Resonance Protocol": {"id":"entity_protocol","name":"Resonance Protocol"},
+    "Nacre Station": {"id":"entity_nacre","name":"Nacre Station"}
+  },
+  "endScenes": [{"id":"dock", "location":"Nacre Station", "presentEntities":["Rhea","Kaito"], "sourceChapter":8}],
+  "facts": [
+    {"id":"f_neural", "entity":"Rhea", "kind":"bio/neural-load", "slot":"bio/neural-load", "value":"Left optic implant overheats; using Resonance Protocol twice causes blindness.", "indexValue":"Left optic implant unrepaired; two protocol uses cause blindness.", "memoryType":"CONSTRAINT", "persistence":"PERSISTENT", "condition":"Two activations before a full coolant cycle.", "relatedEntities":["Resonance Protocol"], "certainty":"explicit", "sourceChapter":3},
+    {"id":"f_holder", "entity":"Helix Module", "kind":"cargo/custodian", "slot":"cargo/custodian", "value":"Kaito", "indexValue":"Kaito retains custody of HMX.", "memoryType":"STATE", "persistence":"PERSISTENT", "relation":{"type":"POSSESSION","subject":"Kaito","object":"Helix Module"}, "certainty":"explicit", "sourceChapter":6},
+    {"id":"f_seal", "entity":"Helix Module", "kind":"module/seal", "slot":"module/seal", "value":"Power seal broken; cannot be exposed to vacuum.", "memoryType":"CONSTRAINT", "persistence":"PERSISTENT", "certainty":"explicit", "sourceChapter":4},
+    {"id":"f_secret", "entity":"Kaito", "kind":"scope/null-wake", "slot":"scope/null-wake", "value":"Does not know Null Wake exists.", "memoryType":"CONSTRAINT", "persistence":"PERSISTENT", "relation":{"type":"KNOWLEDGE","subject":"Kaito","object":"Null Wake"}, "certainty":"explicit", "sourceChapter":5},
+    {"id":"f_claim", "entity":"Helix Module", "kind":"origin/sponsor", "slot":"origin/sponsor", "value":"Sponsored by the Pelagic Union.", "memoryType":"STATE", "persistence":"PERSISTENT", "certainty":"claim", "perspective":"Mira", "sourceChapter":2},
+    {"id":"f_legacy", "entity":"Kaito", "kind":"contract/return", "value":"Promises to return the remaining 18 oxygen credits before undocking.", "certainty":"explicit", "sourceChapter":6},
+    {"id":"f_event1", "entity":"Rhea", "kind":"route/pelagic", "value":"Crossed Pelagic Relay under a false transponder.", "memoryType":"EVENT", "persistence":"EPISODIC", "certainty":"explicit", "sourceChapter":1},
+    {"id":"f_event2", "entity":"Rhea", "kind":"route/ion", "value":"Paid the ion toll and left the relay.", "memoryType":"EVENT", "persistence":"EPISODIC", "certainty":"explicit", "sourceChapter":2}
+  ],
+  "crises": [{"id":"c_coolant", "description":"Coolant reserve exhausted; Rhea has one safe protocol activation.", "status":"OPEN", "urgency":"HIGH", "introducedChapter":7, "lastChangedChapter":7, "relatedEntities":["Rhea"]}],
+  "seedBank": [
+    {"id":"s_blackbox", "clue":"The HMX black box contains an unknown second pilot signature.", "status":"PENDING", "plantedChapter":2, "lastChangedChapter":2, "relatedEntities":["Helix Module"]},
+    {"id":"s_signal", "clue":"The Nacre Station distress signal was sent by a maintenance drone.", "status":"RESOLVED", "plantedChapter":1, "lastChangedChapter":6, "relatedEntities":["Nacre Station"]}
+  ],
+  "volumeAnchors": ["Mira died at Pelagic Relay; subsequent recorded messages are recordings."]
+}

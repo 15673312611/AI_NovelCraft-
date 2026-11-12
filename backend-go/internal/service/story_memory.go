@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -300,6 +301,41 @@ func (s *Services) ValidStoryArchives(novelID int64, before int) ([]StoryMemoryA
 	err = s.DB.Table("story_memory_archives a").Select("a.*").Joins("JOIN chapter_memory_jobs j ON j.novel_id = a.novel_id AND j.chapter_number = a.chapter_number AND j.source_hash = a.source_hash").
 		Where("a.novel_id = ? AND a.chapter_number < ? AND a.chapter_number <= ? AND j.state = 'ready'", novelID, before, status.ValidThrough).Order("a.chapter_number ASC").Scan(&rows).Error
 	return rows, err
+}
+
+// Avoid loading every cumulative checkpoint just to retrieve the latest state.
+// ValidThrough also guards outline/recall readers against a stale earlier chapter.
+func (s *Services) LatestValidStoryArchive(novelID int64, before int) (*StoryMemoryArchive, error) {
+	status, err := s.StoryMemoryStatus(novelID, before)
+	if err != nil {
+		return nil, err
+	}
+	var rows []StoryMemoryArchive
+	err = s.DB.Table("story_memory_archives a").Select("a.*").
+		Joins("JOIN chapter_memory_jobs j ON j.novel_id = a.novel_id AND j.chapter_number = a.chapter_number AND j.source_hash = a.source_hash").
+		Where("a.novel_id = ? AND a.chapter_number < ? AND a.chapter_number <= ? AND j.state = 'ready'", novelID, before, status.ValidThrough).
+		Order("a.chapter_number DESC").Limit(1).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+// v2 archives contain the complete current state and scoped observations.
+// v1 archives retain the historical scan for compatibility with old snapshots.
+func (s *Services) StoryRecallArchives(novelID int64, before int) ([]StoryMemoryArchive, error) {
+	latest, err := s.LatestValidStoryArchive(novelID, before)
+	if err != nil || latest == nil {
+		return nil, err
+	}
+	var header struct {
+		SchemaVersion int  `json:"schemaVersion"`
+		Complete      bool `json:"complete"`
+	}
+	if json.Unmarshal([]byte(latest.StateJSON), &header) == nil && header.SchemaVersion == 2 && header.Complete {
+		return []StoryMemoryArchive{*latest}, nil
+	}
+	return s.ValidStoryArchives(novelID, before)
 }
 
 func MemorySummary(milestones []string, number int, title string) string {
