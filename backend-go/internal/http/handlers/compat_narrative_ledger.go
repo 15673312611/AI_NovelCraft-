@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +18,15 @@ import (
 )
 
 type NarrativeLedger struct {
+	Entities         map[string]LedgerEntity    `json:"entities,omitempty"`
+	EndScenes        []LedgerEndScene           `json:"endScenes,omitempty"`
+	MigrationSource  string                     `json:"migrationSource,omitempty"`
+	SchemaVersion    int                        `json:"schemaVersion,omitempty"`
+	Complete         bool                       `json:"complete,omitempty"` // Only archives are complete checkpoints.
+	SourceChapter    int                        `json:"sourceChapter,omitempty"`
+	SourceHash       string                     `json:"sourceHash,omitempty"`
+	ChapterSummary   string                     `json:"chapterSummary,omitempty"`
+	Changes          []LedgerChange             `json:"changes,omitempty"`
 	Facts            []StoryFact                `json:"facts,omitempty"`
 	Protagonist      ProtagonistLedger          `json:"protagonist"`
 	Characters       map[string]CharacterLedger `json:"characters"`
@@ -37,26 +45,38 @@ type ProtagonistLedger struct {
 }
 
 type CharacterLedger struct {
-	RoleType            string `json:"roleType,omitempty"` // "CORE" (核心骨架/免死), "ACTIVE" (主线涉案), "PASSING" (临时过客)
-	Status              string `json:"status,omitempty"`   // "ACTIVE" (在场活跃), "DORMANT" (场外休眠/闭关/远征), "EXITED" (战死/退隐)
-	Location            string `json:"location,omitempty"` // 场外具体去向（如“镇守北境战场”、“在后山闭关”）
-	Attitude            string `json:"attitude"`
-	KnownTruth          string `json:"knownTruth"`
-	LastAppearedChapter int    `json:"lastAppearedChapter"`
+	ID                  string   `json:"id,omitempty"`
+	Aliases             []string `json:"aliases,omitempty"`
+	LifeState           string   `json:"lifeState,omitempty"` // ALIVE / DEAD / MISSING / UNKNOWN; independent of stage status.
+	LastChangedChapter  int      `json:"lastChangedChapter,omitempty"`
+	Evidence            string   `json:"evidence,omitempty"`
+	RoleType            string   `json:"roleType,omitempty"` // "CORE" (核心骨架/免死), "ACTIVE" (主线涉案), "PASSING" (临时过客)
+	Status              string   `json:"status,omitempty"`   // "ACTIVE" (在场活跃), "DORMANT" (场外休眠/闭关/远征), "EXITED" (战死/退隐)
+	Location            string   `json:"location,omitempty"` // 场外具体去向（如“镇守北境战场”、“在后山闭关”）
+	Attitude            string   `json:"attitude"`
+	KnownTruth          string   `json:"knownTruth"`
+	LastAppearedChapter int      `json:"lastAppearedChapter"`
 }
 
 type CrisisLedger struct {
-	ID                string `json:"id"`
-	Description       string `json:"description"`
-	IntroducedChapter int    `json:"introducedChapter"`
-	Urgency           string `json:"urgency"`
+	ID                 string   `json:"id"`
+	Description        string   `json:"description"`
+	IntroducedChapter  int      `json:"introducedChapter"`
+	Urgency            string   `json:"urgency"`
+	Status             string   `json:"status,omitempty"` // OPEN / RESOLVED
+	LastChangedChapter int      `json:"lastChangedChapter,omitempty"`
+	Evidence           string   `json:"evidence,omitempty"`
+	RelatedEntities    []string `json:"relatedEntities,omitempty"`
 }
 
 type SeedLedger struct {
-	ID             string `json:"id"`
-	Clue           string `json:"clue"`
-	PlantedChapter int    `json:"plantedChapter"`
-	Status         string `json:"status"` // "PENDING", "ACTIVATED", "RESOLVED"
+	ID                 string   `json:"id"`
+	Clue               string   `json:"clue"`
+	PlantedChapter     int      `json:"plantedChapter"`
+	Status             string   `json:"status"` // "PENDING", "ACTIVATED", "RESOLVED"
+	LastChangedChapter int      `json:"lastChangedChapter,omitempty"`
+	Evidence           string   `json:"evidence,omitempty"`
+	RelatedEntities    []string `json:"relatedEntities,omitempty"`
 }
 
 func truncateRunesFromTail(value string, limit int) string {
@@ -96,19 +116,35 @@ func loadNarrativeLedgerRow(db *gorm.DB, schema *store.SchemaInspector, novelID 
 	if db == nil || schema == nil || !schema.TableExists("chapter_narrative_states") || novelID <= 0 {
 		return nil, 0
 	}
-	row := map[string]any{}
+	// All readers, including batch outline generation, must use a valid prefix.
+	// Legacy databases without memory jobs retain their original read behavior.
+	join, valid := "", ""
+	if schema.TableExists("chapter_memory_jobs") {
+		reader := &service.Services{DB: db, Schema: schema}
+		status, err := reader.StoryMemoryStatus(novelID, chapterNumber)
+		if err != nil {
+			return nil, 0
+		}
+		chapterNumber = status.ValidThrough + 1
+		join = " JOIN chapter_memory_jobs j ON j.novel_id = s.novel_id AND j.chapter_number = s.chapter_number"
+		valid = " AND j.state = 'ready'"
+	}
+	var row struct {
+		ChapterNumber int
+		StateJSON     string
+	}
 	err := db.Raw(`
-		SELECT chapter_number, state_json
-		FROM chapter_narrative_states
-		WHERE novel_id = ? AND chapter_number < ?
-		ORDER BY chapter_number DESC
+		SELECT s.chapter_number, s.state_json
+		FROM chapter_narrative_states s`+join+`
+		WHERE s.novel_id = ? AND s.chapter_number < ?`+valid+`
+		ORDER BY s.chapter_number DESC
 		LIMIT 1
 	`, novelID, chapterNumber).Scan(&row).Error
-	if err != nil || len(row) == 0 {
+	if err != nil || row.ChapterNumber <= 0 {
 		return nil, 0
 	}
-	actualChapter := pickCompatInt(row["chapter_number"], 0)
-	rawJSON := firstPayloadText(row, "state_json", "stateJson")
+	actualChapter := row.ChapterNumber
+	rawJSON := row.StateJSON
 	if strings.TrimSpace(rawJSON) == "" {
 		return nil, actualChapter
 	}
@@ -153,7 +189,7 @@ func createInitialNarrativeLedger(db *gorm.DB, schema *store.SchemaInspector, no
 	}
 	if len(charRows) == 0 && schema.TableExists("novel_character_archives") {
 		_ = db.Raw(`
-			SELECT character_name AS name, 'PROTAGONIST' AS role, COALESCE(summary, description) AS identity
+			SELECT character_name AS name, '' AS role, COALESCE(summary, description) AS identity
 			FROM novel_character_archives
 			WHERE novel_id = ? AND is_active = 1
 			ORDER BY id ASC
@@ -188,13 +224,6 @@ func (h *CompatHandler) getNarrativeLedger(novelID int64, chapterNumber int) *Na
 	if h == nil || h.services == nil {
 		return createInitialNarrativeLedger(nil, nil, novelID)
 	}
-	if h.services.Schema.TableExists("chapter_memory_jobs") {
-		status, err := h.services.StoryMemoryStatus(novelID, chapterNumber)
-		if err != nil {
-			return createInitialNarrativeLedger(h.services.DB, h.services.Schema, novelID)
-		}
-		chapterNumber = status.ValidThrough + 1
-	}
 	if ledger, _ := loadNarrativeLedgerRow(h.services.DB, h.services.Schema, novelID, chapterNumber); ledger != nil {
 		return ledger
 	}
@@ -206,117 +235,21 @@ func (h *CompatHandler) renderNarrativeLedgerForProse(novelID int64, chapterNumb
 	if ledger == nil {
 		return ""
 	}
-
-	var b strings.Builder
-	b.WriteString("【前情核心账本】\n")
-
-	// 1. Protagonist
-	b.WriteString("• 主角战力与身份线：\n")
-	b.WriteString(fmt.Sprintf("  - 主角姓名：%s\n", ledger.Protagonist.Name))
-	if identity := strings.TrimSpace(ledger.Protagonist.PublicIdentity); identity != "" {
-		b.WriteString(fmt.Sprintf("  - 公开身份：%s\n", identity))
-	}
-	if len(ledger.Protagonist.RevealedSkills) > 0 {
-		b.WriteString(fmt.Sprintf("  - 已暴露能力：%s\n", strings.Join(ledger.Protagonist.RevealedSkills, "、")))
-	} else {
-		b.WriteString("  - 已暴露能力：暂无对外展现过人的超常能力\n")
-	}
-	if len(ledger.Protagonist.HiddenCards) > 0 {
-		b.WriteString(fmt.Sprintf("  - 未暴露底牌：%s（注意：外界并不知情，切勿通过外界视角提前剧透）\n", strings.Join(ledger.Protagonist.HiddenCards, "、")))
-	}
-
-	// 2. Matched Characters in Current Outline
-	matchedChars := make([]string, 0)
-	if len(ledger.Characters) > 0 {
-		type charEntry struct {
-			name string
-			char CharacterLedger
-		}
-		entries := make([]charEntry, 0, len(ledger.Characters))
-		for name, char := range ledger.Characters {
-			entries = append(entries, charEntry{name: name, char: char})
-		}
-		// Sort by most recently appeared
-		sort.SliceStable(entries, func(i, j int) bool {
-			if entries[i].char.LastAppearedChapter == entries[j].char.LastAppearedChapter {
-				return entries[i].name < entries[j].name
-			}
-			return entries[i].char.LastAppearedChapter > entries[j].char.LastAppearedChapter
-		})
-
-		for _, entry := range entries {
-			if strings.TrimSpace(currentOutline) != "" && outlineMatchesCharacterName(currentOutline, entry.name) {
-				matchedChars = append(matchedChars, fmt.Sprintf("  - %s：态度【%s】；知情度【%s】", entry.name, entry.char.Attitude, entry.char.KnownTruth))
-			}
-		}
-
-		// Fallback: if no characters explicitly matched the outline, take up to 2 most recent active characters (excluding dormant)
-		if len(matchedChars) == 0 {
-			for _, entry := range entries {
-				if entry.char.LastAppearedChapter >= chapterNumber-2 && entry.char.Status != "DORMANT" && !strings.Contains(entry.char.Attitude, "战死") && !strings.Contains(entry.char.Attitude, "阵亡") && !strings.Contains(entry.char.Attitude, "牺牲") {
-					matchedChars = append(matchedChars, fmt.Sprintf("  - %s：态度【%s】；知情度【%s】", entry.name, entry.char.Attitude, entry.char.KnownTruth))
-					if len(matchedChars) >= 2 {
-						break
-					}
-				}
-			}
+	if h != nil && h.services != nil && h.services.Schema.TableExists("story_memory_archives") {
+		archive := h.lastStoryArchive(novelID, chapterNumber)
+		if archive.Protagonist.Name != "" {
+			ledger = &archive
 		}
 	}
-
-	if len(matchedChars) > 0 {
-		b.WriteString("\n• 本章登场角色认知状态（严格按本章登场人物筛选）：\n")
-		b.WriteString(strings.Join(matchedChars, "\n"))
-		b.WriteString("\n")
+	brief := compileProseLedger(*ledger, chapterNumber, currentOutline)
+	text := brief.text()
+	if previous := strings.TrimSpace(previousChapterContent); previous != "" {
+		text += "\n\n• 上一章落脚现场：\n" + previous
 	}
-
-	// 3. Crises (at most 3)
-	crises := ledger.Crises
-	if len(crises) > 3 {
-		crises = crises[:3]
-	}
-	if len(crises) > 0 {
-		b.WriteString("\n• 悬而未决危机（当前压迫感）：\n")
-		for _, crisis := range crises {
-			urgency := crisis.Urgency
-			if urgency == "" {
-				urgency = "HIGH"
-			}
-			b.WriteString(fmt.Sprintf("  - [%s] %s\n", urgency, crisis.Description))
-		}
-	}
-
-	// 4. Facts & Milestones
-	if len(ledger.VolumeAnchors) > 0 {
-		b.WriteString("\n• 本卷不可逆核心大事实基石（切勿重复反转）：\n")
-		for _, anchor := range ledger.VolumeAnchors {
-			b.WriteString(fmt.Sprintf("  - %s\n", anchor))
-		}
-	}
-	recentMilestones := ledger.RecentMilestones
-	if len(recentMilestones) == 0 {
-		recentMilestones = ledger.Milestones
-	}
-	if len(recentMilestones) > 4 {
-		recentMilestones = recentMilestones[len(recentMilestones)-4:]
-	}
-	if len(recentMilestones) > 0 {
-		b.WriteString("\n• 近期阶段落地事实（微观局势铺垫）：\n")
-		for _, milestone := range recentMilestones {
-			b.WriteString(fmt.Sprintf("  - %s\n", milestone))
-		}
-	}
-
-	// 5. Previous chapter tail (350~400 characters)
-	if tail := strings.TrimSpace(truncateRunesFromTail(previousChapterContent, 380)); tail != "" {
-		b.WriteString("\n• 上一章落脚现场（无缝接龙镜头）：\n")
-		b.WriteString(tail)
-		b.WriteString("\n")
-	}
-
-	return strings.TrimSpace(b.String())
+	return text
 }
 
-func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userID, novelID int64, chapterNumber int, title, content, selectedModel string) error {
+func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userID, novelID int64, chapterNumber int, title, content, selectedModel string, manualRetry bool) error {
 	if novelID <= 0 || chapterNumber <= 0 {
 		return fmt.Errorf("invalid novelID %d or chapterNumber %d", novelID, chapterNumber)
 	}
@@ -328,208 +261,106 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 	if attempt == 0 {
 		return nil
 	}
+	trace := h.services.BeginErrorTrace(service.ApplicationErrorLog{Module: "ledger", Operation: "narrative_ledger_roll", UserID: userID, NovelID: novelID, ChapterNumber: chapterNumber, Model: selectedModel, SourceHash: service.ContentHash(content)}, ctx)
 	committed := false
 	failure := fmt.Errorf("记忆同步未完成")
 	defer func() {
+		if committed {
+			trace.Finish(nil)
+		} else {
+			trace.Finish(failure)
+		}
 		if !committed {
-			if err := h.services.FailStoryMemory(novelID, chapterNumber, service.ContentHash(content), attempt, failure); err != nil {
+			// 不持久化页面所选模型为下一次的首选：每次同步都必须先试基础模型。
+			if err := h.services.FailStoryMemory(novelID, chapterNumber, service.ContentHash(content), attempt, "", failure); err != nil {
 				log.Printf("record memory failure: %v", err)
 			}
 		}
 	}()
-	prevLedger := h.getNarrativeLedger(novelID, chapterNumber)
-	previousArchive := h.lastStoryArchive(novelID, chapterNumber)
-	for name, char := range previousArchive.Characters {
-		if strings.Contains(content, name) {
-			prevLedger.Characters[name] = char
-		}
-	}
-	for _, fact := range previousArchive.Facts {
-		matched := strings.Contains(content, fact.Entity)
-		for _, alias := range fact.Aliases {
-			if alias != "" && strings.Contains(content, alias) {
-				matched = true
-			}
-		}
-		if matched {
-			prevLedger.Facts = append(prevLedger.Facts, fact)
-		}
-	}
-	// All seeds remain available during state extraction, including resolved ones.
-	prevLedger.SeedBank = previousArchive.SeedBank
-	prevJSONBytes, _ := json.MarshalIndent(prevLedger, "", "  ")
-	prevJSON := string(prevJSONBytes)
-
-	truncatedContent := content // Process the complete saved chapter, including its ending.
-	prompt := h.buildNarrativeLedgerRollPrompt(prevJSON, chapterNumber, title, truncatedContent)
-	prompt += "\n\n另外请输出 facts 数组，只提取本章新增或改变的重要事实，每项包含 entity（人物/物品/地点/技能名称）、aliases（别名数组）、kind（如知情度/持有者/生死/能力限制）、value（本章结束时的值）、evidence（必须逐字摘录本章原句）、certainty（explicit/claim/inferred）、removed（本章明确取消时为true）。角色说法用claim，推测用inferred，未来计划不可作为已发生事实。没有变化返回空数组。"
-	if err := checkStoryMemoryPromptSize(prompt); err != nil {
-		failure = err
-		return failure
-	}
-
-	extractionModel := h.baseModelIDForExtraction(selectedModel)
-	result, err := h.services.AI.Call(ctx, userID, prompt, extractionModel, nil, nil, "narrative_ledger_roll")
-
+	previous, err := h.readStoryArchive(novelID, chapterNumber)
 	if err != nil {
 		failure = err
 		return failure
 	}
-	newLedger, decodeErr := decodeStoryLedger(result.Content)
-	if decodeErr != nil {
-		failure = decodeErr
+	// Only previously verified prose may initialize factual extraction. Planning
+	// profiles can already contain future identities, relationships and endings.
+	previous = normalizeLedger(previous)
+	var prevJSONBytes []byte
+	// Existing custom v1 templates retain their input shape. Built-in and v2
+	// templates receive only the full lightweight key index.
+	if customLegacyLedgerRollPrompt(managedPromptContent(h.services, "narrative.ledger.roll.v1"), managedPromptContent(h.services, "narrative.ledger.roll.v2")) {
+		prevJSONBytes, _ = json.Marshal(ledgerExtractionContext(previous, chapterNumber, content))
+	} else {
+		index := buildLedgerKeyIndex(previous)
+		if policy, policyErr := h.services.LedgerPolicy(novelID); policyErr == nil {
+			if row, readErr := h.services.LatestLedgerCompaction(novelID, chapterNumber, ledgerPolicyHash(policy)); readErr == nil && row != nil {
+				var view ledgerCompactionView
+				if json.Unmarshal([]byte(row.ViewJSON), &view) == nil {
+					revisions := map[string]string{}
+					facts := map[string]StoryFact{}
+					entries := map[string]int{}
+					for _, fact := range previous.Facts {
+						facts[fact.ID] = fact
+					}
+					for i, entry := range index.Entries {
+						entries[entry.ID] = i
+					}
+					for _, record := range ledgerReadRecords(previous, policy) {
+						revisions[record.ID] = record.revision()
+					}
+					for _, annotation := range view.Annotations {
+						if revisions[annotation.ID] == "" || revisions[annotation.ID] != view.SourceRevisions[annotation.ID] {
+							continue
+						}
+						if i, ok := entries[annotation.ID]; ok {
+							if fact, ok := facts[annotation.ID]; ok {
+								index.Entries[i].CurrentValue = ledgerIndexValue(fact, annotation.IndexValue)
+							}
+						}
+					}
+				}
+			}
+		}
+		prevJSONBytes, _ = json.Marshal(index)
+	}
+	prompt := h.buildNarrativeLedgerRollPrompt(string(prevJSONBytes), chapterNumber, title, content)
+	selectedModel = strings.TrimSpace(selectedModel)
+	// 账本常规提取和自动纠正只用基础模型。仅在用户手动重试、
+	// 且本次基础模型调用或校验失败后，才允许用当前页面选中的模型重试。
+	// 传空 fallback，禁止基础模型缺失时直接改用写作模型。
+	baseModel := h.baseModelIDForExtraction("")
+	archive, err := extractValidatedNarrativeLedger(ctx, previous, chapterNumber, title, content, prompt, func(retry int, prompt string) (string, error) {
+		modelID := chooseStoryMemoryExtractionModel(retry, baseModel, selectedModel, manualRetry)
+		if modelID == "" {
+			return "", fmt.Errorf("没有可用的基础账本模型，请检查基础模型配置")
+		}
+		trace.SetModel(modelID)
+		result, err := h.services.AI.Call(ctx, userID, prompt, modelID, nil, nil, "narrative_ledger_roll")
+		if err != nil {
+			return "", err
+		}
+		return result.Content, nil
+	}, trace.Record)
+	if err != nil {
+		failure = err
 		return failure
 	}
-
-	for i := range newLedger.Facts {
-		newLedger.Facts[i].SourceChapter = chapterNumber
-		newLedger.Facts[i].SourceHash = service.ContentHash(content)
-	}
-	archive := mergeStoryArchive(previousArchive, newLedger, content)
-	archiveJSONBytes, marshalErr := json.Marshal(archive)
-	if marshalErr != nil {
-		failure = marshalErr
+	// One validated state produces both persistence views. Projection cannot
+	// mutate the archive or invent state from nonappearance.
+	newLedger := projectNarrativeLedger(archive, chapterNumber+1, "")
+	archiveJSONBytes, err := json.Marshal(archive)
+	if err != nil {
+		failure = err
 		return failure
 	}
-
-	// Enforce hard programmatic guardrails
-	if newLedger.Protagonist.Name == "" {
-		newLedger.Protagonist = prevLedger.Protagonist
-	}
-	if len(newLedger.Crises) > 3 {
-		newLedger.Crises = newLedger.Crises[:3]
-	}
-
-	// 1. Facts & Milestones Guardrails:
-	// Inherit VolumeAnchors if AI didn't return any; VolumeAnchors are NEVER evicted in the volume!
-	if len(newLedger.VolumeAnchors) == 0 && len(prevLedger.VolumeAnchors) > 0 {
-		newLedger.VolumeAnchors = prevLedger.VolumeAnchors
-	}
-	if len(newLedger.VolumeAnchors) > 6 {
-		newLedger.VolumeAnchors = newLedger.VolumeAnchors[:6]
-	}
-	if len(newLedger.RecentMilestones) > 4 {
-		newLedger.RecentMilestones = newLedger.RecentMilestones[len(newLedger.RecentMilestones)-4:]
-	}
-
-	// Unify Milestones array for backward compatibility
-	unifiedMilestones := make([]string, 0, len(newLedger.VolumeAnchors)+len(newLedger.RecentMilestones)+len(newLedger.Milestones))
-	seenM := make(map[string]bool)
-	for _, a := range newLedger.VolumeAnchors {
-		if !seenM[a] && strings.TrimSpace(a) != "" {
-			unifiedMilestones = append(unifiedMilestones, a)
-			seenM[a] = true
-		}
-	}
-	for _, m := range newLedger.RecentMilestones {
-		if !seenM[m] && strings.TrimSpace(m) != "" {
-			unifiedMilestones = append(unifiedMilestones, m)
-			seenM[m] = true
-		}
-	}
-	if len(unifiedMilestones) == 0 {
-		for _, m := range newLedger.Milestones {
-			if !seenM[m] && strings.TrimSpace(m) != "" {
-				unifiedMilestones = append(unifiedMilestones, m)
-				seenM[m] = true
-			}
-		}
-	}
-	newLedger.Milestones = unifiedMilestones
-
-	// 2. Character Immunity & Lifecycle Guardrails:
-	// Collect names of characters bound to Crises or SeedBank (IMMUNITY from pruning)
-	bondedCharacters := make(map[string]bool)
-	for _, c := range newLedger.Crises {
-		for name := range newLedger.Characters {
-			if strings.Contains(c.Description, name) {
-				bondedCharacters[name] = true
-			}
-		}
-	}
-	for _, s := range newLedger.SeedBank {
-		for name := range newLedger.Characters {
-			if strings.Contains(s.Clue, name) {
-				bondedCharacters[name] = true
-			}
-		}
-	}
-	// Inherit CORE roleType from prevLedger if prev was marked CORE
-	for name, prevChar := range prevLedger.Characters {
-		if prevChar.RoleType == "CORE" {
-			if char, ok := newLedger.Characters[name]; ok {
-				char.RoleType = "CORE"
-				newLedger.Characters[name] = char
-			} else {
-				// If a CORE character wasn't mentioned in this chapter, preserve them in DORMANT!
-				prevChar.Status = "DORMANT"
-				if prevChar.Location == "" {
-					prevChar.Location = "场外待命/暂时脱离主线视线"
-				}
-				newLedger.Characters[name] = prevChar
-			}
-		}
-	}
-
-	for name, char := range newLedger.Characters {
-		if char.RoleType == "" {
-			char.RoleType = "ACTIVE"
-		}
-		if char.Status == "" {
-			char.Status = "ACTIVE"
-		}
-
-		isDead := strings.Contains(char.Attitude, "战死") || strings.Contains(char.Attitude, "阵亡") || strings.Contains(char.Attitude, "牺牲") || strings.Contains(char.KnownTruth, "战死") || strings.Contains(char.KnownTruth, "阵亡") || strings.Contains(char.KnownTruth, "牺牲")
-		if isDead {
-			char.Status = "EXITED"
-			if char.LastAppearedChapter > 0 && char.LastAppearedChapter < chapterNumber-4 {
-				delete(newLedger.Characters, name)
-				continue
-			}
-			newLedger.Characters[name] = char
-			continue
-		}
-
-		// CORE characters: NEVER deleted! If absent for >6 chapters, put in DORMANT (场外休眠)
-		if char.RoleType == "CORE" {
-			if char.LastAppearedChapter > 0 && char.LastAppearedChapter < chapterNumber-6 {
-				char.Status = "DORMANT"
-				if char.Location == "" {
-					char.Location = "暂时脱离主线视线/场外待命"
-				}
-			} else {
-				char.Status = "ACTIVE"
-			}
-			newLedger.Characters[name] = char
-			continue
-		}
-
-		// Immunity: bound to Crises or SeedBank
-		if bondedCharacters[name] {
-			newLedger.Characters[name] = char
-			continue
-		}
-
-		// Passing / minor characters:
-		// If haven't appeared for 8+ chapters, prune from active ledger
-		if (char.RoleType == "PASSING" || char.RoleType == "ACTIVE") && char.LastAppearedChapter > 0 && char.LastAppearedChapter < chapterNumber-8 {
-			delete(newLedger.Characters, name)
-			continue
-		}
-		newLedger.Characters[name] = char
-	}
-
-	// Keep only the short snapshot in the prompt-facing ledger; the complete
-	// archive retains pruned entities, facts and resolved clues with a revision.
-	newLedger.Facts = nil
-	stateJSONBytes, marshalErr := json.Marshal(newLedger)
-	if marshalErr != nil {
-		failure = marshalErr
+	stateJSONBytes, err := json.Marshal(newLedger)
+	if err != nil {
+		failure = err
 		return failure
 	}
 	volumeRow := h.agenticCurrentVolumeRow(novelID, chapterNumber)
 	volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
-	failure = h.services.CommitStoryMemory(novelID, chapterNumber, content, string(stateJSONBytes), string(archiveJSONBytes), service.MemorySummary(newLedger.Milestones, chapterNumber, title), volumeID, attempt)
+	failure = h.services.CommitStoryMemory(novelID, chapterNumber, content, string(stateJSONBytes), string(archiveJSONBytes), archive.ChapterSummary, volumeID, attempt)
 	if failure != nil {
 		return failure
 	}
@@ -537,86 +368,59 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 	return nil
 }
 
-// This bounds input characters, not provider-specific token counts. Do not
-// silently truncate prose or facts merely to fit a model request.
-func checkStoryMemoryPromptSize(prompt string) error {
-	if len([]rune(prompt)) > 64000 {
-		return fmt.Errorf("本章正文与历史记忆合计超过 64000 字符，本次未调用模型；请拆分长章节或整理过长的记忆后重试")
+// manualRetry 只能来自用户明确点击同步/重试，不能由历史失败状态推断。
+// 自动生成、自动补账即使失败，也不能悄悄使用页面选中的写作模型。
+func chooseStoryMemoryExtractionModel(attempt int, baseModel, selectedModel string, manualRetry bool) string {
+	if manualRetry && attempt > 0 && strings.TrimSpace(selectedModel) != "" {
+		return strings.TrimSpace(selectedModel)
 	}
-	return nil
+	return strings.TrimSpace(baseModel)
 }
 
 func (h *CompatHandler) buildNarrativeLedgerRollPrompt(prevJSON string, chapterNumber int, title, content string) string {
-	if template := managedPromptContent(h.services, "narrative.ledger.roll.v1"); template != "" {
-		return renderPromptTemplate(template, map[string]any{
-			"previous_ledger_json": prevJSON,
-			"chapter_number":       chapterNumber,
-			"chapter_title":        title,
-			"chapter_content":      content,
-		})
-	}
-	return fmt.Sprintf(`你是一个长篇网络小说「状态演化与叙事记账架构师」。
-你的任务是：根据【上一章账本 JSON】与【本章正文】，进行精确的事实增量审计，输出【更新后的本章账本 JSON】。
-
-## 核心铁律
-1. **绝对禁止脑补未来**：只记录本章已经发生写成的事实，严禁推测后续。
-2. **容量熔断控制**：
-   - crises（未决危机）最多保留 3 条，已化解的立即删除，总数超过 3 条淘汰最不紧急的。
-   - milestones（定局大事实）最多保留 5 条，每章至多新增 1 条大转折；超过 5 条自动淘汰最老的一条。
-3. **角色字典动态增量管理**：
-   - characters 必须是一个键值对字典（Key 是角色名，如 "李正"）。
-   - 【新登场角色】：若本章正文中有新的具名配角出场，自动作为新 Key 加入 characters 字典，记录其态度、知情度与本章章节号。
-   - 【已有登场角色】：用本章最新认知覆盖；本章未出场的角色，原样完整保留，严禁丢失。
-   - 【战死/退场角色】：在 attitude 和 knownTruth 中明确注明（如“已壮烈牺牲/已重伤退隐”）。
-4. **只返回纯 JSON**：严禁开场白、解释说明或 markdown 代码块标记。
-
-## 数据结构格式
-{
-  "protagonist": {
-    "name": "主角姓名",
-    "publicIdentity": "外界当前已知的表面身份与定位",
-    "revealedSkills": ["外界已亲眼见识过的能力/表现"],
-    "hiddenCards": ["尚未暴露给外界的真实底牌、系统或实力"]
-  },
-  "characters": {
-    "角色姓名": {
-      "attitude": "当前对主角的态度与心理",
-      "knownTruth": "当前对主角底细的具体知情度（核心！写清到底知不知道主角底牌，还是只当普通人）",
-      "lastAppearedChapter": %d
-    }
-  },
-  "crises": [
-    {
-      "id": "简短危机标识符",
-      "description": "尚未解决的具体危机/悬念/倒计时",
-      "introducedChapter": 1,
-      "urgency": "HIGH / MEDIUM / LOW"
-    }
-  ],
-  "milestones": [
-    "第N章：一句话定局事实（仅记录产生永久影响的重大转折，普通日常不新增）"
-  ],
-  "seedBank": [
-    {
-      "id": "seed_xxx",
-      "clue": "本章无意间埋下的微小线索或伏笔物品/奇异现象",
-      "plantedChapter": %d,
-      "status": "PENDING"
-    }
-  ]
+	v2 := managedPromptContent(h.services, "narrative.ledger.roll.v2")
+	v1 := managedPromptContent(h.services, "narrative.ledger.roll.v1")
+	return renderNarrativeLedgerRollPrompt(v1, v2, prevJSON, chapterNumber, title, content)
 }
 
-【上一章账本状态】：
-%s
+func renderNarrativeLedgerRollPrompt(v1, v2, prevJSON string, chapterNumber int, title, content string) string {
+	template := selectLedgerRollTemplate(v1, v2)
+	if customLegacyLedgerRollPrompt(v1, v2) {
+		var input map[string]json.RawMessage
+		if json.Unmarshal([]byte(prevJSON), &input) == nil {
+			// A full-state legacy prompt tends to copy the input schema. Do not
+			// give it v2 metadata that would mislabel its output as a delta.
+			for _, key := range []string{"schemaVersion", "complete", "sourceChapter", "sourceHash", "changes"} {
+				delete(input, key)
+			}
+			data, _ := json.Marshal(input)
+			prevJSON = string(data)
+		}
+	}
+	return renderPromptTemplate(template, map[string]any{
+		"previous_ledger_json": prevJSON,
+		"chapter_number":       chapterNumber,
+		"chapter_title":        title,
+		"chapter_content":      content,
+	})
+}
 
-【本章章节信息】：
-章节号：第 %d 章
-章节标题：%s
+func customLegacyLedgerRollPrompt(v1, v2 string) bool {
+	normalize := func(value string) string { return strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n")) }
+	return (v2 == "" || normalize(v2) == normalize(service.DefaultNarrativeLedgerRollPromptV2())) && v1 != "" && normalize(v1) != normalize(service.DefaultNarrativeLedgerRollPromptV1())
+}
 
-【本章正文内容】：
-%s
-
-请直接返回更新后的纯 JSON 数据：`, chapterNumber, chapterNumber, prevJSON, chapterNumber, title, content)
+func selectLedgerRollTemplate(v1, v2 string) string {
+	template := service.DefaultNarrativeLedgerRollPromptV2()
+	// Preserve explicit edits to either managed template. Merely having the
+	// old built-in v1 seed in the database must not pin new installs to v1.
+	if v2 != "" {
+		template = v2
+	}
+	if customLegacyLedgerRollPrompt(v1, v2) {
+		template = v1 + "\n\n兼容审计规则：仍输出旧版账本结构，不要复制输入中的 schemaVersion、complete、sourceChapter、sourceHash、changes 等程序元数据。输入只含筛选出的历史状态；未提供的对象不代表不存在。只更新正文有依据的人物；回忆、梦境和提及不能记为本章真实出场。已解决危机保留原 id 并输出 status:RESOLVED，不能仅从数组删除。未再提及的底牌不代表公开。另输出 facts 数组，每项 entity、aliases、kind、value、evidence（本章原句）、certainty（explicit/claim/inferred）、perspective（说话人/推测者），没有新事实返回 []。"
+	}
+	return template
 }
 
 // renderNarrativeLedgerForOutline renders continuity snapshot for 5~10 chapter outline generation in volume.go
@@ -626,96 +430,7 @@ func renderNarrativeLedgerForOutline(db *gorm.DB, schema *store.SchemaInspector,
 		return ""
 	}
 
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("这是截至第 %d 章的叙事账本快照，记录了最新发生的确切事实：\n", actualChapter))
-
-	// Protagonist
-	b.WriteString(fmt.Sprintf("• 主角（%s）：公开身份【%s】\n", ledger.Protagonist.Name, ledger.Protagonist.PublicIdentity))
-	if len(ledger.Protagonist.RevealedSkills) > 0 {
-		b.WriteString(fmt.Sprintf("  - 已暴露手段：%s\n", strings.Join(ledger.Protagonist.RevealedSkills, "、")))
-	}
-	if len(ledger.Protagonist.HiddenCards) > 0 {
-		b.WriteString(fmt.Sprintf("  - 未暴露底牌：%s（规划细纲时切勿让配角无端知晓）\n", strings.Join(ledger.Protagonist.HiddenCards, "、")))
-	}
-
-	// Active & Dormant Characters
-	if len(ledger.Characters) > 0 {
-		type charEntry struct {
-			name string
-			char CharacterLedger
-		}
-		activeEntries := make([]charEntry, 0, len(ledger.Characters))
-		dormantEntries := make([]charEntry, 0, len(ledger.Characters))
-		for name, char := range ledger.Characters {
-			if char.Status == "DORMANT" || (char.RoleType == "CORE" && char.LastAppearedChapter < batchStartGlobal-6) {
-				dormantEntries = append(dormantEntries, charEntry{name: name, char: char})
-			} else if char.Status != "EXITED" {
-				activeEntries = append(activeEntries, charEntry{name: name, char: char})
-			}
-		}
-		sort.SliceStable(activeEntries, func(i, j int) bool {
-			return activeEntries[i].char.LastAppearedChapter > activeEntries[j].char.LastAppearedChapter
-		})
-
-		if len(activeEntries) > 0 {
-			b.WriteString("• 关键在场角色当前知情度与动态：\n")
-			for _, entry := range activeEntries {
-				if entry.char.LastAppearedChapter >= batchStartGlobal-8 || entry.char.RoleType == "CORE" {
-					b.WriteString(fmt.Sprintf("  - %s：态度【%s】；知情度【%s】（最后出场：第%d章）\n", entry.name, entry.char.Attitude, entry.char.KnownTruth, entry.char.LastAppearedChapter))
-				}
-			}
-		}
-
-		if len(dormantEntries) > 0 {
-			b.WriteString("• 场外可调度核心人物（暂不在场，规划本批细纲时可作为外力援军、通信或变数调度）：\n")
-			for _, entry := range dormantEntries {
-				loc := entry.char.Location
-				if loc == "" {
-					loc = "场外待命/暂时脱离主线视线"
-				}
-				b.WriteString(fmt.Sprintf("  - %s（核心人物）：位置【%s】；态度【%s】；知情度【%s】\n", entry.name, loc, entry.char.Attitude, entry.char.KnownTruth))
-			}
-		}
-	}
-
-	// Crises
-	if len(ledger.Crises) > 0 {
-		b.WriteString("• 悬而未决危机（本次批次细纲需重点解决或推进）：\n")
-		for _, crisis := range ledger.Crises {
-			b.WriteString(fmt.Sprintf("  - [%s] %s\n", crisis.Urgency, crisis.Description))
-		}
-	}
-
-	// Facts & Milestones
-	if len(ledger.VolumeAnchors) > 0 {
-		b.WriteString("• 本卷不可逆核心大事实基石（整卷不破之势）：\n")
-		for _, anchor := range ledger.VolumeAnchors {
-			b.WriteString(fmt.Sprintf("  - %s\n", anchor))
-		}
-	}
-	if len(ledger.RecentMilestones) > 0 {
-		b.WriteString("• 近期阶段落地事实（微观走势）：\n")
-		for _, milestone := range ledger.RecentMilestones {
-			b.WriteString(fmt.Sprintf("  - %s\n", milestone))
-		}
-	} else if len(ledger.Milestones) > 0 {
-		b.WriteString("• 近期既成事实（定局不可颠覆）：\n")
-		for _, milestone := range ledger.Milestones {
-			b.WriteString(fmt.Sprintf("  - %s\n", milestone))
-		}
-	}
-
-	// Seed Bank
-	if len(ledger.SeedBank) > 0 {
-		b.WriteString("• 草蛇灰线·伏笔种子库（规划细纲时可伺机引动回收或发酵）：\n")
-		for _, seed := range ledger.SeedBank {
-			if seed.Status == "PENDING" || seed.Status == "ACTIVATED" {
-				b.WriteString(fmt.Sprintf("  - [第%d章埋下] %s（状态：%s）\n", seed.PlantedChapter, seed.Clue, seed.Status))
-			}
-		}
-	}
-
-	return strings.TrimSpace(b.String())
+	return renderLedgerForOutline(projectNarrativeLedger(*ledger, batchStartGlobal, ""), actualChapter)
 }
 
 // GetNarrativeLedger returns narrative ledger snapshot list and details for a chapter
@@ -738,17 +453,42 @@ func (h *CompatHandler) GetNarrativeLedger(c *gin.Context) {
 		ChapterNumber int       `json:"chapterNumber"`
 		Title         string    `json:"title"`
 		UpdatedAt     time.Time `json:"updatedAt"`
+		MemoryState   string    `json:"memoryState"`
+		LastError     string    `json:"lastError,omitempty"`
+	}
+	var memoryStatus service.StoryMemoryStatus
+	if h.services.Schema.TableExists("chapter_memory_jobs") {
+		var err error
+		memoryStatus, err = h.services.StoryMemoryStatus(novelID, 0)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": err.Error()})
+			return
+		}
+	}
+	memoryByChapter := make(map[int]service.MemoryChapterStatus, len(memoryStatus.Chapters))
+	for _, row := range memoryStatus.Chapters {
+		memoryByChapter[row.ChapterNumber] = row
 	}
 	var chapterRows []struct {
 		ChapterNumber int       `json:"chapter_number"`
 		UpdatedAt     time.Time `json:"updated_at"`
 	}
-	_ = h.services.DB.Raw(`
-		SELECT chapter_number, updated_at
-		FROM chapter_narrative_states
-		WHERE novel_id = ?
-		ORDER BY chapter_number ASC
-	`, novelID).Scan(&chapterRows).Error
+	if h.services.Schema.TableExists("chapters") {
+		_ = h.services.DB.Raw(`
+			SELECT c.chapter_number, COALESCE(s.updated_at, c.updated_at) AS updated_at
+			FROM chapters c
+			LEFT JOIN chapter_narrative_states s ON s.novel_id = c.novel_id AND s.chapter_number = c.chapter_number
+			WHERE c.novel_id = ? AND TRIM(COALESCE(c.content, '')) <> ''
+			ORDER BY c.chapter_number ASC
+		`, novelID).Scan(&chapterRows).Error
+	} else {
+		_ = h.services.DB.Raw(`
+			SELECT chapter_number, updated_at
+			FROM chapter_narrative_states
+			WHERE novel_id = ?
+			ORDER BY chapter_number ASC
+		`, novelID).Scan(&chapterRows).Error
+	}
 
 	titleMap := map[int]string{}
 	if h.services.Schema.TableExists("chapters") {
@@ -772,10 +512,23 @@ func (h *CompatHandler) GetNarrativeLedger(c *gin.Context) {
 		if t == "" {
 			t = fmt.Sprintf("第%d章", row.ChapterNumber)
 		}
+		memoryState := "ready"
+		lastError := ""
+		if h.services.Schema.TableExists("chapter_memory_jobs") {
+			memoryState = "stale"
+			if state, ok := memoryByChapter[row.ChapterNumber]; ok {
+				memoryState, lastError = state.State, state.LastError
+				if memoryState == "ready" && state.LegacyThrough > row.ChapterNumber {
+					memoryState = "legacy"
+				}
+			}
+		}
 		chapters = append(chapters, chapterItem{
 			ChapterNumber: row.ChapterNumber,
 			Title:         t,
 			UpdatedAt:     row.UpdatedAt,
+			MemoryState:   memoryState,
+			LastError:     lastError,
 		})
 	}
 
@@ -788,7 +541,21 @@ func (h *CompatHandler) GetNarrativeLedger(c *gin.Context) {
 	}
 
 	var stateJSON string
-	if targetChapter > 0 {
+	memoryState := "missing"
+	memoryError := ""
+	legacyThrough := 0
+	if targetChapter > 0 && h.services.Schema.TableExists("chapter_memory_jobs") {
+		memoryState = "stale"
+		if state, ok := memoryByChapter[targetChapter]; ok {
+			memoryState, memoryError = state.State, state.LastError
+			legacyThrough = state.LegacyThrough
+			if memoryState == "ready" && state.LegacyThrough > targetChapter {
+				memoryState = "legacy"
+				memoryError = fmt.Sprintf("旧图谱已经迁移，接续账本在第%d章末；从第%d章继续写无需重新同步旧正文。第%d章没有独立历史快照，可查看迁移末章账本。", state.LegacyThrough, state.LegacyThrough+1, targetChapter)
+			}
+		}
+	}
+	if targetChapter > 0 && (memoryState == "ready" || !h.services.Schema.TableExists("chapter_memory_jobs")) {
 		_ = h.services.DB.Raw(`
 			SELECT state_json
 			FROM chapter_narrative_states
@@ -810,6 +577,11 @@ func (h *CompatHandler) GetNarrativeLedger(c *gin.Context) {
 		"chapters":       chapters,
 		"currentChapter": targetChapter,
 		"ledger":         ledger,
+		"memoryState":    memoryState,
+		"memoryError":    memoryError,
+		"validThrough":   memoryStatus.ValidThrough,
+		"legacyThrough":  legacyThrough,
+		"graphMigration": memoryStatus.GraphMigration,
 	})
 }
 
@@ -832,28 +604,47 @@ func (h *CompatHandler) SaveNarrativeLedger(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "error", "message": "chapter_narrative_states 表不存在"})
 		return
 	}
+	if h.services.Schema.TableExists("chapter_memory_jobs") {
+		status, err := h.services.StoryMemoryStatus(novelID, payload.ChapterNumber+1)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": err.Error()})
+			return
+		}
+		if status.ValidThrough < payload.ChapterNumber {
+			c.JSON(http.StatusConflict, gin.H{"status": "error", "message": "当前章节账本尚未同步完成，请先重试故事记忆同步"})
+			return
+		}
+	}
 
-	stateJSONBytes, err := json.MarshalIndent(payload.Ledger, "", "  ")
+	previous, err := h.readStoryArchive(novelID, payload.ChapterNumber+1)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"status": "error", "message": "序列化账本 JSON 失败: " + err.Error()})
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": err.Error()})
+		return
+	}
+	var saved struct{ StateJSON string }
+	_ = h.services.DB.Table("chapter_narrative_states").Select("state_json").Where("novel_id = ? AND chapter_number = ?", novelID, payload.ChapterNumber).Take(&saved).Error
+	var visible NarrativeLedger
+	_ = json.Unmarshal([]byte(saved.StateJSON), &visible)
+	var chapter struct{ Content string }
+	if err := h.services.DB.Table("chapters").Select("content").Where("novel_id = ? AND chapter_number = ?", novelID, payload.ChapterNumber).Take(&chapter).Error; err != nil {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": "无法读取本章正文"})
+		return
+	}
+	archive := mergeAuthorLedgerOverride(previous, visible, *payload.Ledger, payload.ChapterNumber, chapter.Content)
+	snapshot := projectNarrativeLedger(archive, payload.ChapterNumber+1, "")
+	stateJSONBytes, err := json.Marshal(snapshot)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": err.Error()})
+		return
+	}
+	archiveBytes, err := json.Marshal(archive)
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": err.Error()})
 		return
 	}
 	stateJSON := string(stateJSONBytes)
-
 	volumeRow := h.agenticCurrentVolumeRow(novelID, payload.ChapterNumber)
 	volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
-
-	previous := h.lastStoryArchive(novelID, payload.ChapterNumber+1)
-	archive := mergeStoryArchive(previous, *payload.Ledger, "")
-	// Author supplied current character states win over old extracted facts.
-	for i, fact := range archive.Facts {
-		if char, ok := payload.Ledger.Characters[fact.Entity]; ok && fact.Kind == "知情度" {
-			archive.Facts[i].Value = char.KnownTruth
-			archive.Facts[i].Certainty = "author_override"
-			archive.Facts[i].Evidence = "作者修正"
-		}
-	}
-	archiveBytes, _ := json.Marshal(archive)
 	if err := h.services.SaveStoryMemoryOverride(novelID, payload.ChapterNumber, stateJSON, string(archiveBytes), volumeID); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "message": "保存账本失败：" + err.Error()})
 		return
@@ -864,7 +655,7 @@ func (h *CompatHandler) SaveNarrativeLedger(c *gin.Context) {
 		"message": "叙事状态账本保存成功",
 		"data": gin.H{
 			"chapterNumber": payload.ChapterNumber,
-			"ledger":        payload.Ledger,
+			"ledger":        snapshot,
 		},
 	})
 }

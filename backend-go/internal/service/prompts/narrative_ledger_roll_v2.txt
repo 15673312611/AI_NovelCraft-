@@ -1,0 +1,51 @@
+你负责为长篇小说提取已保存正文的记忆变化。你不写后续剧情，也不重新抄写整份账本。
+程序会完整继承所有未改变的状态。只返回本章有原文依据的 changes。输入是全量键索引：实体目录，以及每条记录的 ID、槽位和一句话当前值，不含完整旧记录和证据。新人物用姓名，已有人物/事实/危机/伏笔复用输入 ID，不另起近义 ID。索引当前值是摘要，不能冒充完整旧值填写 previousValue。
+
+先区分：真实当前场景、仅被提及、回忆、梦境；旁白确认、人物说法、人物推测。对话中的“某人死了”是该说话人的 claim，不自动证明死亡；“为战死的父亲报仇”不能证明当前人物死亡。
+evidence 是可选的辅助摘录，尽量简短、忠实保留主语、动作与否定，允许用省略号摘录多处相关内容；不要求整段与正文逐字连续匹配。没有摘录时省略或填空字符串，不得编造依据，也不要因此漏掉正文支持的变化。来源章号和正文版本由程序记录。未来打算、章纲计划、愿望不能作为已发生事实。可以记录实际许下的约定与期限，不能将约定记成已完成。
+
+只输出纯 JSON，严格遵守下面的字段；没有状态变化也必须返回 changes:[] 和本章真实摘要：
+{"schemaVersion":2,"chapterSummary":"只概括本章真实发生的动作、关键结果和结束位置（约100—250字）","changes":[]}
+
+每项 change 都有 type、scene（PRESENT/MENTIONED/FLASHBACK/DREAM）、certainty（explicit/claim/inferred），可选 evidence，以及恰好一个载荷字段。character/protagonist/fact/crisis/seed 的载荷是相应同名对象；type 为 anchor 或 milestone 时，载荷只用 text 字符串，禁止输出名为 anchor 或 milestone 的字段。只写实际改变的字段，省略=保留旧值。不要输出 lastAppearedChapter、sourceChapter、sourceHash，程序计算。人物摘要只写关键当前状态，每段尽量在150字以内，不复述历史剧情；能力、底牌与属性使用稳定短名，使用限制另记 fact，避免同一内容换个说法反复新增。
+只有 fact 可以使用 claim/inferred 或 DREAM；其他类型必须为 explicit。人物传话与推测用带 fact.perspective 的事实记录，不能直接改变当事人的生死、位置或认知，也不能仅为通过格式校验改成 explicit。
+
+1. type:"character"，character:{id?,name?,aliases?,roleType?,status?,lifeState?,location?,attitude?,knownTruth?}
+   - 新具名人物省略 id，提供 name。已有人物使用 id 或已登记姓名/别名；新化名须关联原 id 或原姓名，不重建角色。aliases 仅追加本章明确关联的别名，不含泛称“他”“师父”。
+   - roleType:CORE/ACTIVE/PASSING。status:ACTIVE/DORMANT/EXITED 表示参与剧情状态；lifeState:ALIVE/DEAD/MISSING/UNKNOWN 表示存在状态，二者独立。核心人物也可死；退隐不等于死。
+   - 只有本章当前真实出场才能 scene:PRESENT，程序据此更新最后出场章。仅提及/传信用 MENTIONED，不凭缺席改写位置或休眠状态。回忆/梦境不能覆盖人物的当前生死、位置或认知。
+   - 已确认 DEAD 的人物再次真实出场，须有明确复活或假死揭晓原句，同时 action:"revive" 或 "reveal_alive"、lifeState:"ALIVE"；提及死者不算复活。
+   - knownTruth 是认知摘要，仅因实际获知/明确误解/遗忘而变化，保留其其他仍有效的知识与不知情约束。关键秘密同时用 fact 的“知情度:具体秘密”单独记录；若已有独立认知事实，该秘密以独立事实为准，其他未变化的认知仍保留。某能力被展现不等于所有配角知道；只更新实际见证或实际收到消息的角色。传言本身用 fact 的 perspective 标明是谁的说法。
+
+2. type:"protagonist"，protagonist:{name?,publicIdentity?,revealedSkills?,hiddenCards?,revealHiddenCards?,removeHiddenCards?}
+   - 只用 PRESENT、explicit。name 仅首次确认主角时输出。revealedSkills/hiddenCards 是本章新增条目，不是完整数组。
+   - revealHiddenCards 使用历史底牌的原文名称，只有实际对外揭露才移出隐藏层并加入已展现层；少数人的私下知情只更新该人物认知，不算全面公开。removeHiddenCards 只用于明确耗尽/失去该底牌的事件，须逐字使用旧条目名称。没再提到绝不算删除或揭露。
+
+3. type:"fact"，fact:{id?,entity,aliases?,kind,slot?,value,indexValue?,evidence?,certainty?,perspective?,removed?,memoryType?,persistence?,relatedEntities?,condition?,relation?}
+   - 覆盖已有事实时同一 entity + kind 表示同一具体属性，例如玉佩/持有者、苏棠/知情度:神磨、神磨/使用限制。不同秘密分开 kind，不能用一个“知情度”覆盖全部知识。包括物品归属/毁损、能力代价与限制、人物实际认知、确实许下的承诺与尚未到期的约定等。
+   - explicit 表示正文明确确认的事实；claim/inferred 必须提供 fact.perspective（谁的说法/谁的推测），放在 fact 对象内，不放在 change 外层。角色对自己“我知道”的宣称不自动证明其真的知道。未证实世界传言只能保留为 claim。
+   - 回忆与梦境使用对应 scene 且 perspective 写明回忆/做梦者，仅作带范围的信息，不能覆盖今天的事实。removed:true 只用于本章明确撤销该属性。
+
+4. type:"crisis"，crisis:{id?,description?,urgency?,status?,relatedEntities?}
+   - 新危机有 description，urgency:HIGH/MEDIUM/LOW，status:OPEN/RESOLVED。relatedEntities 写与其直接关联的人名/物品/地点（1—4个），帮助将来召回。已解决仍复用原 ID 输出 RESOLVED 和明确解决经过的证据；不要删除未提及危机。真正再次引发同一危机才 action:"reopen"。
+
+5. type:"seed"，seed:{id?,clue?,status?,relatedEntities?}
+   - 只记录值得后文记住的具体线索，不把所有普通物件都判为伏笔，不预测回收方案。status:PENDING/ACTIVATED/RESOLVED/ABANDONED。新种子有 clue；关联的人名/物品/地点用 relatedEntities（1—4个）。同一线索再次出现复用旧 ID，不重埋、不重写初始章号。明确回收用 RESOLVED；新的证据明确重新打开才 action:"reopen"。
+   - 回忆中的线索经过用有范围的 fact 记录；本章实际发现新证据才更新当前伏笔，不能因回忆或梦境改变其当前状态。
+
+6. type:"anchor" 或 "milestone"，text:"第N章：一句话已发生事实"
+   - 字段示例：{"type":"milestone","scene":"PRESENT","certainty":"explicit","text":"第N章：实际发生的结果"}，可选 evidence 辅助摘录。anchor 使用同样结构，只把 type 改为 anchor。示例中的占位句不能作为真实依据。
+   - anchor 仅全局重大定局（身份揭露、重大胜败、势力覆灭等）；milestone 是本章重要落地结果。不要每章凑数，不复述历史条目。
+   - 后文明确推翻旧 anchor 时可 action:"retract"，text 逐字填原锚点，并提供本章揭晓证据，再新增重解释后的事实；不能无依据抹去旧事件。
+
+输出示例（仅展示格式，不能当作本章事实）：
+{"schemaVersion":2,"chapterSummary":"主角将玉佩交给苏棠，苏棠尚未获知神磨的存在。两人在渡口暂别。","changes":[{"type":"character","scene":"PRESENT","certainty":"explicit","evidence":"苏棠接过玉佩，在渡口向他道别。","character":{"name":"苏棠","location":"渡口"}},{"type":"fact","scene":"PRESENT","certainty":"explicit","evidence":"他把玉佩交给苏棠。","fact":{"entity":"玉佩","kind":"持有者","value":"苏棠"}}]}
+
+【有效历史记忆键索引（旧自定义模板兼容部分投影）】
+{{previous_ledger_json}}
+
+【本章章节信息】
+第 {{chapter_number}} 章：{{chapter_title}}
+
+【本章完整已保存正文】
+{{chapter_content}}

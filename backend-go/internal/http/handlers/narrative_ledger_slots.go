@@ -7,15 +7,32 @@ func canonicalLedgerKind(kind string) string { return strings.TrimSpace(kind) }
 
 func inheritLedgerFactMetadata(prior StoryFact, fact StoryFact) StoryFact {
 	fact.Aliases = ledgerStrings(prior.Aliases, fact.Aliases)
+	if fact.ID == "" {
+		fact.ID = prior.ID
+	}
+	if fact.Slot == "" {
+		fact.Slot = prior.Slot
+	}
+	if fact.Persistence == "" {
+		fact.Persistence = prior.Persistence
+	}
+	if fact.Relation == nil {
+		fact.Relation = prior.Relation
+	}
+	if fact.IndexValue == "" && fact.Value == prior.Value {
+		fact.IndexValue = prior.IndexValue
+	}
 	if fact.MemoryType == "" {
 		fact.MemoryType = prior.MemoryType
 	}
 	// Older/custom extractors omit this field. Preserve its constraint; an
-	// actual release must say so explicitly (e.g. "已解除，无额外条件").
+	// actual release uses the explicit clearCondition operation.
 	if fact.Condition == "" {
 		fact.Condition = prior.Condition
 	}
-	fact.RelatedEntities = ledgerStrings(prior.RelatedEntities, fact.RelatedEntities)
+	if fact.RelatedEntities == nil {
+		fact.RelatedEntities = prior.RelatedEntities
+	}
 	return fact
 }
 

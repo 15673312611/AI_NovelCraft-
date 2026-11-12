@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -96,6 +97,18 @@ func (h *CompatHandler) syncStoryMemoryBefore(ctx context.Context, userID, novel
 	return h.syncStoryMemoryBatch(ctx, userID, novelID, before, model, progress, false)
 }
 
+func requireReadyStoryMemory(status service.StoryMemoryStatus) error {
+	if status.PendingFrom > 0 {
+		for _, item := range status.Chapters {
+			if item.State == "running" {
+				return fmt.Errorf("第%d章故事记忆正在同步，已暂停后续生成，请等待完成", item.ChapterNumber)
+			}
+		}
+		return fmt.Errorf("第%d章起故事账本尚未同步成功，已暂停后续生成；请先重试同步账本，成功后才能继续", status.PendingFrom)
+	}
+	return nil
+}
+
 const automaticMemoryChapterLimit = 3
 const manualMemoryChapterLimit = 5
 const automaticMemoryBodyLimit = 20000
@@ -178,21 +191,54 @@ func (h *CompatHandler) syncStoryMemoryBatch(ctx context.Context, userID, novelI
 }
 
 type StoryFact struct {
-	SourceChapter int      `json:"sourceChapter,omitempty"`
-	SourceHash    string   `json:"sourceHash,omitempty"`
-	Entity        string   `json:"entity"`
-	Aliases       []string `json:"aliases,omitempty"`
-	Kind          string   `json:"kind"`
-	Value         string   `json:"value"`
-	Evidence      string   `json:"evidence"`
-	Certainty     string   `json:"certainty"`
-	Removed       bool     `json:"removed,omitempty"`
+	ID              string          `json:"id,omitempty"`
+	Slot            string          `json:"slot,omitempty"`
+	IndexValue      string          `json:"indexValue,omitempty"`
+	Persistence     string          `json:"persistence,omitempty"`
+	Relation        *LedgerRelation `json:"relation,omitempty"`
+	SourceChapter   int             `json:"sourceChapter,omitempty"`
+	SourceHash      string          `json:"sourceHash,omitempty"`
+	Entity          string          `json:"entity"`
+	Aliases         []string        `json:"aliases,omitempty"`
+	Kind            string          `json:"kind"`
+	Value           string          `json:"value"`
+	Evidence        string          `json:"evidence"`
+	Certainty       string          `json:"certainty"`
+	Removed         bool            `json:"removed,omitempty"`
+	Perspective     string          `json:"perspective,omitempty"` // Speaker/observer for claims and inferences.
+	Scene           string          `json:"scene,omitempty"`
+	MemoryType      string          `json:"memoryType,omitempty"` // STATE / EVENT / CONSTRAINT / ANCHOR; absent in legacy archives.
+	RelatedEntities []string        `json:"relatedEntities,omitempty"`
+	Condition       string          `json:"condition,omitempty"`
 }
 
 // Keep the unpruned chapter result and recover dormant entities from previous
 // valid archives. Current state takes precedence over older observations.
 func mergeStoryArchive(previous, current NarrativeLedger, content string) NarrativeLedger {
 	merged := current
+	merged.Entities = map[string]LedgerEntity{}
+	for name, entity := range previous.Entities {
+		merged.Entities[name] = entity
+	}
+	for name, entity := range current.Entities {
+		prior := merged.Entities[name]
+		if prior.ID != "" {
+			entity.ID = prior.ID
+		}
+		entity.Aliases = ledgerStrings(prior.Aliases, entity.Aliases)
+		merged.Entities[name] = entity
+	}
+	if current.EndScenes == nil {
+		merged.EndScenes = previous.EndScenes
+	}
+	if merged.Protagonist.Name == "" {
+		merged.Protagonist.Name = previous.Protagonist.Name
+	}
+	if merged.Protagonist.PublicIdentity == "" {
+		merged.Protagonist.PublicIdentity = previous.Protagonist.PublicIdentity
+	}
+	merged.Protagonist.RevealedSkills = ledgerStrings(previous.Protagonist.RevealedSkills, current.Protagonist.RevealedSkills)
+	merged.Protagonist.HiddenCards = ledgerStrings(previous.Protagonist.HiddenCards, current.Protagonist.HiddenCards)
 	merged.Characters = map[string]CharacterLedger{}
 	for name, char := range previous.Characters {
 		merged.Characters[name] = char
@@ -203,8 +249,14 @@ func mergeStoryArchive(previous, current NarrativeLedger, content string) Narrat
 	facts := map[string]StoryFact{}
 	order := []string{}
 	put := func(fact StoryFact) {
-		key := fact.Entity + "\x00" + fact.Kind
-		if _, ok := facts[key]; !ok {
+		fact.Kind = canonicalLedgerKind(fact.Kind)
+		key := storyFactKey(fact)
+		if prior, ok := facts[key]; ok {
+			fact = inheritLedgerFactMetadata(prior, fact)
+			if prior.SourceChapter > 0 && fact.Value == prior.Value && fact.Removed == prior.Removed && fact.Condition == prior.Condition && fact.Scene == prior.Scene {
+				fact.SourceChapter, fact.SourceHash, fact.Evidence = prior.SourceChapter, prior.SourceHash, prior.Evidence
+			}
+		} else {
 			order = append(order, key)
 		}
 		facts[key] = fact
@@ -213,14 +265,15 @@ func mergeStoryArchive(previous, current NarrativeLedger, content string) Narrat
 		put(fact)
 	}
 	for _, fact := range current.Facts {
-		// Evidence is validated against this exact saved revision.
-		if strings.TrimSpace(fact.Entity) == "" || strings.TrimSpace(fact.Kind) == "" || strings.TrimSpace(fact.Evidence) == "" || !strings.Contains(content, fact.Evidence) {
+		// Legacy extracts follow the same non-blocking excerpt policy as deltas.
+		if strings.TrimSpace(fact.Entity) == "" || strings.TrimSpace(fact.Kind) == "" {
 			continue
 		}
+		fact.Evidence = ledgerEvidenceExcerpt(content, fact.Evidence)
 		if fact.Certainty != "explicit" && fact.Certainty != "claim" && fact.Certainty != "inferred" {
 			fact.Certainty = "inferred"
 		}
-		if prior, ok := facts[fact.Entity+"\x00"+fact.Kind]; ok && len(fact.Aliases) == 0 {
+		if prior, ok := facts[storyFactKey(fact)]; ok && len(fact.Aliases) == 0 {
 			fact.Aliases = prior.Aliases
 		}
 		put(fact)
@@ -250,20 +303,74 @@ func mergeStoryArchive(previous, current NarrativeLedger, content string) Narrat
 	for _, id := range seedOrder {
 		merged.SeedBank = append(merged.SeedBank, seeds[id])
 	}
+	crises := map[string]CrisisLedger{}
+	crisisOrder := []string{}
+	for _, crisis := range append(append([]CrisisLedger{}, previous.Crises...), current.Crises...) {
+		if _, ok := crises[crisis.ID]; !ok {
+			crisisOrder = append(crisisOrder, crisis.ID)
+		}
+		crises[crisis.ID] = crisis
+	}
+	merged.Crises = nil
+	for _, id := range crisisOrder {
+		merged.Crises = append(merged.Crises, crises[id])
+	}
+	merged.RecentMilestones = ledgerStrings(previous.RecentMilestones, current.RecentMilestones, current.Milestones)
+	if len(merged.RecentMilestones) > 4 {
+		merged.RecentMilestones = merged.RecentMilestones[len(merged.RecentMilestones)-4:]
+	}
+	merged.Milestones = ledgerStrings(merged.VolumeAnchors, merged.RecentMilestones)
 	return merged
 }
 
-func (h *CompatHandler) lastStoryArchive(novelID int64, before int) NarrativeLedger {
+func (h *CompatHandler) readStoryArchive(novelID int64, before int) (NarrativeLedger, error) {
 	if h.services == nil || !h.services.Schema.TableExists("story_memory_archives") {
-		return NarrativeLedger{}
+		return NarrativeLedger{}, nil
 	}
-	rows, err := h.services.ValidStoryArchives(novelID, before)
-	if err != nil || len(rows) == 0 {
-		return NarrativeLedger{}
+	rows, err := h.services.StoryRecallArchives(novelID, before)
+	if err != nil {
+		return NarrativeLedger{}, err
 	}
-	var ledger NarrativeLedger
-	_ = json.Unmarshal([]byte(rows[len(rows)-1].StateJSON), &ledger)
-	return ledger
+	return storyArchiveFromRows(rows)
+}
+
+// All readers reduce the same valid prefix before selecting a task view.
+func storyArchiveFromRows(rows []service.StoryMemoryArchive) (NarrativeLedger, error) {
+	var state NarrativeLedger
+	for _, row := range rows {
+		var current NarrativeLedger
+		if err := json.Unmarshal([]byte(row.StateJSON), &current); err != nil {
+			return NarrativeLedger{}, fmt.Errorf("第%d章记忆归档无法读取：%w", row.ChapterNumber, err)
+		}
+		if current.SourceChapter <= 0 {
+			current.SourceChapter = row.ChapterNumber
+		}
+		for i := range current.Facts {
+			if current.Facts[i].SourceChapter <= 0 {
+				current.Facts[i].SourceChapter, current.Facts[i].SourceHash = row.ChapterNumber, row.SourceHash
+			}
+		}
+		if current.SchemaVersion == 2 && current.Complete {
+			state = current
+			continue
+		}
+		// Adopted v1 snapshots may be pruned rather than complete. Consolidate
+		// ready history once before the first v2 checkpoint is produced.
+		state = mergeStoryArchive(state, current, "")
+		for _, fact := range current.Facts {
+			putLedgerFact(&state, fact)
+		}
+	}
+	state = normalizeLedger(state)
+	if err := canonicalizeLedgerFacts(&state); err != nil {
+		return NarrativeLedger{}, fmt.Errorf("人物事实无法合并：%w", err)
+	}
+	return state, nil
+}
+
+func (h *CompatHandler) lastStoryArchive(novelID int64, before int) NarrativeLedger {
+	state, _ := h.readStoryArchive(novelID, before)
+	return state
 }
 
 // StoryFact sources are located by the archive where the value last changed.
@@ -273,6 +380,7 @@ type RecalledStoryItem struct {
 	SourceChapter int    `json:"sourceChapter"`
 	Evidence      string `json:"evidence,omitempty"`
 	Reason        string `json:"reason"`
+	Priority      int    `json:"-"`
 }
 
 func recallStoryItems(rows []service.StoryMemoryArchive, query string) []RecalledStoryItem {
@@ -291,39 +399,85 @@ func recallStoryItems(rows []service.StoryMemoryArchive, query string) []Recalle
 		if json.Unmarshal([]byte(row.StateJSON), &ledger) != nil {
 			continue
 		}
-		for _, fact := range ledger.Facts {
-			key := "fact:" + fact.Entity + ":" + fact.Kind
-			matched := strings.Contains(query, fact.Entity)
-			for _, alias := range fact.Aliases {
-				if alias != "" && strings.Contains(query, alias) {
-					matched = true
-				}
+		if ledger.SchemaVersion == 2 && ledger.Complete {
+			// A retracted anchor/removed record must not resurface from v1 rows.
+			items, order = map[string]RecalledStoryItem{}, []string{}
+		}
+		expandedQuery := query
+		for name, char := range ledger.Characters {
+			if characterMatches(query, name, char) {
+				expandedQuery += "\n" + name
 			}
-			if !matched {
+		}
+		for _, fact := range ledger.Facts {
+			if !ledgerTextMatches(expandedQuery, fact.Entity, fact.Aliases) {
 				continue
 			}
-			value := fmt.Sprintf("%s（%s）：%s；证据性质：%s", fact.Entity, fact.Kind, fact.Value, fact.Certainty)
+			value := ledgerFactText(fact)
+			priority := 100
+			if fact.Certainty == "claim" || fact.Certainty == "inferred" {
+				priority = 70
+			}
 			if fact.Removed {
 				value = ""
 			}
-			sourceChapter := fact.SourceChapter
-			if sourceChapter <= 0 {
-				sourceChapter = row.ChapterNumber
+			source := fact.SourceChapter
+			if source <= 0 {
+				source = row.ChapterNumber
 			}
-			put(key, RecalledStoryItem{fact.Entity, value, sourceChapter, fact.Evidence, "本章提及该人物、物品或其别名"})
+			put("fact:"+storyFactKey(fact), RecalledStoryItem{Name: fact.Entity, Content: value, SourceChapter: source, Evidence: fact.Evidence, Reason: "本章提及该人物、物品或其别名", Priority: priority})
 		}
-		for name, char := range ledger.Characters {
-			if !strings.Contains(query, name) {
+		for _, name := range sortedLedgerCharacters(ledger, expandedQuery) {
+			char := ledger.Characters[name]
+			if !characterMatches(expandedQuery, name, char) {
 				continue
 			}
-			put("character:"+name, RecalledStoryItem{name, fmt.Sprintf("%s：状态%s；位置%s；态度%s；知情度%s", name, char.Status, char.Location, char.Attitude, char.KnownTruth), row.ChapterNumber, "", "本章提及该人物，恢复其最近有效状态"})
+			source := char.LastChangedChapter
+			if source <= 0 {
+				source = char.LastAppearedChapter
+			}
+			if source <= 0 {
+				source = row.ChapterNumber
+			}
+			key := char.ID
+			if key == "" {
+				key = name
+			}
+			put("character:"+key, RecalledStoryItem{Name: name, Content: characterLedgerText(name, char), SourceChapter: source, Evidence: char.Evidence, Reason: "本章提及该人物或其别名，恢复其最近有效状态", Priority: 110})
+		}
+		for _, crisis := range ledger.Crises {
+			matched := ledgerTextMatches(expandedQuery, crisis.Description, crisis.RelatedEntities)
+			if !matched {
+				continue
+			}
+			source := crisis.LastChangedChapter
+			if source <= 0 {
+				source = crisis.IntroducedChapter
+			}
+			if source <= 0 {
+				source = row.ChapterNumber
+			}
+			put("crisis:"+crisis.ID, RecalledStoryItem{Name: crisis.ID, Content: fmt.Sprintf("危机：%s；状态：%s；紧迫度：%s", crisis.Description, firstNonBlankString(crisis.Status, "OPEN"), crisis.Urgency), SourceChapter: source, Evidence: crisis.Evidence, Reason: "恢复本章相关危机及解决状态", Priority: 90})
 		}
 		for _, seed := range ledger.SeedBank {
-			// Seeds are bounded when injected, but remain complete in archives.
-			put("seed:"+seed.ID, RecalledStoryItem{seed.ID, fmt.Sprintf("线索：%s；状态：%s；最初埋设：第%d章", seed.Clue, seed.Status, seed.PlantedChapter), row.ChapterNumber, "", "保留伏笔状态，避免遗漏或重复回收"})
+			matched := ledgerTextMatches(expandedQuery, seed.Clue, append([]string{seed.ID}, seed.RelatedEntities...))
+			if !matched && (seed.Status != "ACTIVATED") {
+				continue
+			}
+			source := seed.LastChangedChapter
+			if source <= 0 {
+				source = seed.PlantedChapter
+			}
+			if source <= 0 {
+				source = row.ChapterNumber
+			}
+			put("seed:"+seed.ID, RecalledStoryItem{Name: seed.ID, Content: fmt.Sprintf("线索：%s；状态：%s；最初埋设：第%d章", seed.Clue, seed.Status, seed.PlantedChapter), SourceChapter: source, Evidence: seed.Evidence, Reason: "恢复相关伏笔状态，已回收的线索不能重复作为未解悬念", Priority: 80})
 		}
 		for _, anchor := range ledger.VolumeAnchors {
-			put("anchor:"+anchor, RecalledStoryItem{"已发生的重要事件", anchor, row.ChapterNumber, "", "从完整历史档案恢复重要事实"})
+			if !ledgerTextMatches(expandedQuery, anchor, nil) {
+				continue
+			}
+			put("anchor:"+anchor, RecalledStoryItem{Name: "已发生的重要事件", Content: anchor, SourceChapter: row.ChapterNumber, Reason: "恢复本章相关的历史定局", Priority: 60})
 		}
 	}
 	result := []RecalledStoryItem{}
@@ -333,6 +487,22 @@ func recallStoryItems(rows []service.StoryMemoryArchive, query string) []Recalle
 		}
 	}
 	return result
+}
+
+func sortRecalledStoryItems(items []RecalledStoryItem, query string) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Priority != items[j].Priority {
+			return items[i].Priority > items[j].Priority
+		}
+		im, jm := storyTextRelated(query, items[i].Content), storyTextRelated(query, items[j].Content)
+		if im != jm {
+			return im
+		}
+		if items[i].SourceChapter != items[j].SourceChapter {
+			return items[i].SourceChapter > items[j].SourceChapter
+		}
+		return items[i].Name < items[j].Name
+	})
 }
 
 func storyTextRelated(query, content string) bool {
