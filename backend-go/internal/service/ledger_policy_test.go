@@ -19,3 +19,16 @@ func TestLedgerPolicyTaskBudgetsAreIndependent(t *testing.T) {
 		t.Fatal("partial task override reset the other budget")
 	}
 }
+
+func TestLedgerCompactionTimeoutCannotOutliveLease(t *testing.T) {
+	policy := DefaultLedgerPolicy()
+	if err := validateLedgerPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	for _, timeout := range []int{0, policy.Compaction.LeaseSeconds, policy.Compaction.LeaseSeconds + 1} {
+		policy.Compaction.TimeoutSeconds = timeout
+		if err := validateLedgerPolicy(policy); err == nil {
+			t.Fatalf("unsafe timeout accepted: %d", timeout)
+		}
+	}
+}

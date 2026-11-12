@@ -7,5 +7,5 @@
     "outline": {"maxCharacters": 20000, "maxOptionalRecords": 100}
   },
   "slots": [],
-  "compaction": {"enabled": true, "minNewChapters": 5, "leaseSeconds": 300}
+  "compaction": {"enabled": true, "minNewChapters": 5, "timeoutSeconds": 240, "leaseSeconds": 300}
 }

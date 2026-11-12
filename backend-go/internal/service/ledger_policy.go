@@ -60,6 +60,7 @@ type LedgerPolicy struct {
 	Compaction struct {
 		Enabled        bool `json:"enabled"`
 		MinNewChapters int  `json:"minNewChapters"`
+		TimeoutSeconds int  `json:"timeoutSeconds"`
 		LeaseSeconds   int  `json:"leaseSeconds"`
 	} `json:"compaction"`
 }
@@ -94,13 +95,17 @@ func (s *Services) LedgerPolicy(novelID int64) (LedgerPolicy, error) {
 			return policy, fmt.Errorf("invalid internal ledger policy: %w", err)
 		}
 	}
+	return policy, validateLedgerPolicy(policy)
+}
+
+func validateLedgerPolicy(policy LedgerPolicy) error {
 	for _, budget := range policy.Tasks {
 		if budget.MaxCharacters < 0 || budget.MaxOptionalRecords < 0 {
-			return policy, fmt.Errorf("ledger budgets must be non-negative")
+			return fmt.Errorf("ledger budgets must be non-negative")
 		}
 	}
-	if policy.Compaction.MinNewChapters < 1 || policy.Compaction.LeaseSeconds < 1 {
-		return policy, fmt.Errorf("invalid ledger compaction policy")
+	if policy.Compaction.MinNewChapters < 1 || policy.Compaction.TimeoutSeconds < 1 || policy.Compaction.LeaseSeconds <= policy.Compaction.TimeoutSeconds {
+		return fmt.Errorf("ledger compaction timeout must be positive and shorter than its lease")
 	}
-	return policy, nil
+	return nil
 }

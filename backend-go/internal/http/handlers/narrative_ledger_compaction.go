@@ -8,6 +8,7 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"time"
 
 	"novel-backend-go/internal/service"
 )
@@ -260,17 +261,17 @@ func (h *CompatHandler) ledgerRecordsForTask(novelID int64, before int, archive 
 }
 
 func (h *CompatHandler) consolidateLedgerBeforeOutline(ctx context.Context, userID, novelID int64, before int) error {
-	return h.consolidateLedgerWithCall(ctx, novelID, before, func(prompt string) (string, error) {
+	return h.consolidateLedgerWithCall(ctx, novelID, before, func(callCtx context.Context, prompt string) (string, error) {
 		base := h.baseModelIDForExtraction("")
 		if base == "" {
 			return "", fmt.Errorf("base ledger model unavailable")
 		}
-		result, err := h.services.AI.Call(ctx, userID, prompt, base, nil, nil, "ledger_consolidate")
+		result, err := h.services.AI.Call(callCtx, userID, prompt, base, nil, nil, "ledger_consolidate")
 		return result.Content, err
 	})
 }
 
-func (h *CompatHandler) consolidateLedgerWithCall(ctx context.Context, novelID int64, before int, call func(string) (string, error)) error {
+func (h *CompatHandler) consolidateLedgerWithCall(ctx context.Context, novelID int64, before int, call func(context.Context, string) (string, error)) error {
 	policy, err := h.services.LedgerPolicy(novelID)
 	if err != nil {
 		return err
@@ -330,17 +331,32 @@ func (h *CompatHandler) consolidateLedgerWithCall(ctx context.Context, novelID i
 	if err != nil || ticket == nil {
 		return err
 	}
+	// Bound the actual HTTP request before its claim lease can expire. An
+	// attempt guard rejects late commits, but cannot prevent duplicate billing
+	// if the previous provider request is still running when a retry is claimed.
+	callCtx, cancel := context.WithDeadline(ctx, ticket.UpdatedAt.Add(time.Duration(policy.Compaction.TimeoutSeconds)*time.Second))
+	defer cancel()
 	data, _ := json.Marshal(struct {
 		Entities map[string]LedgerEntity `json:"entities"`
 		Records  []LedgerReadRecord      `json:"records"`
 	}{archive.Entities, inputs})
-	raw, callErr := call(ledgerConsolidationPrompt + "\n" + string(data))
+	var raw string
+	callErr := callCtx.Err()
+	if callErr == nil {
+		raw, callErr = call(callCtx, ledgerConsolidationPrompt+"\n"+string(data))
+	}
+	if callErr == nil {
+		callErr = callCtx.Err()
+	}
 	var view ledgerCompactionView
 	if callErr == nil {
 		view, callErr = decodeLedgerCompaction(raw, inputs, archive.Entities)
 	}
 	if callErr == nil {
 		view, callErr = rebaseLedgerCompaction(records, inputs, previous, view, archive.Entities)
+	}
+	if callErr == nil {
+		callErr = callCtx.Err()
 	}
 	if callErr != nil {
 		_ = h.services.FinishLedgerCompaction(*ticket, "", callErr)

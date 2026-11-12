@@ -40,7 +40,7 @@ func TestLedgerCompactionBatchTriggerReuseAndInternalDiagnostics(t *testing.T) {
 	s := ledgerTestServices(t)
 	h := &CompatHandler{services: s}
 	calls := 0
-	fake := func(prompt string) (string, error) {
+	fake := func(_ context.Context, prompt string) (string, error) {
 		calls++
 		var input struct {
 			Records []LedgerReadRecord `json:"records"`
@@ -214,7 +214,7 @@ func TestLedgerCompactionFailureKeepsValidOriginalMemory(t *testing.T) {
 	for chapter := 1; chapter <= 2; chapter++ {
 		commitCompactionTestChapter(t, s, ledger, chapter)
 	}
-	err := h.consolidateLedgerWithCall(context.Background(), 1, 3, func(string) (string, error) { return "", errors.New("fake provider unavailable") })
+	err := h.consolidateLedgerWithCall(context.Background(), 1, 3, func(context.Context, string) (string, error) { return "", errors.New("fake provider unavailable") })
 	if err == nil {
 		t.Fatal("provider failure was not reported internally")
 	}
