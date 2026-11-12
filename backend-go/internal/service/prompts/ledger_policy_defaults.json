@@ -1,0 +1,11 @@
+{
+  "tasks": {
+    "writing": {"maxCharacters": 6000, "maxOptionalRecords": 12},
+    "continuation": {"maxCharacters": 6000, "maxOptionalRecords": 12},
+    "editing": {"maxCharacters": 9000, "maxOptionalRecords": 24},
+    "review": {"maxCharacters": 9000, "maxOptionalRecords": 24},
+    "outline": {"maxCharacters": 20000, "maxOptionalRecords": 100}
+  },
+  "slots": [],
+  "compaction": {"enabled": true, "minNewChapters": 5, "leaseSeconds": 300}
+}

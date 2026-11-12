@@ -2,15 +2,11 @@ package handlers
 
 import (
 	"fmt"
+	"novel-backend-go/internal/service"
 	"sort"
 	"strings"
 	"unicode/utf8"
 )
-
-// A soft target for memory, not a limit on the outline, previous prose or a
-// selected record. Required constraints may exceed it and are never truncated.
-const proseLedgerTargetCharacters = 6000
-const proseLedgerOptionalItems = 12
 
 type ProseLedgerSelectionStats struct {
 	AvailableRecords int  `json:"availableRecords"`
@@ -125,7 +121,11 @@ func (brief proseLedgerBrief) text() string {
 
 // Both core state and historical recall pass through this selector. The archive
 // stays intact; no second name-based recall can undo the selection.
-func compileProseLedger(archive NarrativeLedger, chapter int, query string) proseLedgerBrief {
+func compileProseLedger(archive NarrativeLedger, chapter int, query string, budgets ...service.LedgerBudget) proseLedgerBrief {
+	budget := service.DefaultLedgerPolicy().Budget("writing")
+	if len(budgets) > 0 {
+		budget = budgets[0]
+	}
 	m := newProseLedgerMatcher(archive, query)
 	brief := proseLedgerBrief{Header: "【前情核心账本】\n以下是已写正文的记忆约束，仅用于保持连续性；无需逐条表现、复述或安排回收。旧章位置不是本章自动在场，未决事件也不等于此刻正在发生。人物说法与已证实事实须区分；章纲中的未来计划尚未发生。"}
 	if archive.MigrationSource == "legacy_graph" {
@@ -143,7 +143,7 @@ func compileProseLedger(archive NarrativeLedger, chapter int, query string) pros
 	if archive.ChapterSummary != "" && archive.SourceChapter > 0 && archive.SourceChapter < chapter {
 		brief.Header += fmt.Sprintf("\n最近已写章节摘要（第%d章，区分各条线，现场细节以真实正文为准）：%s", archive.SourceChapter, archive.ChapterSummary)
 	}
-	stats := ProseLedgerSelectionStats{TargetCharacters: proseLedgerTargetCharacters}
+	stats := ProseLedgerSelectionStats{TargetCharacters: budget.MaxCharacters}
 	stats.AvailableRecords = len(archive.Characters) + len(archive.Facts) + len(archive.Crises) + len(archive.SeedBank) + len(archive.VolumeAnchors) + len(archive.RecentMilestones)
 	candidates := []proseLedgerCandidate{}
 	seenKeys := map[string]bool{}
@@ -313,7 +313,7 @@ func compileProseLedger(archive NarrativeLedger, chapter int, query string) pros
 		}
 		seenContent[candidate.Content] = true
 		size := utf8.RuneCountInString(renderProseMemoryItem(candidate.RecalledStoryItem))
-		if !candidate.Required && (stats.Characters+size > stats.TargetCharacters || optional >= proseLedgerOptionalItems) {
+		if !candidate.Required && ((budget.MaxCharacters > 0 && stats.Characters+size > budget.MaxCharacters) || (budget.MaxOptionalRecords > 0 && optional >= budget.MaxOptionalRecords)) {
 			stats.DeferredRecords++
 			continue
 		}
@@ -326,7 +326,7 @@ func compileProseLedger(archive NarrativeLedger, chapter int, query string) pros
 		}
 	}
 	stats.SelectedRecords = len(brief.Items)
-	stats.OverTarget = stats.Characters > stats.TargetCharacters
+	stats.OverTarget = stats.TargetCharacters > 0 && stats.Characters > stats.TargetCharacters
 	brief.Stats = stats
 	return brief
 }
