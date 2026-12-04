@@ -13,6 +13,19 @@ import (
 	"gorm.io/gorm"
 )
 
+const defaultAIGenerationMaxTokens = service.MaxAIOutputTokens
+
+// generationMaxTokens keeps long-form generation requests from silently
+// omitting max_tokens. An explicit client value still wins for small tasks or
+// providers that require a lower output limit.
+func generationMaxTokens(payload map[string]any) *int {
+	if value := optionalInt(payload["maxTokens"]); value != nil && *value > 0 {
+		return value
+	}
+	value := defaultAIGenerationMaxTokens
+	return &value
+}
+
 // createWithLastInsertID inserts a map record and reads back its ID inside one
 // transaction. LAST_INSERT_ID() is connection-scoped, so issuing it on the
 // shared pool after a non-transactional Create can return another connection's
@@ -451,6 +464,7 @@ func setSSEHeaders(c *gin.Context) {
 
 func writeSSE(c *gin.Context, event string, data any) {
 	payload, _ := json.Marshal(data)
+	markSSEError(c, event, string(payload))
 	_, _ = c.Writer.WriteString("event: " + event + "\n")
 	_, _ = c.Writer.WriteString("data: " + string(payload) + "\n\n")
 }
@@ -461,11 +475,19 @@ func writeSSEData(c *gin.Context, data any) {
 }
 
 func writeSSERaw(c *gin.Context, event, data string) {
+	markSSEError(c, event, data)
 	_, _ = c.Writer.WriteString("event: " + event + "\n")
 	for _, line := range strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n") {
 		_, _ = c.Writer.WriteString("data: " + line + "\n")
 	}
 	_, _ = c.Writer.WriteString("\n")
+}
+
+func markSSEError(c *gin.Context, event, data string) {
+	if event == "error" || (event == "warning" && c.GetString("application.sse_event") != "error") {
+		c.Set("application.sse_error", data)
+		c.Set("application.sse_event", event)
+	}
 }
 
 func writeSSEDataRaw(c *gin.Context, data string) {
@@ -679,7 +701,7 @@ func sanitizeAIJSONText(raw string) string {
 	return regexpTrailingComma.ReplaceAllString(b.String(), "$1")
 }
 
-func parseAIJSONObjectArray(content string) []map[string]any {
+func parseAIJSONObjectArray(content string) ([]map[string]any, error) {
 	cleaned := strings.TrimSpace(content)
 	cleaned = strings.TrimPrefix(cleaned, "```json")
 	cleaned = strings.TrimPrefix(cleaned, "```")
@@ -688,13 +710,13 @@ func parseAIJSONObjectArray(content string) []map[string]any {
 	start := strings.Index(cleaned, "[")
 	end := strings.LastIndex(cleaned, "]")
 	if start < 0 || end <= start {
-		return []map[string]any{}
+		return nil, fmt.Errorf("分析结果暂未能识别，请重试；正文未修改")
 	}
 	var result []map[string]any
 	if err := json.Unmarshal([]byte(cleaned[start:end+1]), &result); err != nil {
-		return []map[string]any{}
+		return nil, fmt.Errorf("分析结果暂未能识别，请重试；正文未修改")
 	}
-	return result
+	return result, nil
 }
 
 func normalizeProofreadErrors(items []map[string]any, content string) []map[string]any {
@@ -737,10 +759,10 @@ func normalizeSmartSuggestions(items []map[string]any, content string) []map[str
 		}
 		action := normalizeEnum(firstPayloadText(item, "action"), "replace", map[string]bool{"replace": true, "delete": true, "insert": true})
 		position := pickCompatInt(item["position"], -1)
-		if position < 0 || position >= len([]rune(content)) {
-			position = runeIndex(content, original)
-			if position < 0 {
-				position = 0
+		if position < 0 || position > len([]rune(content)) || (position == len([]rune(content)) && action != "insert") {
+			position = -1
+			if original != "" {
+				position = runeIndex(content, original)
 			}
 		}
 		length := pickCompatInt(item["length"], len([]rune(original)))

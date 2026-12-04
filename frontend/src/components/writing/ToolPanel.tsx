@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useCallback, useEffect, useState, useMemo } from 'react'
 import { Button, Checkbox, Input, Modal, message, Slider, Switch } from 'antd'
 import type { ReferenceFile } from '@/services/referenceFileService'
 import type { NovelDocument } from '@/services/documentService'
@@ -7,13 +7,13 @@ import {
   getWritingStyleTemplates,
   getUserCustomTemplates,
   getUserFavoriteTemplates,
-  favoriteTemplate,
-  unfavoriteTemplate,
   type PromptTemplate
 } from '@/services/promptTemplateService'
 import creditService, { type AIModel } from '@/services/creditService'
 import type { AiGenerator } from '@/services/aiGeneratorService'
 import TomatoPublisherModal, { type TomatoPublisherChapter } from './TomatoPublisherModal'
+import TemplateLibraryModal from './TemplateLibraryModal'
+import WritingExtractionModelSetting from './studio/WritingExtractionModelSetting'
 import {
   CopyOutlined,
   SwapOutlined,
@@ -22,18 +22,16 @@ import {
   SearchOutlined,
   FolderOpenOutlined,
   CheckOutlined,
+  CloseOutlined,
   SettingOutlined,
-  StarOutlined,
-  StarFilled,
-  AppstoreOutlined,
-  UserOutlined,
   SendOutlined,
   StopOutlined,
   ThunderboltFilled,
+  ThunderboltOutlined,
   HistoryOutlined,
-  NodeIndexOutlined,
   RocketOutlined,
   BookOutlined,
+  BulbOutlined,
 } from '@ant-design/icons'
 import './ToolPanel.css'
 
@@ -96,6 +94,9 @@ interface ToolPanelProps {
   hasContentStarted?: boolean
   onCopyAIOutput?: () => void
   onReplaceWithAIOutput?: () => void
+  generationStatus?: 'idle' | 'generating' | 'complete' | 'memory_pending' | 'interrupted' | 'error'
+  canReplaceAIOutput?: boolean
+  onStopGeneration?: () => void
 
   // 文档结构（用于关联内容弹窗）
   folders?: NovelFolder[]
@@ -132,6 +133,7 @@ interface ToolPanelProps {
 
   // 顶部工具栏
   onShowGraph?: () => void
+  onShowInspiration?: () => void
   onShowHistory?: () => void
   batchGenerationEnabled?: boolean
   onBatchGenerationEnabledChange?: (enabled: boolean) => void
@@ -171,6 +173,9 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   hasContentStarted = false,
   onCopyAIOutput,
   onReplaceWithAIOutput,
+  generationStatus = 'idle',
+  canReplaceAIOutput = true,
+  onStopGeneration,
   folders = [],
   documentsMap = {},
   aiHistory = [],
@@ -181,6 +186,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   onTemperatureChange,
   novelId,
   onShowGraph,
+  onShowInspiration,
   onShowHistory,
   batchGenerationEnabled = false,
   onBatchGenerationEnabledChange,
@@ -218,8 +224,6 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   const [writingStyles, setWritingStyles] = useState<PromptTemplate[]>([])
   const [selectedWritingStyleId, setSelectedWritingStyleId] = useState<number | null>(writingStyleId ?? null)
   const [selectedWritingStyleNameFallback, setSelectedWritingStyleNameFallback] = useState('默认模板')
-  const [activeTemplateTab, setActiveTemplateTab] = useState<'public' | 'custom' | 'favorites'>('public')
-  const [templateSearchKeyword, setTemplateSearchKeyword] = useState('')
   // 强制过滤分类为'chapter'(写作正文)
   const [templateCategory] = useState<string>('chapter')
   
@@ -264,7 +268,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
   }, [novelId]) // 仅挂载时执行一次
 
   useEffect(() => {
-    if (selectedWritingStyleId !== null || activeTemplateTab !== 'public' || writingStyles.length === 0) {
+    if (selectedWritingStyleId !== null || writingStyles.length === 0) {
       return
     }
 
@@ -273,7 +277,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
       setSelectedWritingStyleId(defaultStyle.id)
       onWritingStyleChange?.(defaultStyle.id)
     }
-  }, [activeTemplateTab, onWritingStyleChange, selectedWritingStyleId, writingStyles])
+  }, [onWritingStyleChange, selectedWritingStyleId, writingStyles])
 
   useEffect(() => {
     if (!selectedWritingStyleId) {
@@ -328,67 +332,19 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
     }
   }, [selectedWritingStyleId, templateCategory, writingStyles])
 
-  // 加载写作模板（写作风格）- 弹窗打开时刷新
-  useEffect(() => {
-    // 只有弹窗打开时才加载模板
-    if (!isWritingStyleModalVisible) {
-      return
-    }
+  const handleTemplatesSynced = useCallback((templates: PromptTemplate[]) => {
+    setWritingStyles(templates)
+  }, [])
 
-    const loadWritingStyles = async () => {
-      try {
-        console.log('🔍 开始加载模板, category:', templateCategory, 'tab:', activeTemplateTab)
-        let styles: PromptTemplate[] = []
-        if (activeTemplateTab === 'public') {
-          styles = await getWritingStyleTemplates(templateCategory || undefined)
-        } else if (activeTemplateTab === 'custom') {
-          styles = await getUserCustomTemplates(templateCategory || undefined)
-        } else if (activeTemplateTab === 'favorites') {
-          styles = await getUserFavoriteTemplates(templateCategory || undefined)
-        }
-        
-        console.log('✅ 模板加载成功, 数量:', styles.length)
-        
-        // 过滤搜索
-        if (templateSearchKeyword) {
-          const lower = templateSearchKeyword.toLowerCase()
-          styles = styles.filter(s => 
-            s.name.toLowerCase().includes(lower) || 
-            s.description?.toLowerCase().includes(lower)
-          )
-        }
-        
-        setWritingStyles(styles)
-        
-      } catch (error) {
-        console.error('❌ 加载写作模板失败:', error)
-      }
-    }
-    loadWritingStyles()
-  }, [isWritingStyleModalVisible, activeTemplateTab, templateCategory, templateSearchKeyword])
-
-  const handleToggleFavorite = async (e: React.MouseEvent, template: PromptTemplate) => {
-    e.stopPropagation()
-    try {
-      if (template.isFavorited) {
-        await unfavoriteTemplate(template.id)
-        message.success('已取消收藏')
-      } else {
-        await favoriteTemplate(template.id)
-        message.success('收藏成功')
-      }
-      // 刷新列表
-      const styles = await (activeTemplateTab === 'public' 
-        ? getWritingStyleTemplates(templateCategory || undefined)
-        : activeTemplateTab === 'custom'
-        ? getUserCustomTemplates(templateCategory || undefined)
-        : getUserFavoriteTemplates(templateCategory || undefined))
-      setWritingStyles(styles)
-    } catch (error) {
-      console.error('收藏操作失败:', error)
-      message.error('操作失败')
-    }
-  }
+  const handleSelectTemplateStyle = useCallback(
+    (style: PromptTemplate | null) => {
+      const nextId = style?.id ?? null
+      setSelectedWritingStyleId(nextId)
+      setSelectedWritingStyleNameFallback(style?.name || '默认模板')
+      onWritingStyleChange?.(nextId)
+    },
+    [onWritingStyleChange]
+  )
 
   // 加载可用模型列表，并设置默认模型
   useEffect(() => {
@@ -444,24 +400,19 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
     onSelectLinkedDocuments?.(Array.from(current))
   }
 
-  // 当前文件夹下的文档（未选文件夹则为全部文档）
-  const getCurrentFolderDocuments = () => {
-    if (!documentsMap) return []
-    if (selectedFolderId === null) {
-      return Object.values(documentsMap).flat()
-    }
-    return documentsMap[selectedFolderId] || []
-  }
-
   // 过滤文档（按标题和内容简单搜索）
-  const filteredDocuments = getCurrentFolderDocuments().filter((doc) => {
-    if (!searchKeyword.trim()) return true
-    const kw = searchKeyword.toLowerCase()
-    return (
+  const filteredDocuments = useMemo(() => {
+    if (!isLinkedModalVisible || !documentsMap) return []
+    const folderDocs = selectedFolderId === null
+      ? Object.values(documentsMap).flat()
+      : (documentsMap[selectedFolderId] || [])
+    const kw = searchKeyword.trim().toLowerCase()
+    if (!kw) return folderDocs
+    return folderDocs.filter((doc) =>
       (doc.title || '').toLowerCase().includes(kw) ||
       (doc.content || '').toLowerCase().includes(kw)
     )
-  })
+  }, [isLinkedModalVisible, documentsMap, selectedFolderId, searchKeyword])
 
   // 获取已选文档详情
   const selectedDocs = useMemo(() => {
@@ -469,11 +420,11 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
     return allDocs.filter(d => selectedLinkedDocumentIds.includes(d.id || 0))
   }, [documentsMap, selectedLinkedDocumentIds])
 
-  const wordCount = aiOutput.replace(/\s+/g, '').length
+  const wordCount = useMemo(() => aiOutput.replace(/\s+/g, '').length, [aiOutput])
 
-  const allDocumentsCount = Object.values(documentsMap).reduce(
-    (acc, docs) => acc + (docs?.length || 0),
-    0
+  const allDocumentsCount = useMemo(
+    () => Object.values(documentsMap).reduce((acc, docs) => acc + (docs?.length || 0), 0),
+    [documentsMap]
   )
 
   return (
@@ -498,6 +449,12 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
             </button>
           </div>
         )}
+        {onShowInspiration && (
+          <button className="tp-tool-btn" onClick={onShowInspiration} title="灵感池">
+            <BulbOutlined className="tp-tool-icon" />
+            <span>灵感</span>
+          </button>
+        )}
         {onShowGraph && (
           <button className="tp-tool-btn" onClick={onShowGraph} title="叙事账本">
             <BookOutlined className="tp-tool-icon" />
@@ -519,53 +476,87 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
       </div>
 
       <Modal
-        title="写作设置"
+        title={null}
         open={settingsVisible}
         onCancel={() => setSettingsVisible(false)}
         footer={null}
-        width={560}
+        width={540}
         centered
+        closable={false}
         destroyOnClose
         className="tp-writing-settings-modal"
+        styles={{
+          content: { padding: 0, borderRadius: '18px', overflow: 'hidden' },
+          body: { padding: 0 },
+        }}
       >
-        <div className="tp-settings-modal-intro">
-          <div className="tp-settings-modal-icon">
-            <SettingOutlined />
-          </div>
-          <div>
-            <div className="tp-settings-title">写作工作台设置</div>
-            <div className="tp-settings-desc">管理批量写作与外部发布工具，设置会跟随当前浏览器保留。</div>
-          </div>
-        </div>
-        <div className="tp-settings-list">
-          <div className="tp-settings-item">
-            <div className="tp-settings-copy">
-              <div className="tp-settings-title">自动批量生成</div>
-              <div className="tp-settings-desc">
-                开启后，点击“开始生成”会先确认本次生成数量，并逐章等待正文、概要和叙事账本处理完成。
+        <div className="tp-settings-shell">
+          <div className="tp-settings-header">
+            <div className="tp-settings-header-left">
+              <div className="tp-settings-modal-icon">
+                <SettingOutlined />
+              </div>
+              <div className="tp-settings-header-copy">
+                <h2 className="tp-settings-modal-title">写作设置</h2>
+                <p className="tp-settings-modal-subtitle">管理自动批量生成、提取模型与外部发布工具</p>
               </div>
             </div>
-            <Switch
-              checked={batchGenerationEnabled}
-              onChange={onBatchGenerationEnabledChange}
-              aria-label="开启批量生成"
-            />
+            <button
+              type="button"
+              className="tp-settings-close-btn"
+              onClick={() => setSettingsVisible(false)}
+              aria-label="关闭写作设置"
+            >
+              <CloseOutlined />
+            </button>
           </div>
-          <button
-            type="button"
-            className="tp-plugin-entry"
-            onClick={() => {
-              setSettingsVisible(false)
-              setTomatoPublisherVisible(true)
-            }}
-          >
-            <span className="tp-plugin-entry-icon"><RocketOutlined /></span>
-            <span className="tp-plugin-entry-copy">
-              <strong>自动发布番茄</strong>
-              <small>同步章节、选择发布范围、记录已发布进度</small>
-            </span>
-            <span className="tp-plugin-entry-arrow">进入 <span aria-hidden="true">›</span></span>
-          </button>
+
+          <div className="tp-settings-body">
+            <div className="tp-settings-section">
+              <div className="tp-settings-section-label">生成与模型</div>
+              <div className="tp-settings-list">
+                <div className={`tp-settings-item ${batchGenerationEnabled ? 'is-enabled' : ''}`}>
+                  <div className="tp-settings-item-icon">
+                    <ThunderboltOutlined />
+                  </div>
+                  <div className="tp-settings-copy">
+                    <div className="tp-settings-title">自动批量生成</div>
+                    <div className="tp-settings-desc">
+                      开启后，点击“开始生成”会先确认本次生成数量，并逐章等待正文、概要和叙事账本处理完成。
+                    </div>
+                  </div>
+                  <Switch
+                    checked={batchGenerationEnabled}
+                    onChange={onBatchGenerationEnabledChange}
+                    aria-label="开启批量生成"
+                    className="tp-settings-switch"
+                  />
+                </div>
+                {!!novelId && settingsVisible && (
+                  <WritingExtractionModelSetting key={novelId} novelId={novelId} models={availableModels} />
+                )}
+              </div>
+            </div>
+
+            <div className="tp-settings-section">
+              <div className="tp-settings-section-label">扩展发布</div>
+              <button
+                type="button"
+                className="tp-plugin-entry"
+                onClick={() => {
+                  setSettingsVisible(false)
+                  setTomatoPublisherVisible(true)
+                }}
+              >
+                <span className="tp-plugin-entry-icon"><RocketOutlined /></span>
+                <span className="tp-plugin-entry-copy">
+                  <strong>自动发布番茄</strong>
+                  <small>同步章节、选择发布范围、记录已发布进度</small>
+                </span>
+                <span className="tp-plugin-entry-arrow">进入 <span aria-hidden="true">›</span></span>
+              </button>
+            </div>
+          </div>
         </div>
       </Modal>
 
@@ -691,7 +682,8 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
                   if (aiHistory.length === 0) return
                   const latest = aiHistory[0]
                   navigator.clipboard.writeText(latest.content)
-                  message.success('已复制最新一次生成内容')
+                    .then(() => message.success('已复制最新一次生成内容'))
+                    .catch(() => message.error('复制失败，请手动复制'))
                 }}
               >
                 复制最新
@@ -753,7 +745,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
                 <div className="ai-response-info">
                   <span className={`ai-status-indicator ${isGenerating ? 'pulsing' : 'finished'}`} />
                   <span className="ai-label">
-                    {isGenerating ? 'AI 正在创作...' : '创作完成'}
+                    {isGenerating ? 'AI 正在创作...' : generationStatus === 'memory_pending' ? '正文已保存 · 账本待同步' : generationStatus === 'interrupted' ? '生成已中断 · 内容已保留' : generationStatus === 'error' ? '生成未完成 · 内容已保留' : '创作完成'}
                   </span>
                   <span className="ai-word-count">{wordCount} 字</span>
                 </div>
@@ -763,7 +755,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
                     size="small"
                     icon={<CopyOutlined />}
                     onClick={onCopyAIOutput}
-                    disabled={isGenerating}
+                    disabled={!aiOutput}
                     className="action-icon-btn"
                     title="复制内容"
                   />
@@ -772,7 +764,7 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
                     size="small"
                     icon={<SwapOutlined />}
                     onClick={onReplaceWithAIOutput}
-                    disabled={isGenerating}
+                    disabled={isGenerating || !canReplaceAIOutput}
                     className="action-icon-btn"
                     title="替换正文"
                   />
@@ -866,18 +858,18 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
 
           <div className="bottom-right-group">
             <Button
-              type={batchGenerationRunning ? 'default' : 'primary'}
-              danger={batchGenerationRunning}
-              onClick={batchGenerationRunning ? onStopBatchGeneration : onSendAIRequest}
+              type={batchGenerationRunning || isGenerating ? 'default' : 'primary'}
+              danger={batchGenerationRunning || isGenerating}
+              onClick={batchGenerationRunning ? onStopBatchGeneration : isGenerating ? onStopGeneration : onSendAIRequest}
               disabled={batchGenerationPreparing}
-              loading={batchGenerationPreparing || (isGenerating && !batchGenerationRunning)}
+              loading={batchGenerationPreparing}
               className={`premium-send-btn ${batchGenerationRunning ? 'premium-send-btn-stop' : ''}`}
-              title={batchGenerationRunning ? '停止生成' : '开始生成'}
-              aria-label={batchGenerationRunning ? '停止生成' : '开始生成'}
+              title={batchGenerationRunning || isGenerating ? '停止生成' : '开始生成'}
+              aria-label={batchGenerationRunning || isGenerating ? '停止生成' : '开始生成'}
             >
-              {batchGenerationRunning ? <StopOutlined /> : (!isGenerating && <SendOutlined />)}
+              {batchGenerationRunning || isGenerating ? <StopOutlined /> : <SendOutlined />}
               <span>
-                {batchGenerationRunning
+                {batchGenerationRunning || isGenerating
                   ? '停止生成'
                   : (batchGenerationPreparing ? '正在读取章纲...' : (isGenerating ? '生成中...' : '开始生成'))}
               </span>
@@ -1130,190 +1122,16 @@ const ToolPanel: React.FC<ToolPanelProps> = ({
         </div>
       </Modal>
 
-      {/* 写作模板选择弹窗 - High-End SaaS Design */}
-      <Modal
-        title={null}
+      {/* 写作模板选择弹窗 */}
+      <TemplateLibraryModal
         open={isWritingStyleModalVisible}
-        onCancel={() => setIsWritingStyleModalVisible(false)}
-        footer={null}
-        width={960}
-        className="saas-template-modal"
-        centered
-        closable={false}
-        destroyOnClose
-        styles={{
-          content: { padding: 0, borderRadius: '16px', overflow: 'hidden', height: '680px' },
-          body: { padding: 0, height: '100%' }
-        }}
-      >
-        <div className="saas-layout">
-          {/* 左侧导航栏 */}
-          <div className="saas-sidebar">
-            <div className="saas-sidebar-header">
-              <div className="saas-brand">
-                <div className="brand-icon">
-                  <AppstoreOutlined />
-                </div>
-                <span className="brand-text">模板库</span>
-              </div>
-            </div>
-            
-            <div className="saas-nav-group">
-              <div className="nav-label">分类</div>
-              <div 
-                className={`saas-nav-item ${activeTemplateTab === 'public' ? 'active' : ''}`}
-                onClick={() => setActiveTemplateTab('public')}
-              >
-                <div className="nav-icon"><SearchOutlined /></div>
-                <span className="nav-text">公开模板</span>
-              </div>
-              <div 
-                className={`saas-nav-item ${activeTemplateTab === 'favorites' ? 'active' : ''}`}
-                onClick={() => setActiveTemplateTab('favorites')}
-              >
-                <div className="nav-icon"><StarOutlined /></div>
-                <span className="nav-text">我的收藏</span>
-                <span className="nav-badge">
-                  {/* 这里理想情况应该传实际数量，暂用空 */}
-                </span>
-              </div>
-              <div 
-                className={`saas-nav-item ${activeTemplateTab === 'custom' ? 'active' : ''}`}
-                onClick={() => setActiveTemplateTab('custom')}
-              >
-                <div className="nav-icon"><UserOutlined /></div>
-                <span className="nav-text">自定义</span>
-              </div>
-            </div>
-
-            <div className="saas-sidebar-footer">
-              <div className="sidebar-info">
-                <span className="info-label">当前模型</span>
-                <span className="info-value">{availableModels.find(m => String(m.id) === selectedModel)?.displayName || 'Auto'}</span>
-              </div>
-            </div>
-          </div>
-
-            {/* 右侧内容区 */}
-          <div className="saas-main">
-            {/* 顶部搜索栏 */}
-            <div className="saas-header">
-              <div className="header-left">
-                <h2 className="page-title">
-                  {activeTemplateTab === 'public' && '公开模板'}
-                  {activeTemplateTab === 'favorites' && '收藏夹'}
-                  {activeTemplateTab === 'custom' && '自定义模板'}
-                </h2>
-                <span className="page-subtitle">
-                  {activeTemplateTab === 'public' && '发现适合各种场景的优质写作预设'}
-                  {activeTemplateTab === 'favorites' && '您最常用的写作助手'}
-                  {activeTemplateTab === 'custom' && '为您量身定制的专属工具'}
-                </span>
-              </div>
-              <div className="header-right">
-                <div className="saas-search-wrapper">
-                  <SearchOutlined className="search-icon" />
-                  <input
-                    type="text"
-                    placeholder="搜索模板..."
-                    value={templateSearchKeyword}
-                    onChange={(e) => setTemplateSearchKeyword(e.target.value)}
-                    className="saas-search-input"
-                  />
-                </div>
-                <div className="close-btn-wrapper" onClick={() => setIsWritingStyleModalVisible(false)}>
-                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M18 6L6 18M6 6L18 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  </svg>
-                </div>
-              </div>
-            </div>
-
-            {/* 卡片网格 */}
-            <div className="saas-content-scroll">
-              {writingStyles.length > 0 ? (
-                <div className="saas-grid">
-                  {writingStyles.map((style) => {
-                    const isSelected = selectedWritingStyleId === style.id;
-                    const isOfficial = style.type === 'official' || style.isDefault; // 假设 type 字段或 isDefault
-                    
-                    return (
-                      <div 
-                        key={style.id} 
-                        className={`saas-card ${isSelected ? 'selected' : ''}`}
-                        onClick={() => {
-                          setSelectedWritingStyleId(style.id);
-                          onWritingStyleChange?.(style.id);
-                          message.success(`已应用：${style.name}`);
-                          // setIsWritingStyleModalVisible(false); // 可选：点击即关闭
-                        }}
-                      >
-                        <div className="card-body">
-                          <div className="card-top-area">
-                            <div className="card-header-info">
-                              <div className="card-title-row">
-                                <h3 className="card-title">{style.name}</h3>
-                                {style.isDefault && <span className="saas-badge default">默认</span>}
-                                {isOfficial && !style.isDefault && <span className="saas-badge pro">官方</span>}
-                              </div>
-                              <div className="card-tags">
-                                {/* 模拟标签，增加细节感 */}
-                                <span className="mini-tag">通用</span>
-                                <span className="mini-tag">创作</span>
-                              </div>
-                            </div>
-                          </div>
-                          
-                          <div className="card-divider"></div>
-
-                          <div className="card-main">
-                            <p className="card-desc">{style.description || '暂无描述信息...'}</p>
-                          </div>
-
-                          <div className="card-footer">
-                            <div className="usage-stat">
-                              <span className="stat-icon"><UserOutlined /></span>
-                              <span>{style.usageCount || Math.floor(Math.random() * 1000) + 100} 人使用</span>
-                            </div>
-                            <div 
-                              className={`action-btn fav-btn ${style.isFavorited ? 'active' : ''}`}
-                              onClick={(e) => handleToggleFavorite(e, style)}
-                              title="收藏"
-                            >
-                              {style.isFavorited ? <StarFilled /> : <StarOutlined />}
-                            </div>
-                          </div>
-                          
-                          {/* Hover Overlay Button */}
-                          <div className="card-hover-action">
-                             <span>立即使用</span>
-                          </div>
-                        </div>
-                        
-                        {isSelected && (
-                          <div className="selection-ring">
-                            <div className="check-circle">
-                              <CheckOutlined />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="saas-empty">
-                  <div className="empty-img">
-                    <AppstoreOutlined />
-                  </div>
-                  <h3>没有找到相关模板</h3>
-                  <p>尝试搜索其他关键词，或者去创建一个新的模板</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </Modal>
+        onClose={() => setIsWritingStyleModalVisible(false)}
+        selectedStyleId={selectedWritingStyleId}
+        onSelectStyle={handleSelectTemplateStyle}
+        onTemplatesSynced={handleTemplatesSynced}
+        currentModelName={selectedModelTitle}
+        category={templateCategory}
+      />
 
       {/* 模型选择弹窗 */}
       <Modal

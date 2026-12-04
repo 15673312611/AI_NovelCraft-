@@ -32,6 +32,7 @@ export interface ChapterImportPreviewResponse {
   fileType?: string
   detectedNovelTitle?: string
   detectedChapterCount: number
+  projectedChapterCount?: number
   totalWordCount: number
   oversizedCount: number
   maxChapterLength: number
@@ -170,6 +171,15 @@ export const updateChapter = async (
 
 export const autoSaveChapter = async (chapterId: number, content: string): Promise<void> => {
   await api.put(`/chapters/${chapterId}`, { content })
+}
+
+export const saveStylisticChapterEdit = async (chapterId: number, previous: string, content: string): Promise<Chapter> => {
+  const response = await api.put(`/chapters/${chapterId}`, {
+    content,
+    expectedContent: previous,
+    storyMemoryEditMode: 'style',
+  })
+  return normalizeChapter(response)
 }
 
 export const deleteChapter = async (chapterId: number): Promise<void> => {

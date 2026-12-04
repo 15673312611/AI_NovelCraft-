@@ -49,14 +49,15 @@ func (h *CompatHandler) StoryContinuityCheck(c *gin.Context) {
 	}
 	messages := append([]service.AIMessage{}, prepared.Messages...)
 	messages = append(messages, service.AIMessage{Role: "user", Content: "检查以下正文的人物知情度、生死状态、物品归属、章纲落地情况。只返回JSON数组，无问题返回[]。每项：type、original（逐字引用本章问题句）、reason、suggestion（仅替换该原句的正文）、sourceChapter（依据的历史章号，无证据为0）、evidence（逐字引用历史原文，无证据为空）、confidence（confirmed/needs_confirmation）。计划未落地只作建议，不当作事实错误；回忆、梦境、谎言、已解释复活应排除误报。无法提供证据时必须标为needs_confirmation。\n【本章正文】\n" + content})
-	result, err := h.services.AI.CallMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), nil, "continuity_check")
+	var issues []ContinuityIssue
+	_, err = h.services.AI.CallMessagesWithValidation(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), nil, "continuity_check", func(raw string) error {
+		if err := json.Unmarshal([]byte(extractJSONArrayPayload(raw)), &issues); err != nil {
+			return fmt.Errorf("检查结果格式无效，请重试：%w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"message": err.Error()})
-		return
-	}
-	var issues []ContinuityIssue
-	if err = json.Unmarshal([]byte(extractJSONArrayPayload(result.Content)), &issues); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"message": "检查结果格式无效，请重试"})
 		return
 	}
 	valid := []ContinuityIssue{}

@@ -16,12 +16,19 @@ export interface InviteRules {
   inviteeBonusPercent: number
   rechargeMinAmount: number
   rebateMaxPerOrder: number
+  dailyRewardCap: number
+  maxRewardedInvitees: number
+  rewardAsset: 'CREDITS'
+  cashbackEnabled: false
 }
 
 export interface InviteInfo {
   inviteCode: string
   inviteCount: number
   totalEarned: number
+  registerEarned: number
+  rechargeEarned: number
+  todayEarned: number
   rules: InviteRules
 }
 

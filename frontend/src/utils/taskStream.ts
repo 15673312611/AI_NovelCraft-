@@ -1,7 +1,7 @@
 import { extractSseEvents } from './sse'
 
 /** Only a completed response can be applied to a manuscript. */
-export async function readTaskStream(response: Response, onContent: (content: string) => void): Promise<string> {
+export async function readTaskStream(response: Response, onContent: (content: string) => void, onReplace?: (content: string) => void): Promise<string> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('无法获取响应流')
   const decoder = new TextDecoder()
@@ -25,6 +25,14 @@ export async function readTaskStream(response: Response, onContent: (content: st
           throw new Error(reason)
         }
         if (event.data === '[DONE]') { completed = true; continue }
+        if (event.event === 'replace' && !completed && onReplace) {
+          let replacement: unknown
+          try { replacement = JSON.parse(event.data)?.content } catch { throw new Error('校对结果格式错误，初稿已保留') }
+          if (typeof replacement !== 'string' || !replacement.trim()) throw new Error('校对结果为空，初稿已保留')
+          onReplace(replacement)
+          content = replacement
+          continue
+        }
         if (event.event !== 'message' || completed) continue
         let chunk = event.data
         try {

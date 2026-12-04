@@ -1,3 +1,4 @@
+import { safeJsonParse, extractData, clamp } from '@/features/workflow/workflowData'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Spin, Tag, Tooltip, message } from 'antd';
@@ -79,21 +80,9 @@ const STATUS_TAG_COLOR: Record<WorkflowStepStatus, string> = {
   FAILED: 'error',
 };
 
-function safeJsonParse<T>(raw?: string | null): T | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
 
-function extractData(res: any) {
-  if (!res) return res;
-  if (res.data && typeof res.data === 'object' && !Array.isArray(res)) return res.data;
-  if (Array.isArray(res.data)) return res.data;
-  return res;
-}
+
+
 
 function parseChapterStage(key: string): { chapterNumber: number; stage: string } | null {
   const m = key.match(/^CHAPTER_(\d+)_(GENERATE|REVIEW|ANALYZE|DECIDE|COMMIT)$/);
@@ -101,9 +90,7 @@ function parseChapterStage(key: string): { chapterNumber: number; stage: string 
   return { chapterNumber: Number(m[1]), stage: m[2] };
 }
 
-function clamp(n: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, n));
-}
+
 
 const ShortStoryWorkflowPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -123,12 +110,12 @@ const ShortStoryWorkflowPage: React.FC = () => {
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [logSearch] = useState('');
   const [rightPanelTab, setRightPanelTab] = useState<'output' | 'logs'>('output');
-  
+
   // 章节内容编辑状态
   const [editingContent, setEditingContent] = useState<{ chapterNumber: number; content: string } | null>(null);
   const [savingContent, setSavingContent] = useState(false);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  
+
   // 模型选择相关
   const [models, setModels] = useState<AIModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
@@ -198,7 +185,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
   const activeLoopNodeKey = useMemo(() => {
     if (!activeStep) return null;
     if (['STORY_SETTING', 'OUTLINE', 'HOOKS', 'PROLOGUE'].includes(activeStep)) return activeStep;
-    
+
     // 解析 CHAPTER_N_STAGE
     const parsed = parseChapterStage(activeStep);
     if (parsed) {
@@ -213,12 +200,12 @@ const ShortStoryWorkflowPage: React.FC = () => {
     const gapY = 160; // 垂直间距
     const startX = 80;
     const startY = 80;
-    
+
     const list: CanvasNode[] = [];
 
     // 1. 固定前置节点 - 第一行，三个节点
     const globalKeys: Array<'STORY_SETTING' | 'OUTLINE' | 'HOOKS'> = ['STORY_SETTING', 'OUTLINE', 'HOOKS'];
-    
+
     globalKeys.forEach((k, idx) => {
       const s = stepMap.get(k);
       list.push({
@@ -256,14 +243,14 @@ const ShortStoryWorkflowPage: React.FC = () => {
     stages.forEach((st, idx) => {
       const realKey = `CHAPTER_${currentChapterNum}_${st}`;
       const s = stepMap.get(realKey);
-      
+
       // 计算位置：第三行 3 个，第四行 2 个
       const row = idx < 3 ? 2 : 3;
       const col = idx < 3 ? idx : idx - 3;
-      
+
       // 第四行居中对齐（只有 2 个节点）
       const offsetX = row === 3 ? gapX / 2 : 0;
-      
+
       list.push({
         key: `LOOP_${st}`,
         title: getStageTitle(st),
@@ -283,23 +270,23 @@ const ShortStoryWorkflowPage: React.FC = () => {
       // 第一行：前置节点
       { from: 'STORY_SETTING', to: 'OUTLINE', type: 'flow' },
       { from: 'OUTLINE', to: 'HOOKS', type: 'flow' },
-      
+
       // 导语节点
       { from: 'HOOKS', to: 'PROLOGUE', type: 'flow' },
-      
+
       // 进入循环
       { from: 'PROLOGUE', to: 'LOOP_GENERATE', type: 'flow' },
-      
+
       // 第三行：循环节点 1-3
       { from: 'LOOP_GENERATE', to: 'LOOP_REVIEW', type: 'flow' },
       { from: 'LOOP_REVIEW', to: 'LOOP_ANALYZE', type: 'flow' },
-      
+
       // 第三行 -> 第四行
       { from: 'LOOP_ANALYZE', to: 'LOOP_DECIDE', type: 'flow' },
-      
+
       // 第四行
       { from: 'LOOP_DECIDE', to: 'LOOP_COMMIT', type: 'flow' },
-      
+
       // 循环回连
       { from: 'LOOP_COMMIT', to: 'LOOP_GENERATE', type: 'loop', label: '下一章' },
     ];
@@ -426,7 +413,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
         const res = await api.get<any[]>('/ai-tasks/models');
         const data = (res as any).data || res;
         const rawList = Array.isArray(data) ? data : [];
-        
+
         // 转换 API 返回的格式到组件需要的格式
         const modelList: AIModel[] = rawList.map((m: any) => ({
           id: 0,
@@ -436,7 +423,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
           isDefault: m.isDefault || false,
         }));
         setModels(modelList);
-        
+
         // 设置默认模型（取第一个）
         if (modelList.length > 0) {
           setSelectedModelId(modelList[0].modelId);
@@ -532,12 +519,12 @@ const ShortStoryWorkflowPage: React.FC = () => {
     // 生成导出内容
     let content = `${novel.title}\n`;
     content += `${'='.repeat(40)}\n\n`;
-    
+
     // 添加小说简介
     if (novel.idea) {
       content += `【简介】\n${novel.idea}\n\n`;
     }
-    
+
     content += `${'='.repeat(40)}\n\n`;
 
     // 添加每个章节
@@ -648,10 +635,10 @@ const ShortStoryWorkflowPage: React.FC = () => {
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim();
     let sel = selectedNodeKey;
-    
+
     // 如果选中的是 Loop 节点，需要知道它代表当前第几章
     let chapterFilter: number | null = null;
-    
+
     if (sel && sel.startsWith('LOOP_')) {
        chapterFilter = currentChapterNum;
     } else if (sel) {
@@ -684,7 +671,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
   const renderNodeOutput = () => {
     let key = selectedNodeKey;
     if (!key) return <div className="ssw-empty">请选择一个节点查看输出</div>;
-    
+
     // 映射 Loop key -> Real key
     if (key.startsWith('LOOP_')) {
       const stage = key.replace('LOOP_', '');
@@ -935,7 +922,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
     const fromRight = { x: from.x + NODE_W, y: from.y + NODE_H / 2 };
     const fromLeft = { x: from.x, y: from.y + NODE_H / 2 };
     const fromBottom = { x: from.x + NODE_W / 2, y: from.y + NODE_H };
-    
+
     const toLeft = { x: to.x, y: to.y + NODE_H / 2 };
     const toTop = { x: to.x + NODE_W / 2, y: to.y };
 
@@ -946,7 +933,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
       const sy = fromLeft.y;
       const ex = toLeft.x;
       const ey = toLeft.y;
-      
+
       // 绘制一个向左弯曲的路径
       const curveX = Math.min(sx, ex) - 80;
       return `M ${sx} ${sy} C ${curveX} ${sy}, ${curveX} ${ey}, ${ex} ${ey}`;
@@ -1181,7 +1168,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
                     const isGlobalActive = activeStep === n.key; // 全局 active (Setting/Outline/Hooks)
                     const isLoopActive = activeLoopNodeKey === n.key; // Loop active
                     const isActive = isGlobalActive || isLoopActive;
-                    
+
                     const isSelected = selectedNodeKey === n.key;
 
                     const status = n.status;
@@ -1376,7 +1363,7 @@ const ShortStoryWorkflowPage: React.FC = () => {
                     {filteredLogs.map((l) => {
                       const logType = typeof l.type === 'object' ? JSON.stringify(l.type) : String(l.type || '');
                       const logContent = typeof l.content === 'object' ? JSON.stringify(l.content) : String(l.content || '');
-                      
+
                       return (
                         <div key={l.id} className={`ssw-log-message type-${logType.toLowerCase()}`}>
                           <div className="log-header">

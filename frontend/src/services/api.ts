@@ -28,7 +28,7 @@ type ApiClient = {
 // NOTE: 响应拦截器会把 AxiosResponse 转成 response.data，因此这里使用 ApiClient 抹平 AxiosResponse 包装。
 const api: ApiClient = (axios.create({
   baseURL: '/api',
-  timeout: 600000, // 10分钟超时(AI生成需要较长时间)
+	  timeout: 900000, // 15分钟超时(AI长篇大纲、卷规划和章纲生成需要较长时间)
   headers: {
     'Content-Type': 'application/json',
   },

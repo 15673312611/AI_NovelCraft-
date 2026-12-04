@@ -1,17 +1,681 @@
+.graph-data-modal,
+.graph-ledger-editor {
+  --ledger-accent: #6366f1;
+  --ledger-accent-hover: #4f46e5;
+  --ledger-accent-gradient: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #a855f7 100%);
+  --ledger-ink: #0f172a;
+  --ledger-ink-secondary: #334155;
+  --ledger-muted: #64748b;
+  --ledger-border: #e2e8f0;
+  --ledger-border-light: #f1f5f9;
+  --ledger-body-bg: #f8fafc;
+}
+
+.graph-data-modal .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  box-shadow: 0 25px 80px -15px rgba(15, 23, 42, 0.25), 0 0 0 1px rgba(226, 232, 240, 0.8);
+}
+
+.graph-data-modal .ant-modal-header {
+  margin: 0;
+  padding: 24px 32px 20px;
+  border-bottom: 1px solid var(--ledger-border);
+  background: linear-gradient(180deg, #ffffff 0%, #fafbfc 100%);
+}
+
+.graph-data-modal .ant-modal-close,
+.graph-ledger-editor .ant-modal-close {
+  top: 20px;
+  right: 22px;
+  color: var(--ledger-muted);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.graph-data-modal .ant-modal-close:hover,
+.graph-ledger-editor .ant-modal-close:hover {
+  background: #f1f5f9;
+  color: var(--ledger-ink);
+  transform: rotate(90deg);
+}
+
+.graph-data-modal .ledger-heading {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-right: 28px;
+}
+
+.graph-data-modal .ledger-heading-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 46px;
+  height: 46px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ledger-accent-gradient);
+  box-shadow: 0 8px 20px -4px rgba(99, 102, 241, 0.35);
+  color: #fff;
+  font-size: 22px;
+}
+
+.graph-data-modal .ledger-heading-copy {
+  min-width: 0;
+}
+
+.graph-data-modal .ledger-heading-title {
+  color: var(--ledger-ink);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.graph-data-modal .ledger-heading-subtitle {
+  margin-top: 3px;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 .graph-data-modal .ant-modal-body {
-  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  max-height: min(650px, calc(100dvh - 220px));
+  min-height: 0;
+  background: var(--ledger-body-bg);
+}
+
+.graph-data-modal .ledger-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 12px 32px;
+  border-bottom: 1px solid var(--ledger-border);
+  background: #fff;
+}
+
+.graph-data-modal .ledger-snapshot-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.graph-data-modal .ledger-toolbar-label {
+  flex-shrink: 0;
+  color: var(--ledger-ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.graph-data-modal .ledger-chapter-select {
+  width: 280px;
+  min-width: 0;
+}
+
+.graph-data-modal .ledger-snapshot-caption {
+  color: var(--ledger-muted);
+  font-size: 12px;
+}
+
+.graph-data-modal .ledger-content {
+  min-height: 0;
+  padding: 20px 32px 28px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.graph-data-modal .ledger-memory-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #f5c2c7;
+  border-radius: 10px;
+  background: #fff5f5;
+  color: #9b1c31;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.graph-data-modal .ledger-content::-webkit-scrollbar {
+  width: 6px;
+}
+
+.graph-data-modal .ledger-content::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 4px;
+}
+
+/* 现代化胶囊 Tab 导航 */
+.graph-data-modal .ant-tabs-nav {
+  margin-bottom: 22px;
+  padding-top: 2px;
+}
+
+.graph-data-modal .ant-tabs-nav::before {
+  display: none;
+}
+
+.graph-data-modal .ant-tabs-nav-list {
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--ledger-border);
+  gap: 4px;
 }
 
 .graph-data-modal .ant-tabs-tab {
-  font-size: 14px;
+  padding: 8px 18px;
+  margin: 0 !important;
+  color: var(--ledger-muted);
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 10px;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.graph-data-modal .ant-table {
+.graph-data-modal .ant-tabs-tab:hover {
+  color: var(--ledger-ink);
+}
+
+.graph-data-modal .ant-tabs-tab.ant-tabs-tab-active {
+  background: #ffffff;
+  color: var(--ledger-accent);
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.graph-data-modal .ant-tabs-ink-bar {
+  display: none !important;
+}
+
+.graph-data-modal .ledger-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-data-modal .ledger-tab-label .anticon {
+  margin: 0;
+}
+
+.graph-data-modal .ledger-tab-count {
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: var(--ledger-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+.graph-data-modal .ant-tabs-tab-active .ledger-tab-count {
+  background: #eef2ff;
+  color: var(--ledger-accent);
+}
+
+.graph-data-modal .ledger-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.graph-data-modal .ledger-section-heading h3 {
+  margin: 0 0 4px;
+  color: var(--ledger-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.graph-data-modal .ledger-section-heading p {
+  margin: 0;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.graph-data-modal .ledger-section-heading > .ant-btn {
+  flex-shrink: 0;
+}
+
+/* 现代化卡片系统 */
+.graph-data-modal .ledger-card {
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--ledger-border);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  background: #ffffff;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.graph-data-modal .ledger-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 16px -2px rgba(15, 23, 42, 0.06);
+}
+
+.graph-data-modal .ledger-card .ant-card-head {
+  min-height: 48px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--ledger-border-light);
+  color: var(--ledger-ink);
+  font-size: 13px;
+  font-weight: 600;
+  background: #fafbfc;
+}
+
+.graph-data-modal .ledger-card .ant-card-body {
+  padding: 18px;
+}
+
+.graph-data-modal .ledger-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-data-modal .ledger-card-title .anticon {
+  color: var(--ledger-accent);
+}
+
+.graph-data-modal .ledger-card-hint {
+  color: var(--ledger-muted);
+  font-size: 11px;
+}
+
+.graph-data-modal .ledger-card-description {
+  margin: 0 0 14px;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.graph-data-modal .ledger-card--public .ant-card-head {
+  background: linear-gradient(90deg, #f0f7ff 0%, #fafbfc 100%);
+}
+
+.graph-data-modal .ledger-card--public .ledger-card-title .anticon {
+  color: #0284c7;
+}
+
+.graph-data-modal .ledger-card--secret .ant-card-head {
+  background: linear-gradient(90deg, #fff7ed 0%, #fafbfc 100%);
+}
+
+.graph-data-modal .ledger-card--secret .ledger-card-title .anticon {
+  color: #ea580c;
+}
+
+.graph-data-modal .ledger-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 8px;
+  min-height: 76px;
+  margin-bottom: 16px;
+}
+
+.graph-data-modal .ledger-tag-list .ant-tag {
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.graph-data-modal .ledger-tag-list .ant-typography {
+  font-size: 12px;
+}
+
+.graph-data-modal .ledger-add-row {
+  display: flex;
+  width: 100%;
+}
+
+.graph-data-modal .ledger-add-row > .ant-space-item:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.graph-data-modal .ledger-add-row > .ant-space-item:last-child {
+  flex-shrink: 0;
+}
+
+.graph-data-modal .ant-input,
+.graph-data-modal .ant-select-selector,
+.graph-ledger-editor .ant-input,
+.graph-ledger-editor .ant-input-number,
+.graph-ledger-editor .ant-select-selector {
+  border-color: var(--ledger-border);
+  border-radius: 8px;
+  transition: all 0.2s;
+}
+
+.graph-data-modal .ant-input:focus,
+.graph-data-modal .ant-select-focused .ant-select-selector,
+.graph-ledger-editor .ant-input:focus {
+  border-color: var(--ledger-accent);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.graph-data-modal .ant-input,
+.graph-ledger-editor .ant-input {
+  padding: 6px 12px;
+}
+
+.graph-data-modal .ant-input::placeholder,
+.graph-ledger-editor .ant-input::placeholder {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.graph-data-modal .ant-btn,
+.graph-ledger-editor .ant-btn {
+  border-radius: 8px;
+  box-shadow: none;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+
+.graph-data-modal .ledger-add-row .ant-btn,
+.graph-data-modal .ledger-section-heading .ant-btn,
+.graph-data-modal .ledger-crisis-card .ant-card-extra .ant-btn {
+  height: 32px;
+  padding-inline: 12px;
+}
+
+.graph-data-modal .ant-btn-primary,
+.graph-ledger-editor .ant-btn-primary {
+  background: var(--ledger-accent-gradient);
+  border-color: transparent;
+  box-shadow: 0 4px 12px -2px rgba(99, 102, 241, 0.35);
+  font-weight: 600;
+}
+
+.graph-data-modal .ant-btn-primary:not(:disabled):hover,
+.graph-ledger-editor .ant-btn-primary:not(:disabled):hover {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  border-color: transparent;
+  box-shadow: 0 6px 16px -2px rgba(99, 102, 241, 0.45);
+  transform: translateY(-1px);
+}
+
+.graph-data-modal .ledger-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid #ddd6fe;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #f5f3ff 0%, #faf5ff 100%);
+  color: #6d28d9;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.graph-data-modal .ledger-table {
+  overflow: hidden;
+  border: 1px solid var(--ledger-border);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.graph-data-modal .ledger-table .ant-table {
+  color: var(--ledger-ink-secondary);
   font-size: 13px;
 }
 
-.graph-data-modal .ant-tag {
-  margin: 2px;
+.graph-data-modal .ledger-table .ant-table-thead > tr > th {
+  padding: 12px 14px;
+  background: #f8fafc;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--ledger-border);
 }
 
+.graph-data-modal .ledger-table .ant-table-tbody > tr > td {
+  padding: 14px 14px;
+  border-bottom-color: var(--ledger-border-light);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.graph-data-modal .ledger-table .ant-table-tbody > tr:last-child > td {
+  border-bottom: 0;
+}
+
+.graph-data-modal .ledger-table strong {
+  color: var(--ledger-ink);
+  font-weight: 600;
+}
+
+.graph-data-modal .ant-tag {
+  margin: 2px 6px 2px 0;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+}
+
+.graph-data-modal .ledger-record {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--ledger-border);
+  border-radius: 10px;
+  background: #ffffff;
+  line-height: 1.6;
+  transition: all 0.2s;
+}
+
+.graph-data-modal .ledger-record:hover {
+  border-color: #cbd5e1;
+  transform: translateX(2px);
+}
+
+.graph-data-modal .ledger-record > :first-child {
+  flex: 1;
+  min-width: 0;
+  color: var(--ledger-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.graph-data-modal .ledger-record > .ant-btn {
+  flex-shrink: 0;
+}
+
+.graph-data-modal .ledger-record--crisis {
+  border-left: 4px solid #f59e0b;
+  background: linear-gradient(90deg, #fffdf5 0%, #ffffff 80%);
+}
+
+.graph-data-modal .ledger-record--anchor {
+  border-left: 4px solid var(--ledger-accent);
+  background: linear-gradient(90deg, #f8faff 0%, #ffffff 80%);
+}
+
+.graph-data-modal .ant-empty {
+  margin: 24px 0;
+  color: var(--ledger-muted);
+  font-size: 12px;
+}
+
+.graph-data-modal .ant-modal-footer {
+  margin: 0;
+  padding: 16px 32px;
+  border-top: 1px solid var(--ledger-border);
+  background: #fff;
+}
+
+.graph-data-modal .ledger-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.graph-data-modal .ledger-footer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.graph-data-modal .ledger-footer-hint .anticon {
+  color: var(--ledger-accent);
+}
+
+.graph-data-modal .ledger-footer .ant-btn {
+  height: 36px;
+  padding-inline: 18px;
+}
+
+.graph-data-modal .ledger-loading {
+  padding: 90px 0;
+  text-align: center;
+}
+
+.graph-data-modal .ledger-loading p {
+  margin: 20px 0 0;
+  color: var(--ledger-muted);
+  font-size: 13px;
+}
+
+.graph-ledger-editor .ant-modal-content {
+  padding: 24px;
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.2);
+}
+
+.graph-ledger-editor .ant-modal-title {
+  padding-right: 28px;
+  color: var(--ledger-ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.graph-ledger-editor .ant-modal-body {
+  max-height: calc(100dvh - 200px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.graph-ledger-editor .ledger-editor-description {
+  margin: 8px 0 24px;
+  color: var(--ledger-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.graph-ledger-editor .ant-form-item {
+  margin-bottom: 18px;
+}
+
+.graph-ledger-editor .ant-form-item-label > label {
+  color: var(--ledger-ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.graph-ledger-editor .ant-modal-footer {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ledger-border);
+}
+
+@media (max-width: 640px) {
+  .graph-data-modal .ant-modal-header {
+    padding: 20px 18px 16px;
+  }
+  .graph-data-modal .ledger-heading {
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .graph-data-modal .ledger-heading-icon {
+    flex-basis: 40px;
+    height: 40px;
+    border-radius: 12px;
+    font-size: 20px;
+  }
+  .graph-data-modal .ledger-heading-title {
+    font-size: 18px;
+  }
+  .graph-data-modal .ledger-heading-subtitle {
+    font-size: 11px;
+  }
+  .graph-data-modal .ant-modal-body {
+    max-height: calc(100dvh - 270px);
+  }
+  .graph-data-modal .ledger-toolbar {
+    padding: 12px 18px;
+  }
+  .graph-data-modal .ledger-snapshot-control {
+    width: 100%;
+    gap: 8px;
+  }
+  .graph-data-modal .ledger-chapter-select {
+    flex: 1;
+    width: auto;
+  }
+  .graph-data-modal .ledger-snapshot-caption {
+    display: none;
+  }
+  .graph-data-modal .ledger-content {
+    padding: 16px 18px 20px;
+  }
+  .graph-data-modal .ant-tabs-nav-list {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .graph-data-modal .ant-tabs-tab {
+    flex: 1 1 calc(50% - 4px);
+    justify-content: center;
+    padding: 8px 4px;
+    font-size: 12px;
+  }
+  .graph-data-modal .ledger-section-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .graph-data-modal .ledger-record {
+    flex-wrap: wrap;
+  }
+  .graph-data-modal .ant-modal-footer {
+    padding: 14px 18px;
+  }
+}

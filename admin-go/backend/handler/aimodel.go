@@ -40,19 +40,29 @@ var aiRouteConfigDefs = []aiRouteConfigDef{
 		LegacyKey:   "ai_route.chapter_summary.model",
 	},
 	{
-		PrimaryKey:  "ai_route.chapter_memory_extraction.primary_model",
-		FallbackKey: "ai_route.chapter_memory_extraction.fallback_model",
-		LegacyKey:   "ai_route.chapter_memory_extraction.model",
+		PrimaryKey:  "ai_route.narrative_ledger_roll.primary_model",
+		FallbackKey: "ai_route.narrative_ledger_roll.fallback_model",
+		LegacyKey:   "ai_route.narrative_ledger_roll.model",
 	},
 	{
-		PrimaryKey:  "ai_route.core_state_extraction.primary_model",
-		FallbackKey: "ai_route.core_state_extraction.fallback_model",
-		LegacyKey:   "ai_route.core_state_extraction.model",
+		PrimaryKey:  "ai_route.ledger_consolidate.primary_model",
+		FallbackKey: "ai_route.ledger_consolidate.fallback_model",
+		LegacyKey:   "ai_route.ledger_consolidate.model",
 	},
 	{
-		PrimaryKey:  "ai_route.entity_extraction.primary_model",
-		FallbackKey: "ai_route.entity_extraction.fallback_model",
-		LegacyKey:   "ai_route.entity_extraction.model",
+		PrimaryKey:  "ai_route.inspiration_read.primary_model",
+		FallbackKey: "ai_route.inspiration_read.fallback_model",
+		LegacyKey:   "ai_route.inspiration_read.model",
+	},
+	{
+		PrimaryKey:  "ai_route.inspiration_consolidate.primary_model",
+		FallbackKey: "ai_route.inspiration_consolidate.fallback_model",
+		LegacyKey:   "ai_route.inspiration_consolidate.model",
+	},
+	{
+		PrimaryKey:  "ai_route.trace_removal_strong.primary_model",
+		FallbackKey: "ai_route.trace_removal_strong.fallback_model",
+		LegacyKey:   "ai_route.trace_removal_strong.model",
 	},
 }
 
@@ -430,6 +440,7 @@ func legacyRouteKey(primaryKey string) string {
 func (h *AIModelHandler) GetHealthOverview(c *gin.Context) {
 	if !h.schema.TableExists("ai_model_call_logs") {
 		c.JSON(http.StatusOK, gin.H{
+			"errorsOnly":     true,
 			"windowHours":    24,
 			"bucketMinutes":  60,
 			"buckets":        []string{},
@@ -522,7 +533,7 @@ func (h *AIModelHandler) GetHealthOverview(c *gin.Context) {
 			SUM(CASE WHEN l.success = 0 THEN 1 ELSE 0 END) AS failure_count
 		FROM ai_model_call_logs l
 		` + joinClause + `
-		WHERE l.created_at >= ? AND l.created_at < ?
+		WHERE l.success = 0 AND l.created_at >= ? AND l.created_at < ?
 		GROUP BY l.requested_model, ` + displayExpr + `, bucket_start
 		ORDER BY l.requested_model ASC, bucket_start ASC
 	`
@@ -613,6 +624,7 @@ func (h *AIModelHandler) GetHealthOverview(c *gin.Context) {
 	h.db.Raw(failuresQuery, startTime).Scan(&recentFailures)
 
 	c.JSON(http.StatusOK, gin.H{
+		"errorsOnly":     true,
 		"windowHours":    hours,
 		"bucketMinutes":  bucketMinutes,
 		"buckets":        buckets,

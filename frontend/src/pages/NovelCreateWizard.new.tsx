@@ -1,9 +1,10 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Button,
   Form,
   Input,
+  InputNumber,
   List,
   Modal,
   Tag,
@@ -24,7 +25,7 @@ import {
   CheckCircleOutlined,
   PartitionOutlined,
 } from '@ant-design/icons'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useDispatch } from 'react-redux'
 import { AppDispatch } from '@/store'
 import { createNovel } from '@/store/slices/novelSlice'
@@ -34,7 +35,8 @@ import {
   ChapterImportPreviewResponse,
   importChaptersFromPreview,
 } from '@/services/chapterServiceForStudio'
-import { finalizeImportedNovel, previewNovelImport } from '@/services/novelImportService'
+import { prepareImportedNovel, previewNovelImport } from '@/services/novelImportService'
+import { novelService } from '@/services/novelService'
 
 import './NovelCreateWizard.new.css'
 
@@ -45,9 +47,21 @@ const { Dragger } = Upload
 interface CreateNovelForm {
   title: string
   description: string
+  targetTotalChapters: number
+  plannedVolumeCount: number
+  wordsPerChapter: number
 }
 
 type CreateMode = 'original' | 'import'
+
+interface CreateWizardLocationState {
+  prefillTitle?: string
+  prefillDescription?: string
+  targetTotalChapters?: number
+  plannedVolumeCount?: number
+  wordsPerChapter?: number
+  fromDissectionTitle?: string
+}
 
 const FILE_ACCEPT = '.txt,.md,.markdown,.json,.html,.htm,.doc,.docx,.docm,.pdf,.rtf'
 
@@ -63,17 +77,45 @@ const inferNovelTitleFromFileName = (fileName: string) => {
 
 const NovelCreateWizard: React.FC = () => {
   const navigate = useNavigate()
+  const location = useLocation()
+  const locationState = (location.state as CreateWizardLocationState | null) ?? null
   const dispatch = useDispatch<AppDispatch>()
   const [mode, setMode] = useState<CreateMode>('original')
+  const [fromDissectionTitle, setFromDissectionTitle] = useState<string | null>(
+    locationState?.fromDissectionTitle ?? null,
+  )
   const [loading, setLoading] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [generatingField, setGeneratingField] = useState<NovelCreationGenerateField | null>(null)
   const [importPreview, setImportPreview] = useState<ChapterImportPreviewResponse | null>(null)
   const [selectedImportFile, setSelectedImportFile] = useState('')
   const [form] = Form.useForm<CreateNovelForm>()
+  const planningEditedRef = useRef(new Set<string>())
+  const createdImportNovelRef = useRef<{ id: number; chapterIds?: number[]; importedCount?: number } | null>(null)
+  const targetTotalChapters = Form.useWatch('targetTotalChapters', form) || 300
+  const plannedVolumeCount = Form.useWatch('plannedVolumeCount', form) || 3
+  const wordsPerChapter = Form.useWatch('wordsPerChapter', form) || 2200
+
+  useEffect(() => {
+    if (!locationState) return
+    const patch: Partial<CreateNovelForm> = {}
+    if (locationState.prefillTitle) patch.title = locationState.prefillTitle
+    if (locationState.prefillDescription) patch.description = locationState.prefillDescription
+    if (locationState.targetTotalChapters) patch.targetTotalChapters = locationState.targetTotalChapters
+    if (locationState.plannedVolumeCount) patch.plannedVolumeCount = locationState.plannedVolumeCount
+    if (locationState.wordsPerChapter) patch.wordsPerChapter = locationState.wordsPerChapter
+
+    if (Object.keys(patch).length > 0) {
+      setMode('original')
+      form.setFieldsValue(patch)
+    }
+    if (locationState.fromDissectionTitle) {
+      setFromDissectionTitle(locationState.fromDissectionTitle)
+    }
+  }, [form, locationState])
 
   const estimateImportConfig = (preview: ChapterImportPreviewResponse | null) => {
-    const importedCount = preview?.detectedChapterCount || 0
+    const importedCount = preview?.projectedChapterCount || preview?.detectedChapterCount || 0
     const averageWords = importedCount > 0
       ? Math.max(800, Math.round((preview?.totalWordCount || 0) / importedCount))
       : 2200
@@ -97,10 +139,10 @@ const NovelCreateWizard: React.FC = () => {
     const result = await dispatch(createNovel({
       title: values.title,
       description: values.description,
-      targetTotalChapters: 300,
-      wordsPerChapter: 2200,
-      plannedVolumeCount: 3,
-      totalWordTarget: 660000,
+      targetTotalChapters: values.targetTotalChapters,
+      wordsPerChapter: values.wordsPerChapter,
+      plannedVolumeCount: values.plannedVolumeCount,
+      totalWordTarget: values.targetTotalChapters * values.wordsPerChapter,
     })).unwrap()
 
     message.success('创作空间已初始化')
@@ -148,17 +190,27 @@ const NovelCreateWizard: React.FC = () => {
       return
     }
 
-    const shouldContinue = await confirmLongChapterSplit()
+    const shouldContinue = createdImportNovelRef.current?.chapterIds ? true : await confirmLongChapterSplit()
     if (!shouldContinue) {
       return
     }
 
-    const importConfig = estimateImportConfig(importPreview)
-    const result = await dispatch(createNovel({
+    const importConfig = {
+      targetTotalChapters: values.targetTotalChapters,
+      plannedVolumeCount: values.plannedVolumeCount,
+      wordsPerChapter: values.wordsPerChapter,
+      totalWordTarget: values.targetTotalChapters * values.wordsPerChapter,
+    }
+    // A failed analysis can retry the same imported book, without duplicating
+    // the novel or its already persisted chapter bodies.
+    const existingImport = createdImportNovelRef.current
+    if (existingImport) await novelService.updateNovel(existingImport.id, { title: values.title, description: values.description, ...importConfig })
+    const result: { id: number; chapterIds?: number[]; importedCount?: number } = existingImport || await dispatch(createNovel({
       title: values.title,
       description: values.description,
       ...importConfig,
     })).unwrap()
+    createdImportNovelRef.current = result
 
     message.loading({
       key: 'import-novel-flow',
@@ -166,37 +218,34 @@ const NovelCreateWizard: React.FC = () => {
       duration: 0,
     })
 
-    const importResult = await importChaptersFromPreview(
+    const importResult = result.chapterIds ? {
+      importedChapterIds: result.chapterIds, importedCount: result.importedCount || 0,
+    } : await importChaptersFromPreview(
       result.id,
       importPreview.chapters,
       importPreview.requiresSplitConfirmation
     )
+    createdImportNovelRef.current = { id: result.id, chapterIds: importResult.importedChapterIds, importedCount: importResult.importedCount }
 
     message.loading({
       key: 'import-novel-flow',
-      content: '正在分析导入剧情并规划卷...',
+      content: '正在建立导入章节与卷范围...',
       duration: 0,
     })
 
-    const finalizeResult = await finalizeImportedNovel(result.id, {
-      chapterIds: importResult.importedChapterIds,
-    })
+    const prepareResult = await prepareImportedNovel(result.id)
 
-    const profileCount = Number(finalizeResult.profileGeneratedCount || 0)
-    const warningCount = (finalizeResult.warnings?.length || 0) + (finalizeResult.profileGenerationWarnings?.length || 0)
     message.success({
       key: 'import-novel-flow',
-      content: `已导入 ${importResult.importedCount} 章，生成 ${finalizeResult.volumeCount} 个卷规划${profileCount > 0 ? `，提取 ${profileCount} 个人设` : ''}`,
+      content: `已导入 ${importResult.importedCount} 章，已按 ${prepareResult.plannedVolumeCount} 卷目标建立当前卷范围`,
       duration: 3,
     })
-    if (warningCount > 0) {
-      message.warning('导入已完成，部分AI初始化步骤已降级或跳过，可进入卷规划查看详情')
-    }
 
     navigate(`/novels/${result.id}/volumes`, {
       state: {
         importedNovel: true,
-        activeVolumeId: finalizeResult.activeVolumeId,
+        activeVolumeId: prepareResult.activeVolumeId,
+        nextChapterNumber: prepareResult.nextChapterNumber,
       },
     })
   }
@@ -211,6 +260,7 @@ const NovelCreateWizard: React.FC = () => {
       }
     } catch (error: any) {
       console.error('创建小说失败:', error)
+      message.destroy('import-novel-flow')
       message.error(error?.message || error?.response?.data?.message || '创建失败，请重试')
     } finally {
       setLoading(false)
@@ -229,6 +279,11 @@ const NovelCreateWizard: React.FC = () => {
       }
       setImportPreview(preview)
       setSelectedImportFile(file.name)
+      const suggestions = estimateImportConfig(preview)
+      form.setFieldsValue(Object.fromEntries(
+        Object.entries(suggestions).filter(([key]) => key !== 'totalWordTarget' && !planningEditedRef.current.has(key))
+      ))
+      createdImportNovelRef.current = null
       message.success(`已识别 ${preview.detectedChapterCount} 章`)
     } catch (error: any) {
       console.error('导入预解析失败:', error)
@@ -297,8 +352,8 @@ const NovelCreateWizard: React.FC = () => {
       <Alert
         type="info"
         showIcon
-        message="导入后会自动补齐大纲和卷规划"
-        description="系统会用小说简介作为基础大纲，再分析导入章节。超过50章时只读取前50章和后50章的压缩采样，中段按章节跨度处理，以节省token。"
+        message="保留导入正文，接着规划与创作"
+        description="导入后进入大纲规划页面，可选择模型并填写续写要求。系统会结合已有正文、总章数和计划卷数，从导入结尾继续规划。"
       />
 
       <Dragger
@@ -390,7 +445,7 @@ const NovelCreateWizard: React.FC = () => {
           </button>
           <Title level={1} className="zen-title">开启新的创作之旅</Title>
           <div className="zen-subtitle">
-            可以从一个构思开始，也可以导入已经写好的正文。导入小说会自动建立可续写的大纲和卷规划。
+            可以从一个构思开始，也可以导入已经写好的正文，再规划续写大纲和分卷。
           </div>
         </div>
 
@@ -414,11 +469,25 @@ const NovelCreateWizard: React.FC = () => {
             </button>
           </div>
 
+          {fromDissectionTitle && mode === 'original' ? (
+            <Alert
+              type="info"
+              showIcon
+              closable
+              onClose={() => setFromDissectionTitle(null)}
+              style={{ marginBottom: 20 }}
+              message={`已从拆书《${fromDissectionTitle}》载入对标书名与脑洞构思`}
+              description="你可以继续自由修改书名、核心构思或创作计划，确认后点击下方「开始创作」即可自动生成大纲与分卷。"
+            />
+          ) : null}
+
           <Form
             form={form}
             layout="vertical"
             onFinish={onFinish}
             className="zen-form"
+            initialValues={{ targetTotalChapters: 300, plannedVolumeCount: 3, wordsPerChapter: 2200 }}
+            onValuesChange={changed => Object.keys(changed).forEach(key => planningEditedRef.current.add(key))}
           >
             <div className="zen-form-item">
               <div className="zen-label-row">
@@ -450,7 +519,7 @@ const NovelCreateWizard: React.FC = () => {
 
             <div className="zen-form-item">
               <div className="zen-label-row">
-                <label className="zen-label">{mode === 'import' ? '小说简介' : '核心构思'}</label>
+                <label className="zen-label">{mode === 'import' ? '小说简介（选填）' : '核心构思'}</label>
                 {mode === 'original' ? (
                   <Button
                     className="zen-generate-btn"
@@ -466,8 +535,10 @@ const NovelCreateWizard: React.FC = () => {
               <Form.Item
                 name="description"
                 rules={[
-                  { required: true, message: mode === 'import' ? '请输入小说简介' : '请输入作品构思' },
-                  { min: 50, message: '请至少输入 50 个字，方便后续生成有效卷纲' },
+                  ...(mode === 'original' ? [
+                    { required: true, message: '请输入作品构思' },
+                    { min: 50, message: '请至少输入 50 个字，方便后续生成有效卷纲' },
+                  ] : []),
                   {
                     validator: (_, value) => {
                       if (value && value.length > 20000) {
@@ -481,7 +552,7 @@ const NovelCreateWizard: React.FC = () => {
               >
                 <TextArea
                   placeholder={mode === 'import'
-                    ? '写清题材、主角、核心冲突、当前卖点和后续想保持的方向。导入后会用它作为基础大纲。'
+                    ? '可补充小说简介或后续想保持的方向；不填写时，系统会根据导入正文整理。'
                     : '描述你的世界观、主角处境、核心冲突、题材钩子或最想写的那股劲...'}
                   className="zen-textarea"
                   autoSize={{ minRows: 6, maxRows: 12 }}
@@ -498,6 +569,32 @@ const NovelCreateWizard: React.FC = () => {
             </div>
 
             {mode === 'import' ? renderImportPanel() : null}
+
+            <div className="zen-creation-plan">
+              <div className="zen-label-row"><span className="zen-label">创作计划</span><Text type="secondary">后续分卷按此计划安排</Text></div>
+              <div className="zen-plan-fields">
+                <Form.Item name="targetTotalChapters" label="目标总章数" rules={[
+                  { required: true, type: 'integer', min: 1, message: '请输入正整数章数' },
+                  { validator: (_, value) => {
+                    const count = importPreview?.projectedChapterCount || importPreview?.detectedChapterCount || 0
+                    return mode === 'import' && value < count
+                      ? Promise.reject(new Error(`总章数不能少于导入后的 ${count} 章`)) : Promise.resolve()
+                  } },
+                ]}>
+                  <InputNumber aria-label="目标总章数" min={1} precision={0} addonAfter="章" disabled={loading} />
+                </Form.Item>
+                <Form.Item name="plannedVolumeCount" label="计划卷数" dependencies={['targetTotalChapters']} rules={[
+                  { required: true, type: 'integer', min: 1, message: '请输入正整数卷数' },
+                  { validator: (_, value) => value > targetTotalChapters ? Promise.reject(new Error('卷数不能超过总章数')) : Promise.resolve() },
+                ]}>
+                  <InputNumber aria-label="计划卷数" min={1} max={targetTotalChapters} precision={0} addonAfter="卷" disabled={loading} />
+                </Form.Item>
+                <Form.Item name="wordsPerChapter" label="单章预计字数" rules={[{ required: true, type: 'integer', min: 1, message: '请输入正整数每章字数' }]}>
+                  <InputNumber aria-label="单章预计字数" min={1} precision={0} step={100} addonAfter="字" disabled={loading} />
+                </Form.Item>
+              </div>
+              <Text type="secondary">{mode === 'import' ? `总章数包含已导入章节。${importPreview?.requiresSplitConfirmation ? `超长章节拆分后共 ${importPreview.projectedChapterCount || importPreview.detectedChapterCount} 章。` : ''}` : ''}预计全书 {(targetTotalChapters * wordsPerChapter).toLocaleString()} 字，每卷约 {Math.floor(targetTotalChapters / plannedVolumeCount)}{targetTotalChapters % plannedVolumeCount ? `～${Math.ceil(targetTotalChapters / plannedVolumeCount)}` : ''} 章；后续卷在创作推进时逐卷完善。</Text>
+            </div>
 
             <Button
               type="primary"

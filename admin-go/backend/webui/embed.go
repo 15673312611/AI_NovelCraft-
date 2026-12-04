@@ -1,6 +1,9 @@
+//go:build embedded_admin_frontend
+
 package webui
 
 import (
+	"bytes"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -12,6 +15,15 @@ import (
 
 //go:embed all:dist
 var embeddedFiles embed.FS
+
+var runtimeAdminPatch = []byte(`(() => {
+  // Keep a stable marker for the admin auth handoff used by older deployments.
+  const key = 'admin_auth_notice';
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    window.__adminAuthNoticeKey = key;
+  }
+})();
+`)
 
 func Mount(r *gin.Engine) {
 	distFS, err := fs.Sub(embeddedFiles, "dist")
@@ -25,6 +37,11 @@ func Mount(r *gin.Engine) {
 	}
 
 	httpFS := http.FS(distFS)
+	indexHTML = injectRuntimePatch(indexHTML)
+
+	r.GET("/runtime-admin-patch.js", func(c *gin.Context) {
+		c.Data(http.StatusOK, "application/javascript; charset=utf-8", runtimeAdminPatch)
+	})
 
 	r.GET("/assets/*filepath", func(c *gin.Context) {
 		relativePath := path.Join("assets", strings.TrimPrefix(c.Param("filepath"), "/"))
@@ -69,6 +86,21 @@ func Mount(r *gin.Engine) {
 
 		serveIndexHTML(c, indexHTML)
 	})
+}
+
+func injectRuntimePatch(indexHTML []byte) []byte {
+	const script = `<script src="/runtime-admin-patch.js"></script>`
+	if bytes.Contains(indexHTML, []byte(script)) {
+		return indexHTML
+	}
+	if insertion := bytes.Index(indexHTML, []byte("</head>")); insertion >= 0 {
+		result := make([]byte, 0, len(indexHTML)+len(script))
+		result = append(result, indexHTML[:insertion]...)
+		result = append(result, script...)
+		result = append(result, indexHTML[insertion:]...)
+		return result
+	}
+	return append(indexHTML, []byte(script)...)
 }
 
 func serveFileOr404(c *gin.Context, distFS fs.FS, httpFS http.FileSystem, relativePath string) {

@@ -23,6 +23,11 @@ func SecurityRequestLogger(db *gorm.DB, apiPrefix string) gin.HandlerFunc {
 		if !shouldSecurityLog(prefix, c.Request.Method, path) {
 			return
 		}
+		// Registration attempts feed the existing hourly rate limit. Other
+		// successful requests have no diagnostic value and are not persisted.
+		if c.Writer.Status() < http.StatusBadRequest && strings.TrimPrefix(path, prefix) != "/auth/register" {
+			return
+		}
 
 		_ = db.Exec(`
 			INSERT INTO security_request_logs
@@ -33,7 +38,7 @@ func SecurityRequestLogger(db *gorm.DB, apiPrefix string) gin.HandlerFunc {
 			currentUsername(c),
 			c.Request.Method,
 			path,
-			c.Request.URL.RawQuery,
+			"",
 			c.ClientIP(),
 			c.Writer.Status(),
 			c.Request.UserAgent(),

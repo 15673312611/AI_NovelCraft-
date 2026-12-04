@@ -1,25 +1,20 @@
+import { useEditorContentHistory } from '@/features/writing-editor/useEditorContentHistory'
+import PolishModal from '@/components/writing/editor/PolishModal'
+import SmartEditModal from '@/components/writing/editor/SmartEditModal'
+import ChapterNameModal from '@/components/writing/editor/ChapterNameModal'
+import ProofreadModal, { type ProofreadError } from '@/components/writing/editor/ProofreadModal'
+import SuggestionModal from '@/components/writing/editor/SuggestionModal'
 import React, { useEffect, useState, useRef, useCallback } from 'react'
 import { message, Modal, Input, Button, Spin } from 'antd'
-import { SearchOutlined, FormOutlined, HighlightOutlined, BarChartOutlined, BulbOutlined, FileTextOutlined, HistoryOutlined, SafetyCertificateOutlined, DeleteOutlined, FontSizeOutlined, AppstoreOutlined, UndoOutlined, RedoOutlined } from '@ant-design/icons'
+import { SearchOutlined, FormOutlined, BarChartOutlined, BulbOutlined, FileTextOutlined, SafetyCertificateOutlined, DeleteOutlined, FontSizeOutlined, AppstoreOutlined, UndoOutlined, RedoOutlined } from '@ant-design/icons'
 import type { NovelDocument } from '@/services/documentService'
 import rewriteService from '@/services/rewriteService'
 import aiService from '@/services/aiService'
 import smartSuggestionService, { type SmartSuggestion } from '@/services/smartSuggestionService'
 import api from '@/services/api'
 import { checkAIConfig, AI_CONFIG_ERROR_MESSAGE } from '@/utils/aiRequest'
+import { formatErrorMessage } from '@/utils/errorHandler'
 import './EditorPanel.css'
-
-type ContentHistoryMode = 'typing' | 'replace' | 'transaction'
-
-type ContentHistorySnapshot = {
-  content: string
-  selectionStart: number
-  selectionEnd: number
-}
-
-const MAX_CONTENT_HISTORY_ENTRIES = 50
-const TYPING_HISTORY_GROUP_WINDOW = 700
-
 
 export interface EditorPanelProps {
   storyNovelId?: number
@@ -45,6 +40,8 @@ export interface EditorPanelProps {
   }) => void
   lastSaveTime?: string
   isSaving?: boolean
+  saveError?: string
+  onRetrySave?: () => void
   chapterNumber?: number | null
 }
 
@@ -64,6 +61,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   onTitleChange,
   lastSaveTime,
   isSaving = false,
+  saveError = '',
+  onRetrySave,
   chapterNumber,
   storyNovelId,
   storyPromptTemplateId,
@@ -85,7 +84,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     }
   }, [])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const polishSourceRef = useRef<{ content: string; documentId: number | undefined | null; selection: {start: number; end: number; text: string} } | null>(null)
+  const documentIdentity = document ? `${document.documentType || 'document'}:${document.id}` : null
+  const polishSourceRef = useRef<{ content: string; documentId: string | null; selection: {start: number; end: number; text: string} } | null>(null)
   const latestContentRef = useRef(content)
   latestContentRef.current = content
   const storyContext = storyNovelId && chapterNumber ? { novelId: storyNovelId, chapterNumber, promptTemplateId: storyPromptTemplateId, referenceFileIds: storyReferenceIds, linkedDocumentIds: storyDocumentIds } : {}
@@ -120,212 +120,68 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     suffix: string
   } | null>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
-  const historyCurrentRef = useRef<ContentHistorySnapshot>({
-    content: '',
-    selectionStart: 0,
-    selectionEnd: 0,
-  })
-  const historyPastRef = useRef<ContentHistorySnapshot[]>([])
-  const historyFutureRef = useRef<ContentHistorySnapshot[]>([])
-  const historyDocumentIdRef = useRef<number | null | undefined>(undefined)
-  const historyLastEditRef = useRef<{
-    mode: ContentHistoryMode
-    timestamp: number
-    transactionId?: number
-  } | null>(null)
-  const historyTransactionSequenceRef = useRef(0)
-  const activeHistoryTransactionRef = useRef<number | null>(null)
-  const [canUndo, setCanUndo] = useState(false)
-  const [canRedo, setCanRedo] = useState(false)
+  const {
+    canUndo,
+    canRedo,
+    beginContentHistoryTransaction,
+    endContentHistoryTransaction,
+    commitEditorContent,
+    handleUndo,
+    handleRedo,
+    syncDocumentHistory
+  } = useEditorContentHistory({ textareaRef, setContent, onChangeContent, setSelectionInfo, setShowPolishButton })
 
   // AI纠错相关状态
   const [proofreadModalVisible, setProofreadModalVisible] = useState(false)
   const [isProofreading, setIsProofreading] = useState(false)
-  const [proofreadErrors, setProofreadErrors] = useState<Array<{
-    type: string
-    original: string
-    corrected: string
-    position: number
-    context: string
-    reason: string
-    applied?: boolean
-  }>>([])
+  const [proofreadErrors, setProofreadErrors] = useState<ProofreadError[]>([])
 
   const [smartEditModalVisible, setSmartEditModalVisible] = useState(false)
   const [smartEditInstructions, setSmartEditInstructions] = useState('')
   const [isSmartEditing, setIsSmartEditing] = useState(false)
   // 记录当前文档ID，供流式回调判断目标章节是否被切换
-  const documentIdRef = useRef<number | null | undefined>(undefined)
+  const documentIdRef = useRef<string | null>(documentIdentity)
+  documentIdRef.current = documentIdentity
+  const smartEditAbortRef = useRef<AbortController | null>(null)
+  const proofreadRequestRef = useRef(0)
+  const suggestionRequestRef = useRef(0)
 
   // AI智能建议相关状态
   const [suggestionModalVisible, setSuggestionModalVisible] = useState(false)
   const [isAnalyzingSuggestions, setIsAnalyzingSuggestions] = useState(false)
   const [suggestions, setSuggestions] = useState<Array<SmartSuggestion & { applied?: boolean }>>([])
 
-  const syncHistoryControls = () => {
-    setCanUndo(historyPastRef.current.length > 0)
-    setCanRedo(historyFutureRef.current.length > 0)
-  }
-
-  const resetContentHistory = (nextContent: string) => {
-    historyCurrentRef.current = {
-      content: nextContent,
-      selectionStart: 0,
-      selectionEnd: 0,
-    }
-    historyPastRef.current = []
-    historyFutureRef.current = []
-    historyLastEditRef.current = null
-    activeHistoryTransactionRef.current = null
-    syncHistoryControls()
-  }
-
-  const beginContentHistoryTransaction = () => {
-    const transactionId = historyTransactionSequenceRef.current + 1
-    historyTransactionSequenceRef.current = transactionId
-    activeHistoryTransactionRef.current = transactionId
-    historyLastEditRef.current = null
-    return transactionId
-  }
-
-  const endContentHistoryTransaction = (transactionId: number) => {
-    if (activeHistoryTransactionRef.current === transactionId) {
-      activeHistoryTransactionRef.current = null
-      historyLastEditRef.current = null
-    }
-  }
-
-  const commitEditorContent = (nextContent: string, mode: ContentHistoryMode = 'replace') => {
-    const textarea = textareaRef.current
-    const current = {
-      ...historyCurrentRef.current,
-      selectionStart: Math.min(
-        textarea?.selectionStart ?? historyCurrentRef.current.selectionStart,
-        historyCurrentRef.current.content.length,
-      ),
-      selectionEnd: Math.min(
-        textarea?.selectionEnd ?? historyCurrentRef.current.selectionEnd,
-        historyCurrentRef.current.content.length,
-      ),
-    }
-    if (nextContent === current.content) return
-
-    const now = Date.now()
-    const lastEdit = historyLastEditRef.current
-    const transactionId = activeHistoryTransactionRef.current
-    const shouldMergeTyping =
-      mode === 'typing'
-      && lastEdit?.mode === 'typing'
-      && now - lastEdit.timestamp <= TYPING_HISTORY_GROUP_WINDOW
-    const shouldMergeTransaction =
-      mode === 'transaction'
-      && transactionId !== null
-      && lastEdit?.mode === 'transaction'
-      && lastEdit.transactionId === transactionId
-
-    if (!shouldMergeTyping && !shouldMergeTransaction) {
-      historyPastRef.current = [...historyPastRef.current, current].slice(-MAX_CONTENT_HISTORY_ENTRIES)
-      historyFutureRef.current = []
-    }
-
-    historyCurrentRef.current = {
-      ...current,
-      content: nextContent,
-    }
-    historyLastEditRef.current = {
-      mode,
-      timestamp: now,
-      ...(mode === 'transaction' && transactionId !== null ? { transactionId } : {}),
-    }
-    syncHistoryControls()
-    setContent(nextContent)
-    onChangeContent(nextContent)
-  }
-
-  const restoreHistorySnapshot = (snapshot: ContentHistorySnapshot) => {
-    historyCurrentRef.current = snapshot
-    historyLastEditRef.current = null
-    activeHistoryTransactionRef.current = null
-    syncHistoryControls()
-    setContent(snapshot.content)
-    onChangeContent(snapshot.content)
-    setSelectionInfo(null)
-    setShowPolishButton(false)
-
-    window.setTimeout(() => {
-      const textarea = textareaRef.current
-      if (!textarea) return
-      const start = Math.max(0, Math.min(snapshot.selectionStart, snapshot.content.length))
-      const end = Math.max(start, Math.min(snapshot.selectionEnd, snapshot.content.length))
-      textarea.focus()
-      textarea.setSelectionRange(start, end)
-    }, 0)
-  }
-
-  const handleUndo = () => {
-    const past = historyPastRef.current
-    if (past.length === 0) return
-
-    const previous = past[past.length - 1]
-    historyPastRef.current = past.slice(0, -1)
-    historyFutureRef.current = [historyCurrentRef.current, ...historyFutureRef.current]
-      .slice(0, MAX_CONTENT_HISTORY_ENTRIES)
-    restoreHistorySnapshot(previous)
-  }
-
-  const handleRedo = () => {
-    const future = historyFutureRef.current
-    if (future.length === 0) return
-
-    const next = future[0]
-    historyFutureRef.current = future.slice(1)
-    historyPastRef.current = [...historyPastRef.current, historyCurrentRef.current]
-      .slice(-MAX_CONTENT_HISTORY_ENTRIES)
-    restoreHistorySnapshot(next)
-  }
 
   useEffect(() => {
-    const documentId = document?.id ?? null
-    documentIdRef.current = documentId
     const nextContent = document?.content || ''
+    syncDocumentHistory(documentIdentity, nextContent)
+    setContent(nextContent)
+  }, [documentIdentity, document?.content])
 
-    if (historyDocumentIdRef.current !== documentId) {
-      historyDocumentIdRef.current = documentId
-      resetContentHistory(nextContent)
-    } else if (nextContent !== historyCurrentRef.current.content) {
-      // A chapter can first arrive without正文 and be hydrated later, or be
-      // replaced by the chapter generator outside this component. Treat an
-      // empty-to-generated hydration as a new baseline so Ctrl+Z cannot erase
-      // the original generated chapter back to an empty string.
-      if (historyCurrentRef.current.content === '' && nextContent.trim() !== '') {
-        resetContentHistory(nextContent)
-      } else {
-        historyPastRef.current = [...historyPastRef.current, historyCurrentRef.current]
-          .slice(-MAX_CONTENT_HISTORY_ENTRIES)
-        historyFutureRef.current = []
-        historyCurrentRef.current = {
-          ...historyCurrentRef.current,
-          content: nextContent,
-        }
-        historyLastEditRef.current = null
-        syncHistoryControls()
-      }
-    }
-
-    if (document) {
-      setContent(nextContent)
-      // 切换章节时重新测量标题宽度
-      setTimeout(() => measureTitleWidth(document.title || ''), 0)
-    } else {
-      setContent('')
-    }
+  useEffect(() => {
+    setEditingTitle(false)
     setSelectionInfo(null)
     setShowPolishButton(false)
     setPolishModalVisible(false)
     setPolishInstructions('')
     setPolishResult(null)
     setContextMenu(null)
-  }, [document])
+    setProofreadErrors([])
+    setSuggestions([])
+    setProofreadModalVisible(false)
+    setSuggestionModalVisible(false)
+    setIsProofreading(false)
+    setIsAnalyzingSuggestions(false)
+    proofreadRequestRef.current++
+    suggestionRequestRef.current++
+    smartEditAbortRef.current?.abort()
+    smartEditAbortRef.current = null
+    setIsSmartEditing(false)
+    setSmartEditModalVisible(false)
+    return () => { smartEditAbortRef.current?.abort() }
+  }, [documentIdentity])
+
+  useEffect(() => { measureTitleWidth(document?.title || '') }, [document?.title])
 
   useEffect(() => {
     if (!contextMenu) return
@@ -411,7 +267,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     return () => {
       textarea.removeEventListener('scroll', handleScroll)
     }
-  }, [selectionInfo, showPolishButton])
+  }, [documentIdentity, loading, selectionInfo, showPolishButton])
 
   const handleMouseUp = () => {
     // 如果是程序自动选择（如搜索），不处理
@@ -471,10 +327,10 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       return
     }
 
+    const source = { content, documentId: documentIdentity, selection: { ...selectionInfo } }
+    polishSourceRef.current = source
     try {
       setIsPolishing(true)
-      const source = { content, documentId: document?.id, selection: { ...selectionInfo } }
-      polishSourceRef.current = source
       const response = await aiService.polishSelection({
         ...storyContext,
         fullContent: content,
@@ -495,14 +351,18 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       setPolishResult(polishedText.trim())
       message.success('润色完成，请确认修改效果')
     } catch (error: any) {
+      if (polishSourceRef.current !== source || documentIdRef.current !== source.documentId) return
       console.error('AI润色失败:', error)
-      message.error(error?.message || '润色失败，请稍后重试')
+      message.error(formatErrorMessage(error, '润色失败，请稍后重试'))
     } finally {
-      setIsPolishing(false)
+      if (polishSourceRef.current === source) {
+        setIsPolishing(false)
+      }
     }
   }
 
   const handleSmartEdit = async () => {
+    if (smartEditAbortRef.current) return
     if (!document || !content || !content.trim()) {
       message.warning('请先输入或加载需要修改的内容')
       return
@@ -526,10 +386,12 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     const finalRequirements = userReq ? `${baseRule}\n修改要求：${userReq}` : baseRule
 
     setIsSmartEditing(true)
+    const controller = new AbortController()
+    smartEditAbortRef.current = controller
     const historyTransactionId = beginContentHistoryTransaction()
 
     // 记录流开始时的目标文档/章节，流式期间用户切换章节则丢弃写入，避免改写内容写错章节
-    const targetDocumentId = document?.id
+    const targetDocumentId = documentIdentity
     const sourceContent = content
 
     try {
@@ -550,18 +412,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           if (documentIdRef.current !== targetDocumentId) return
           accumulated += chunk
         },
-        (errorMessage) => {
-          setIsSmartEditing(false)
-          if (documentIdRef.current !== targetDocumentId) return
-          message.error(errorMessage || '智能修改失败')
-        },
+        undefined,
         () => {
-          setIsSmartEditing(false)
-          setSmartEditModalVisible(false)
-          if (documentIdRef.current !== targetDocumentId) {
+          if (smartEditAbortRef.current !== controller || controller.signal.aborted || documentIdRef.current !== targetDocumentId) {
             // 已切换到其他章节，丢弃本次改写结果
             return
           }
+          setIsSmartEditing(false)
+          setSmartEditModalVisible(false)
           if (accumulated.trim()) {
             Modal.confirm({
               title: '确认智能修改', width: 900,
@@ -578,15 +436,17 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           } else {
             message.warning('AI未返回修改结果')
           }
-        }
+        },
+        controller.signal,
       )
     } catch (error: any) {
       console.error('AI智能修改失败:', error)
-      if (documentIdRef.current === targetDocumentId) {
-        message.error(error?.message || '智能修改失败，请稍后重试')
+      if (!controller.signal.aborted && documentIdRef.current === targetDocumentId) {
+        message.error(formatErrorMessage(error, '智能修改失败，请稍后重试'))
       }
-      setIsSmartEditing(false)
+      if (smartEditAbortRef.current === controller) setIsSmartEditing(false)
     } finally {
+      if (smartEditAbortRef.current === controller) smartEditAbortRef.current = null
       endContentHistoryTransaction(historyTransactionId)
     }
   }
@@ -597,7 +457,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       return
     }
 
-    if (polishSourceRef.current?.content !== content || polishSourceRef.current?.documentId !== document?.id) {
+    if (polishSourceRef.current?.content !== content || polishSourceRef.current?.documentId !== documentIdentity) {
       message.warning('正文在润色期间发生变化，请重新生成'); return
     }
     const textarea = textareaRef.current
@@ -651,8 +511,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // AI纠错相关函数
   const openProofreadModal = () => {
-    if (!content || content.trim().length < 10) {
-      message.warning('内容太少，无需纠错')
+    if (!content.trim()) {
+      message.warning('请先输入需要纠错的正文')
       return
     }
     setProofreadErrors([])
@@ -660,11 +520,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   }
 
   const closeProofreadModal = () => {
+    proofreadRequestRef.current++
     setProofreadModalVisible(false)
     setIsProofreading(false)
   }
 
   const handleProofread = async () => {
+    const requestId = ++proofreadRequestRef.current
+    const targetIdentity = documentIdentity
     if (!checkAIConfig()) {
       message.error(AI_CONFIG_ERROR_MESSAGE)
       return
@@ -677,6 +540,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         content,
         characterNames: [],
       })
+      if (requestId !== proofreadRequestRef.current || documentIdRef.current !== targetIdentity) return
 
       if (!response || response.code !== 200) {
         throw new Error(response?.message || 'AI纠错请求失败')
@@ -691,10 +555,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         message.success(`发现 ${errors.length} 个可能的错误`)
       }
     } catch (error: any) {
+      if (requestId !== proofreadRequestRef.current || documentIdRef.current !== targetIdentity) return
       console.error('AI纠错失败:', error)
-      message.error(error?.message || '纠错失败，请稍后重试')
+      message.error(formatErrorMessage(error, '纠错失败，请稍后重试'))
     } finally {
-      setIsProofreading(false)
+      if (requestId === proofreadRequestRef.current) setIsProofreading(false)
     }
   }
 
@@ -757,6 +622,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     let newContent = content
     let appliedCount = 0
+    const appliedIndices = new Set<number>()
 
     // 
     const sortedErrors = proofreadErrors
@@ -777,6 +643,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           error.corrected +
           newContent.substring(actualPosition + error.original.length)
         appliedCount++
+        appliedIndices.add(error.index)
       }
     }
 
@@ -784,7 +651,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       commitEditorContent(newContent)
 
       // 标记所有为已应用
-      const newErrors = proofreadErrors.map(err => ({ ...err, applied: true }))
+      const newErrors = proofreadErrors.map((err, index) => appliedIndices.has(index) ? { ...err, applied: true } : err)
       setProofreadErrors(newErrors)
 
       message.success(`已应用 ${appliedCount} 处修改`)
@@ -795,8 +662,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // AI智能建议相关函数
   const openSuggestionModal = () => {
-    if (!content || content.trim().length < 50) {
-      message.warning('内容太少，无需智能建议')
+    if (!content.trim()) {
+      message.warning('请先输入需要分析的正文')
       return
     }
     setSuggestions([])
@@ -804,11 +671,14 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   }
 
   const closeSuggestionModal = () => {
+    suggestionRequestRef.current++
     setSuggestionModalVisible(false)
     setIsAnalyzingSuggestions(false)
   }
 
   const handleAnalyzeSuggestions = async () => {
+    const requestId = ++suggestionRequestRef.current
+    const targetIdentity = documentIdentity
     if (!checkAIConfig()) {
       message.error(AI_CONFIG_ERROR_MESSAGE)
       return
@@ -817,14 +687,16 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     try {
       setIsAnalyzingSuggestions(true)
       const response = await smartSuggestionService.getSmartSuggestions(content, storyContext)
-      
+      if (requestId !== suggestionRequestRef.current || documentIdRef.current !== targetIdentity) return
+
       // 处理 Result 格式的响应
       if (!response || (response as any).code !== 200) {
         throw new Error((response as any)?.message || 'AI智能建议请求失败')
       }
 
       const suggestionList = (response as any).data?.suggestions || []
-      
+      setSuggestions(suggestionList.map((suggestion: SmartSuggestion) => ({ ...suggestion, applied: false })))
+
       if (suggestionList.length > 0) {
         setSuggestions(suggestionList.map((s: any) => ({ ...s, applied: false })))
         message.success(`发现 ${suggestionList.length} 条建议`)
@@ -832,10 +704,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         message.info('未发现需要改进的地方，内容很棒！')
       }
     } catch (error: any) {
+      if (requestId !== suggestionRequestRef.current || documentIdRef.current !== targetIdentity) return
       console.error('智能建议分析失败:', error)
-      message.error('智能建议分析失败: ' + (error.response?.data?.message || error.message))
+      message.error(formatErrorMessage(error, '智能建议分析失败，请稍后重试'))
     } finally {
-      setIsAnalyzingSuggestions(false)
+      if (requestId === suggestionRequestRef.current) setIsAnalyzingSuggestions(false)
     }
   }
 
@@ -845,12 +718,12 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     suggestion: { position: number; original: string; length: number; action: string }
   ): number => {
     const { position, original, action } = suggestion
-    
+
     // insert 操作不需要查找 original
     if (action === 'insert') {
-      return position >= 0 && position <= fullContent.length ? position : 0
+      return position >= 0 && position <= fullContent.length ? position : -1
     }
-    
+
     if (!original) return -1
 
     let actualPosition = position
@@ -879,11 +752,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     if (!suggestion || suggestion.applied) return
 
     const { length, action, original, suggested } = suggestion
-    
+
     // 查找准确位置
     const actualPosition = findSuggestionPosition(content, suggestion)
-    
-    if (actualPosition === -1 && action !== 'insert') {
+
+    if (actualPosition === -1) {
       message.warning('未找到原文，可能已被修改')
       return
     }
@@ -901,6 +774,9 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     } else if (action === 'insert' && suggested) {
       // 插入操作
       newContent = content.substring(0, actualPosition) + suggested + content.substring(actualPosition)
+    } else {
+      message.warning('该建议缺少有效替换内容，无法自动应用')
+      return
     }
 
     commitEditorContent(newContent)
@@ -918,6 +794,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     let newContent = content
     let appliedCount = 0
     let skippedCount = 0
+    const appliedIndices = new Set<number>()
 
     // 按position从后往前排序，避免位置偏移
     const sortedSuggestions = suggestions
@@ -932,11 +809,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     for (const suggestion of sortedSuggestions) {
       const { action, original, suggested, length } = suggestion
-      
+
       // 查找准确位置
       const actualPosition = findSuggestionPosition(newContent, suggestion)
-      
-      if (actualPosition === -1 && action !== 'insert') {
+
+      if (actualPosition === -1) {
         console.warn('跳过建议：未找到原文', suggestion)
         skippedCount++
         continue
@@ -946,13 +823,16 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         const actualLength = original ? original.length : length
         newContent = newContent.substring(0, actualPosition) + suggested + newContent.substring(actualPosition + actualLength)
         appliedCount++
+        appliedIndices.add(suggestion.originalIndex)
       } else if (action === 'delete') {
         const actualLength = original ? original.length : length
         newContent = newContent.substring(0, actualPosition) + newContent.substring(actualPosition + actualLength)
         appliedCount++
+        appliedIndices.add(suggestion.originalIndex)
       } else if (action === 'insert' && suggested) {
         newContent = newContent.substring(0, actualPosition) + suggested + newContent.substring(actualPosition)
         appliedCount++
+        appliedIndices.add(suggestion.originalIndex)
       }
     }
 
@@ -960,7 +840,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       commitEditorContent(newContent)
 
       // 标记所有为已应用
-      const newSuggestions = suggestions.map(sug => ({ ...sug, applied: true }))
+      const newSuggestions = suggestions.map((sug, index) => appliedIndices.has(index) ? { ...sug, applied: true } : sug)
       setSuggestions(newSuggestions)
 
       if (skippedCount > 0) {
@@ -975,8 +855,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // 打开章节取名弹窗
   const openNameModal = () => {
-    if (!content || content.trim().length < 100) {
-      message.warning('章节内容太少，请先写一些内容再取名')
+    if (!content.trim()) {
+      message.warning('请先填写正文再生成标题')
       return
     }
     setGeneratedNames([])
@@ -985,11 +865,16 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // 生成章节名
   const handleGenerateNames = async () => {
-    if (!content || content.trim().length < 100) {
-      message.warning('章节内容太少，无法生成合适的章节名')
+    if (!content.trim()) {
+      message.warning('当前章节正文为空，请先输入一些内容再生成标题')
+      return
+    }
+    if (!checkAIConfig()) {
+      message.error(AI_CONFIG_ERROR_MESSAGE)
       return
     }
 
+    const requestDocumentId = documentIdentity
     try {
       setIsGeneratingName(true)
 
@@ -999,6 +884,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       }
 
       const response: any = await api.post('/ai/generate-chapter-titles', requestBody)
+      if (documentIdRef.current !== requestDocumentId) return
 
       if (response && response.data && response.data.titles && Array.isArray(response.data.titles)) {
         setGeneratedNames(response.data.titles)
@@ -1007,10 +893,13 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         throw new Error('返回数据格式错误')
       }
     } catch (error: any) {
+      if (documentIdRef.current !== requestDocumentId) return
       console.error('生成章节名失败:', error)
-      message.error(error?.message || '生成失败，请稍后重试')
+      message.error(formatErrorMessage(error, '生成标题失败，请稍后重试'))
     } finally {
-      setIsGeneratingName(false)
+      if (documentIdRef.current === requestDocumentId) {
+        setIsGeneratingName(false)
+      }
     }
   }
 
@@ -1236,12 +1125,12 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
   // 一键格式化函数（优化版：对话内容不换行）
   const formatChineseSentences = (input: string): string => {
     if (!input) return ''
-    
+
     let text = input.replace(/\r\n?/g, '\n')
     let result = ''
     let inQuote = false // 是否在引号内
     let currentLine = ''
-    
+
     // 左引号字符集（只包括双引号和书名号）
     const leftQuotes = '\u201c\u2018\u300c\u300e'  // “‘「『
     // 右引号字符集  
@@ -1281,11 +1170,11 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       }
       return j
     }
-    
+
     for (let i = 0; i < text.length; i++) {
       const char = text[i]
       currentLine += char
-      
+
       // 半角引号的开/闭判定（中文引号自带左右之分，不需要）
       const asciiQuoteKind = classifyAsciiQuote(char, i)
 
@@ -1319,7 +1208,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         if (!inQuote) {
           // 检查后面（跳过换行符和空格）是否是后引号
           const j = findNextNonWhitespace(i + 1)
-          
+
           // 如果后面紧跟后引号，不换行，继续累积
           if (isClosingQuoteAt(j)) {
             // 例如：这一档了吧？\n"
@@ -1342,7 +1231,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         if (!inQuote) {
           // 检查后面（跳过换行符和空格）是否是后引号
           const j = findNextNonWhitespace(i + 1)
-          
+
           // 如果后面紧跟后引号，不换行，继续累积
           if (isClosingQuoteAt(j)) {
             // 例如：天啊…\n"
@@ -1374,15 +1263,15 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
         }
       }
     }
-    
+
     // 添加剩余内容
     if (currentLine.trim()) {
       result += currentLine.trim()
     }
-    
+
     // 清理：移除多余的连续换行（超过2个）
     result = result.replace(/\n{3,}/g, '\n\n')
-    
+
     return result.trim()
   }
 
@@ -1400,8 +1289,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
     let index = contentStr.indexOf(searchStr)
     while (index !== -1) {
-      foundMatches.push({ start: index, end: index + searchText.length })
-      index = contentStr.indexOf(searchStr, index + 1)
+      foundMatches.push({ start: index, end: index + searchStr.length })
+      index = contentStr.indexOf(searchStr, index + searchStr.length)
     }
 
     setMatches(foundMatches)
@@ -1415,7 +1304,7 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
       setSelectionInfo(null)
       textareaRef.current.focus()
       textareaRef.current.setSelectionRange(first.start, first.end)
-      
+
       // 延迟重置标记，确保所有事件处理完成
       setTimeout(() => {
         isProgrammaticSelection.current = false
@@ -1477,9 +1366,6 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
     const match = matches[currentMatchIndex]
     const newContent = content.substring(0, match.start) + replaceText + content.substring(match.end)
     commitEditorContent(newContent)
-
-    // 重新搜索
-    setTimeout(() => handleSearch(), 100)
   }
 
   const handleReplaceAll = () => {
@@ -1584,10 +1470,10 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
 
         // 计算目标滚动位置：将高亮元素置于可视区域中间
         let newScrollTop = highlightTop - (textareaHeight / 2) + (highlightHeight / 2)
-        
+
         // 边界检查
         newScrollTop = Math.max(0, Math.min(newScrollTop, textarea.scrollHeight - textareaHeight))
-        
+
         textarea.scrollTop = newScrollTop
       }
     }, 50)
@@ -1758,8 +1644,8 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
             <button
               className="format-btn"
               onClick={() => {
-                if (!content || content.trim().length < 10) {
-                  message.warning('内容太少，无需智能修改')
+                if (!content.trim()) {
+                  message.warning('请先填写需要修改的正文')
                   return
                 }
                 setSmartEditModalVisible(true)
@@ -1784,9 +1670,9 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
               <SearchOutlined />
             </button>
             <div className="editor-format-toolbar-spacer" />
-            {(isSaving || lastSaveTime) && (
+            {(isSaving || lastSaveTime || saveError) && (
               <div className="editor-format-toolbar-status">
-                {isSaving ? '保存中...' : `最后保存: ${lastSaveTime}`}
+                {isSaving ? '保存中...' : saveError ? <span title={saveError}>保存未成功 <Button type="link" size="small" onClick={onRetrySave}>重试</Button></span> : `最后保存: ${lastSaveTime}`}
               </div>
             )}
           </div>
@@ -1919,808 +1805,65 @@ const EditorPanel: React.FC<EditorPanelProps> = ({
           </div>
         </div>
       )}
-      <Modal
+      <PolishModal
         open={polishModalVisible}
-        title={
-          <div style={{ fontSize: '18px', fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <HighlightOutlined style={{ fontSize: 20, color: '#7c3aed' }} />
-            <span>AI重写助手</span>
-          </div>
-        }
-        width={880}
-        onCancel={closePolishModal}
-        footer={[
-          <Button key="cancel" onClick={closePolishModal} size="large" style={{ borderRadius: '8px' }}>
-            取消
-          </Button>,
-          <Button
-            key="polish"
-            type="primary"
-            loading={isPolishing}
-            onClick={handlePolishSubmit}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-              border: 'none',
-              fontWeight: 600
-            }}
-          >
-            生成润色
-          </Button>,
-          <Button
-            key="apply"
-            type="primary"
-            disabled={!polishResult || isPolishing}
-            onClick={handleApplyPolish}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: polishResult && !isPolishing ? 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)' : undefined,
-              border: 'none',
-              fontWeight: 600
-            }}
-          >
-            应用到正文
-          </Button>,
-        ]}
-        destroyOnClose
-        centered
-        maskClosable={false}
-        styles={{
-          body: { paddingTop: '24px', paddingBottom: '24px' },
-          header: { paddingBottom: '20px', borderBottom: '2px solid #e2e8f0' }
-        }}
-      >
-        <div className="polish-modal-body">
-          <div className="polish-instruction">
-            <div className="polish-section-title">修改要求</div>
-            <Input.TextArea
-              autoSize={{ minRows: 3, maxRows: 6 }}
-              placeholder="希望怎么改？（AI将强制尝试换一种完全不同的写法，如有特殊要求请在此补充）"
-              value={polishInstructions}
-              onChange={(e) => setPolishInstructions(e.target.value)}
-              style={{
-                borderRadius: '10px',
-                fontSize: '14px',
-                padding: '12px 14px',
-                border: '2px solid #e2e8f0',
-                transition: 'all 0.25s ease'
-              }}
-            />
-          </div>
-          <div className="polish-result-columns">
-            <div className="polish-column">
-              <div className="polish-column-title">原文片段</div>
-              <div className="polish-text-preview">{selectionInfo?.text || '（当前未选中文本）'}</div>
-            </div>
-            <div className="polish-column">
-              <div className="polish-column-title">AI润色结果</div>
-              <div className="polish-text-preview polish-result">
-                {isPolishing ? (
-                  <div className="polish-loading">
-                    <Spin />
-                    <span>AI正在润色...</span>
-                  </div>
-                ) : polishResult ? (
-                  polishResult
-                ) : (
-                  '点击“生成润色”后展示结果'
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </Modal>
+        onClose={closePolishModal}
+        loading={isPolishing}
+        onGenerate={handlePolishSubmit}
+        result={polishResult}
+        onApply={handleApplyPolish}
+        instructions={polishInstructions}
+        onInstructionsChange={setPolishInstructions}
+        selection={selectionInfo}
+      />
 
-      <Modal
-        title="AI智能修改"
+      <SmartEditModal
         open={smartEditModalVisible}
-        width={900}
-        onCancel={() => {
-          if (!isSmartEditing) {
-            setSmartEditModalVisible(false)
+        loading={isSmartEditing}
+        onOpenChange={open => {
+          if (!open) {
+            smartEditAbortRef.current?.abort()
+            smartEditAbortRef.current = null
+            setIsSmartEditing(false)
           }
+          setSmartEditModalVisible(open)
         }}
-        footer={[
-          <Button
-            key="cancel"
-            onClick={() => {
-              if (!isSmartEditing) {
-                setSmartEditModalVisible(false)
-              }
-            }}
-            size="large"
-            style={{ borderRadius: '8px' }}
-          >
-            取消
-          </Button>,
-          <Button
-            key="smartEdit"
-            type="primary"
-            loading={isSmartEditing}
-            onClick={handleSmartEdit}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
-              border: 'none',
-              fontWeight: 600,
-            }}
-          >
-            开始智能修改
-          </Button>,
-        ]}
-        centered
-        maskClosable={!isSmartEditing}
-        styles={{
-          body: { padding: '24px', maxHeight: '600px', overflowY: 'auto' },
-        }}
-      >
-        <div>
-          <div
-            style={{
-              marginBottom: 16,
-              fontSize: 14,
-              color: '#64748b',
-              lineHeight: 1.7,
-            }}
-          >
-            只会根据你填写的「修改要求」对相关片段做最小修改，其他内容一个字都不会动（包括标点和换行），不新增也不删减剧情。
-          </div>
-          <Input.TextArea
-            rows={4}
-            value={smartEditInstructions}
-            onChange={(e) => setSmartEditInstructions(e.target.value)}
-            placeholder="示例：\n- 把第一人称改成第三人称，但保留原有剧情和对白\n- 只调整错别字和明显语病，不要改动句子结构\n- 保持人物称呼、世界观设定完全不变，只加强情绪表达"
-          />
-        </div>
-      </Modal>
+        onSubmit={handleSmartEdit}
+        instructions={smartEditInstructions}
+        onInstructionsChange={setSmartEditInstructions}
+      />
 
       {/* 章节取名弹窗 */}
-      <Modal
+      <ChapterNameModal
         open={nameModalVisible}
-        title={
-          <div style={{ fontSize: '18px', fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <FileTextOutlined style={{ fontSize: 20, color: '#2563eb' }} />
-            <span>AI章节取名</span>
-          </div>
-        }
-        width={680}
-        onCancel={closeNameModal}
-        footer={[
-          <Button key="cancel" onClick={closeNameModal} size="large" style={{ borderRadius: '8px' }}>
-            取消
-          </Button>,
-          <Button
-            key="generate"
-            type="primary"
-            loading={isGeneratingName}
-            onClick={handleGenerateNames}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-              border: 'none',
-              fontWeight: 600
-            }}
-          >
-            生成标题
-          </Button>,
-        ]}
-        destroyOnClose
-        centered
-        maskClosable={false}
-      >
-        <div style={{ padding: '16px 0' }}>
-          <div style={{ marginBottom: '24px' }}>
-            <div style={{
-              fontSize: '14px',
-              color: '#64748b',
-              marginBottom: '12px',
-              lineHeight: '1.6'
-            }}>
-              AI 将根据章节内容，为您生成 5 个简洁有力的标题建议。<br/>
-              标题将突出核心情节，符合网文风格。
-            </div>
-            <div style={{
-              padding: '12px 16px',
-              background: '#f8fafc',
-              borderRadius: '8px',
-              border: '1px solid #e2e8f0',
-              fontSize: '13px',
-              color: '#475569'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <BarChartOutlined style={{ color: '#2563eb' }} />
-                <span>章节字数：<strong>{content.length}</strong> 字</span>
-              </div>
-            </div>
-          </div>
-
-          {isGeneratingName && (
-            <div style={{
-              textAlign: 'center',
-              padding: '40px 20px',
-              color: '#64748b'
-            }}>
-              <Spin size="large" />
-              <div style={{ marginTop: '16px', fontSize: '14px' }}>AI 正在分析章节内容...</div>
-            </div>
-          )}
-
-          {!isGeneratingName && generatedNames.length > 0 && (
-            <div>
-              <div style={{
-                fontSize: '14px',
-                fontWeight: 600,
-                color: '#1e293b',
-                marginBottom: '12px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}>
-                <BulbOutlined style={{ color: '#f97316' }} />
-                <span>生成的标题建议</span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {generatedNames.map((name, index) => (
-                  <div
-                    key={index}
-                    style={{
-                      padding: '14px 16px',
-                      background: 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)',
-                      border: '2px solid #bae6fd',
-                      borderRadius: '10px',
-                      cursor: 'pointer',
-                      transition: 'all 0.2s ease',
-                      fontSize: '15px',
-                      fontWeight: 500,
-                      color: '#0c4a6e',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between'
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.transform = 'translateX(4px)'
-                      e.currentTarget.style.borderColor = '#0ea5e9'
-                      e.currentTarget.style.background = 'linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%)'
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.transform = 'translateX(0)'
-                      e.currentTarget.style.borderColor = '#bae6fd'
-                      e.currentTarget.style.background = 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)'
-                    }}
-                    onClick={() => {
-                      navigator.clipboard.writeText(name)
-                      message.success(`已复制标题：${name}`)
-                    }}
-                  >
-                    <span>{name}</span>
-                    <span style={{ fontSize: '12px', color: '#0891b2' }}>点击复制</span>
-                  </div>
-                ))}
-              </div>
-              <div style={{
-                marginTop: '16px',
-                fontSize: '13px',
-                color: '#64748b',
-                textAlign: 'center'
-              }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'center' }}>
-                  <BulbOutlined />
-                  <span>点击任意标题即可复制</span>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {!isGeneratingName && generatedNames.length === 0 && (
-            <div style={{
-              textAlign: 'center',
-              padding: '40px 20px',
-              color: '#94a3b8'
-            }}>
-              <div style={{ fontSize: '48px', marginBottom: '16px' }}><FileTextOutlined /></div>
-              <div style={{ fontSize: '14px' }}>点击"生成标题"按钮开始</div>
-            </div>
-          )}
-        </div>
-      </Modal>
+        onClose={closeNameModal}
+        loading={isGeneratingName}
+        onGenerate={handleGenerateNames}
+        contentLength={content.length}
+        names={generatedNames}
+      />
 
       {/* AI纠错弹窗 */}
-      <Modal
-        title={
-          <div style={{
-            fontSize: '18px',
-            fontWeight: 600,
-            color: '#1e293b',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px'
-          }}>
-            <SearchOutlined style={{ color: '#0f172a' }} />
-            <span>AI智能纠错</span>
-          </div>
-        }
+      <ProofreadModal
         open={proofreadModalVisible}
-        width={900}
-        onCancel={closeProofreadModal}
-        footer={[
-          <Button key="cancel" onClick={closeProofreadModal} size="large" style={{ borderRadius: '8px' }}>
-            关闭
-          </Button>,
-          <Button
-            key="check"
-            type="primary"
-            loading={isProofreading}
-            onClick={handleProofread}
-            size="large"
-            disabled={proofreadErrors.length > 0}
-            style={{
-              borderRadius: '8px',
-              background: 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)',
-              border: 'none',
-              fontWeight: 600
-            }}
-          >
-            开始检查
-          </Button>,
-          <Button
-            key="applyAll"
-            type="primary"
-            disabled={proofreadErrors.length === 0 || proofreadErrors.every(e => e.applied)}
-            onClick={handleApplyAllErrors}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: proofreadErrors.length > 0 && !proofreadErrors.every(e => e.applied)
-                ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                : undefined,
-              border: 'none',
-              fontWeight: 600
-            }}
-          >
-            ✅ 应用全部
-          </Button>,
-        ]}
-        centered
-        maskClosable={false}
-        styles={{
-          body: { padding: '24px', maxHeight: '600px', overflowY: 'auto' }
-        }}
-      >
-        <div>
-          {isProofreading && (
-            <div style={{
-              textAlign: 'center',
-              padding: '60px 20px',
-              color: '#64748b'
-            }}>
-              <Spin size="large" />
-              <div style={{ marginTop: '20px', fontSize: '15px' }}>
-                AI正在检查文本，请稍候...
-              </div>
-            </div>
-          )}
-
-          {!isProofreading && proofreadErrors.length > 0 && (
-            <div>
-              <div style={{
-                fontSize: '14px',
-                fontWeight: 600,
-                color: '#1e293b',
-                marginBottom: '16px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
-              }}>
-                <span>发现 {proofreadErrors.filter(e => !e.applied).length} 个可能的错误</span>
-                <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 400 }}>
-                  已修复 {proofreadErrors.filter(e => e.applied).length} 个
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {proofreadErrors.map((error, index) => (
-                  <div
-                    key={index}
-                    style={{
-                      padding: '16px',
-                      background: error.applied ? '#f0fdf4' : '#fef2f2',
-                      border: `2px solid ${error.applied ? '#86efac' : '#fecaca'}`,
-                      borderRadius: '10px',
-                      opacity: error.applied ? 0.6 : 1,
-                      transition: 'all 0.3s ease'
-                    }}
-                  >
-                    <div style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      justifyContent: 'space-between',
-                      marginBottom: '12px'
-                    }}>
-                      <div style={{ flex: 1 }}>
-                        <div style={{
-                          fontSize: '12px',
-                          color: '#64748b',
-                          marginBottom: '8px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px'
-                        }}>
-                          <span style={{
-                            padding: '2px 8px',
-                            background: error.type === 'typo' ? '#dbeafe' :
-                                       error.type === 'name' ? '#fce7f3' :
-                                       error.type === 'garbled' ? '#fee2e2' :
-                                       error.type === 'punctuation' ? '#fef3c7' : '#e0e7ff',
-                            borderRadius: '4px',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}>
-                            {error.type === 'typo' ? '错别字' :
-                             error.type === 'name' ? '名称错误' :
-                             error.type === 'garbled' ? '乱码' :
-                             error.type === 'punctuation' ? '标点' : '其他'}
-                          </span>
-                          {error.applied && (
-                            <span style={{ color: '#10b981', fontSize: '12px' }}>✓ 已修复</span>
-                          )}
-                        </div>
-
-                        <div style={{ marginBottom: '8px' }}>
-                          <div style={{ fontSize: '13px', color: '#64748b', marginBottom: '4px' }}>
-                            原文：
-                          </div>
-                          <div style={{
-                            padding: '8px 12px',
-                            background: '#fff',
-                            borderRadius: '6px',
-                            fontSize: '14px',
-                            color: '#dc2626',
-                            textDecoration: 'line-through'
-                          }}>
-                            {error.original}
-                          </div>
-                        </div>
-
-                        <div style={{ marginBottom: '8px' }}>
-                          <div style={{ fontSize: '13px', color: '#64748b', marginBottom: '4px' }}>
-                            建议修改为：
-                          </div>
-                          <div style={{
-                            padding: '8px 12px',
-                            background: '#fff',
-                            borderRadius: '6px',
-                            fontSize: '14px',
-                            color: '#059669',
-                            fontWeight: 500
-                          }}>
-                            {error.corrected}
-                          </div>
-                        </div>
-
-                        <div style={{ marginBottom: '8px' }}>
-                          <div style={{ fontSize: '13px', color: '#64748b', marginBottom: '4px' }}>
-                            上下文：
-                          </div>
-                          <div style={{
-                            padding: '8px 12px',
-                            background: '#f8fafc',
-                            borderRadius: '6px',
-                            fontSize: '13px',
-                            color: '#475569',
-                            lineHeight: '1.6'
-                          }}>
-                            {error.context}
-                          </div>
-                        </div>
-
-                        {error.reason && (
-                          <div style={{ fontSize: '12px', color: '#64748b', fontStyle: 'italic' }}>
-                            <BulbOutlined /> {error.reason}
-                          </div>
-                        )}
-                      </div>
-
-                      <Button
-                        type="primary"
-                        size="small"
-                        disabled={error.applied}
-                        onClick={() => handleApplySingleError(index)}
-                        style={{
-                          marginLeft: '12px',
-                          borderRadius: '6px',
-                          background: error.applied ? undefined : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                          border: 'none'
-                        }}
-                      >
-                        {error.applied ? '已应用' : '应用'}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {!isProofreading && proofreadErrors.length === 0 && (
-            <div style={{
-              textAlign: 'center',
-              padding: '60px 20px',
-              color: '#94a3b8'
-            }}>
-              <div style={{ fontSize: '48px', marginBottom: '16px' }}><SearchOutlined /></div>
-              <div style={{ fontSize: '15px', marginBottom: '8px' }}>点击"开始检查"按钮</div>
-              <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
-                AI将检查错别字、名称错误、乱码等问题
-              </div>
-            </div>
-          )}
-        </div>
-      </Modal>
+        onClose={closeProofreadModal}
+        loading={isProofreading}
+        onCheck={handleProofread}
+        errors={proofreadErrors}
+        onApplyAll={handleApplyAllErrors}
+        onApplySingle={handleApplySingleError}
+      />
 
       {/* AI智能建议模态框 */}
-      <Modal
-        title={
-          <div style={{
-            fontSize: '18px',
-            fontWeight: 600,
-            color: '#0f172a',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px'
-          }}>
-            <BulbOutlined style={{ color: '#0f172a' }} />
-            <span>AI智能建议</span>
-          </div>
-        }
+      <SuggestionModal
         open={suggestionModalVisible}
-        width={1000}
-        onCancel={closeSuggestionModal}
-        footer={[
-          <Button
-            key="close"
-            onClick={closeSuggestionModal}
-            size="large"
-            style={{ borderRadius: '8px' }}
-          >
-            关闭
-          </Button>,
-          <Button
-            key="analyze"
-            type="primary"
-            loading={isAnalyzingSuggestions}
-            onClick={handleAnalyzeSuggestions}
-            size="large"
-            disabled={suggestions.length > 0}
-            style={{
-              borderRadius: '8px',
-              background: 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)',
-              border: 'none',
-              boxShadow: '0 4px 12px rgba(59, 130, 246, 0.3)'
-            }}
-          >
-            {isAnalyzingSuggestions ? '分析中...' : '开始分析'}
-          </Button>,
-          <Button
-            key="applyAll"
-            type="primary"
-            disabled={suggestions.length === 0 || suggestions.every(s => s.applied)}
-            onClick={handleApplyAllSuggestions}
-            size="large"
-            style={{
-              borderRadius: '8px',
-              background: suggestions.length > 0 && !suggestions.every(s => s.applied)
-                ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                : undefined,
-              border: 'none',
-              boxShadow: suggestions.length > 0 && !suggestions.every(s => s.applied)
-                ? '0 4px 12px rgba(16, 185, 129, 0.3)'
-                : undefined
-            }}
-          >
-            一键应用全部
-          </Button>
-        ]}
-        styles={{
-          body: { maxHeight: '600px', overflowY: 'auto', padding: '24px' }
-        }}
-      >
-        <div>
-          {isAnalyzingSuggestions && (
-            <div style={{
-              textAlign: 'center',
-              padding: '60px 20px'
-            }}>
-              <Spin size="large" />
-              <div style={{ marginTop: '20px', color: '#64748b', fontSize: '14px' }}>
-                AI正在分析内容，寻找改进建议...
-              </div>
-            </div>
-          )}
-
-          {!isAnalyzingSuggestions && suggestions.length > 0 && (
-            <div>
-              <div style={{
-                fontSize: '14px',
-                fontWeight: 600,
-                color: '#1e293b',
-                marginBottom: '16px',
-                padding: '12px 16px',
-                background: 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)',
-                borderRadius: '8px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
-              }}>
-                <span>发现 {suggestions.filter(s => !s.applied).length} 条建议</span>
-                <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 400 }}>
-                  已应用 {suggestions.filter(s => s.applied).length} 条
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {suggestions.map((suggestion, index) => {
-                  const typeColors: Record<string, { bg: string; text: string; label: string }> = {
-                    grammar: { bg: '#fef3c7', text: '#92400e', label: '语法' },
-                    logic: { bg: '#fecaca', text: '#991b1b', label: '逻辑' },
-                    redundant: { bg: '#ddd6fe', text: '#5b21b6', label: '冗余' },
-                    improvement: { bg: '#bfdbfe', text: '#1e40af', label: '改进' },
-                    inconsistency: { bg: '#fecdd3', text: '#9f1239', label: '矛盾' },
-                    style: { bg: '#d1fae5', text: '#065f46', label: '文风' }
-                  }
-
-                  const actionLabels: Record<string, string> = {
-                    replace: '替换',
-                    delete: '删除',
-                    insert: '插入'
-                  }
-
-                  const severityColors: Record<string, { bg: string; text: string }> = {
-                    high: { bg: '#fee2e2', text: '#dc2626' },
-                    medium: { bg: '#fed7aa', text: '#ea580c' },
-                    low: { bg: '#fef9c3', text: '#ca8a04' }
-                  }
-
-                  const typeInfo = typeColors[suggestion.type] || { bg: '#e2e8f0', text: '#475569', label: '其他' }
-                  const severityInfo = severityColors[suggestion.severity] || { bg: '#e2e8f0', text: '#475569' }
-
-                  return (
-                    <div
-                      key={index}
-                      style={{
-                        padding: '16px',
-                        background: suggestion.applied ? '#f8fafc' : '#ffffff',
-                        border: suggestion.applied ? '1px solid #e2e8f0' : '1px solid #cbd5e1',
-                        borderRadius: '8px',
-                        opacity: suggestion.applied ? 0.6 : 1,
-                        transition: 'all 0.3s ease'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
-                        <div style={{ flex: 1 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                            <span style={{
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              fontSize: '12px',
-                              fontWeight: 500,
-                              background: typeInfo.bg,
-                              color: typeInfo.text
-                            }}>
-                              {typeInfo.label}
-                            </span>
-                            <span style={{
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              fontSize: '12px',
-                              background: severityInfo.bg,
-                              color: severityInfo.text
-                            }}>
-                              {suggestion.severity === 'high' ? '严重' : suggestion.severity === 'medium' ? '中等' : '轻微'}
-                            </span>
-                            <span style={{
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              fontSize: '12px',
-                              background: '#f1f5f9',
-                              color: '#475569'
-                            }}>
-                              {actionLabels[suggestion.action]}
-                            </span>
-                          </div>
-
-                          <div style={{ fontSize: '13px', color: '#64748b', marginBottom: '8px' }}>
-                            {suggestion.context}
-                          </div>
-
-                          <div style={{ display: 'flex', gap: '12px', marginBottom: '8px' }}>
-                            {suggestion.action !== 'insert' && (
-                              <div style={{ flex: 1 }}>
-                                <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '4px' }}>原文：</div>
-                                <div style={{
-                                  padding: '8px 12px',
-                                  background: '#fef2f2',
-                                  border: '1px solid #fecaca',
-                                  borderRadius: '6px',
-                                  fontSize: '13px',
-                                  color: '#dc2626',
-                                  textDecoration: suggestion.action === 'delete' ? 'line-through' : 'none'
-                                }}>
-                                  {suggestion.original}
-                                </div>
-                              </div>
-                            )}
-                            {suggestion.suggested && (
-                              <div style={{ flex: 1 }}>
-                                <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '4px' }}>
-                                  {suggestion.action === 'insert' ? '插入内容：' : '建议：'}
-                                </div>
-                                <div style={{
-                                  padding: '8px 12px',
-                                  background: '#f0fdf4',
-                                  border: '1px solid #bbf7d0',
-                                  borderRadius: '6px',
-                                  fontSize: '13px',
-                                  color: '#16a34a'
-                                }}>
-                                  {suggestion.suggested}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-
-                          <div style={{
-                            fontSize: '13px',
-                            color: '#475569',
-                            padding: '8px 12px',
-                            background: '#f8fafc',
-                            borderRadius: '6px',
-                            borderLeft: '3px solid #3b82f6'
-                          }}>
-                            💡 {suggestion.reason}
-                          </div>
-                        </div>
-
-                        <Button
-                          type="primary"
-                          size="small"
-                          disabled={suggestion.applied}
-                          onClick={() => handleApplySingleSuggestion(index)}
-                          style={{
-                            borderRadius: '6px',
-                            background: suggestion.applied ? undefined : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                            border: 'none',
-                            minWidth: '80px'
-                          }}
-                        >
-                          {suggestion.applied ? '已应用' : '应用'}
-                        </Button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {!isAnalyzingSuggestions && suggestions.length === 0 && (
-            <div style={{
-              textAlign: 'center',
-              padding: '60px 20px',
-              color: '#94a3b8'
-            }}>
-              <div style={{ fontSize: '48px', marginBottom: '16px' }}><BulbOutlined /></div>
-              <div style={{ fontSize: '15px', marginBottom: '8px' }}>点击"开始分析"按钮</div>
-              <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
-                AI将分析内容并提供改进建议
-              </div>
-            </div>
-          )}
-        </div>
-      </Modal>
+        onClose={closeSuggestionModal}
+        loading={isAnalyzingSuggestions}
+        onAnalyze={handleAnalyzeSuggestions}
+        suggestions={suggestions}
+        onApplyAll={handleApplyAllSuggestions}
+        onApplySingle={handleApplySingleSuggestion}
+      />
     </div>
   )
 }

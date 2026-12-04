@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/model"
+	"novel-backend-go/internal/service"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,6 +236,13 @@ func (h *CompatHandler) CreditTransactions(c *gin.Context) {
 	var total int64
 	if h.services.Schema.TableExists("credit_transactions") {
 		_ = h.services.DB.Raw(`SELECT COUNT(*) FROM credit_transactions WHERE user_id = ?`, userID).Scan(&total).Error
+	}
+	// Localize historical consumption records without rewriting stored data or
+	// changing recharge, redeem-code and administrator notes.
+	for _, row := range rows {
+		if asString(row["type"]) == "CONSUME" && row["description"] != nil {
+			row["description"] = service.CreditTransactionDescription(asString(row["description"]))
+		}
 	}
 	pageResult := model.NewPageResult(rows, total, page, size)
 	resultSuccess(c, gin.H{
@@ -856,7 +864,7 @@ func (h *CompatHandler) handleYiPayNotify(params map[string]string) bool {
 			return fmt.Errorf("充值到账失败，套餐字数异常")
 		}
 		var before float64
-		_ = tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&before).Error
+		if err := tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&before).Error; err != nil { return err }
 		after := before + credits
 		if err := tx.Exec(`
 			INSERT INTO user_credits (user_id, balance, total_recharged, created_at, updated_at)
@@ -867,15 +875,16 @@ func (h *CompatHandler) handleYiPayNotify(params map[string]string) bool {
 		}
 		if h.services.Schema.TableExists("credit_transactions") {
 			description := fmt.Sprintf("在线充值字数包[%s] 订单:%s", asString(row["package_name"]), orderNo)
-			_ = tx.Exec(`
+			if err := tx.Exec(`
 				INSERT INTO credit_transactions (user_id, type, amount, balance_before, balance_after, description, credit_source, created_at)
 				VALUES (?, 'RECHARGE', ?, ?, ?, ?, 'PACKAGE', NOW())
-			`, userID, credits, before, after, description).Error
+			`, userID, credits, before, after, description).Error; err != nil { return err }
 		}
-		// 邀请充值返利：失败只记日志，不回滚充值主流程
+		// 充值、邀请奖励与流水一起提交；失败返回失败回调，支付平台可安全重试。
 		if h.services.Invite != nil {
 			if err := h.services.Invite.ApplyRechargeRebate(tx, row); err != nil {
 				log.Printf("invite recharge rebate failed, order %s: %v", orderNo, err)
+				return err
 			}
 		}
 		return nil
@@ -1146,6 +1155,9 @@ func pickCompatInt(value any, fallback int) int {
 	switch v := value.(type) {
 	case int:
 		return v
+	case int32:
+		// MySQL INT columns are returned as int32 by the binary protocol.
+		return int(v)
 	case int64:
 		return int(v)
 	case float64:
@@ -1162,6 +1174,8 @@ func pickCompatInt(value any, fallback int) int {
 func pickCompatInt64(value any, fallback int64) int64 {
 	switch v := value.(type) {
 	case int:
+		return int64(v)
+	case int32:
 		return int64(v)
 	case int64:
 		return v

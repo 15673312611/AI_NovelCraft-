@@ -107,3 +107,42 @@ export const writeWritingStudioPreferences = (
     console.warn('保存写作工作室偏好失败', error)
   }
 }
+
+export interface WritingTraceDraft {
+  input: string
+  result: string
+  complete: boolean
+  model: string
+  templateId: number
+  source: { id: number; type: string; content: string } | null
+  updatedAt: number
+}
+
+export const writingTraceDraftKey = (novelId: number, type: string, id: number | undefined, mode: string) =>
+  id && novelId > 0 ? `writing-studio.trace.${novelId}.${type}.${id}.${mode}` : ''
+
+const traceDraftMemory = new Map<string, WritingTraceDraft>()
+
+export function readWritingTraceDraft(key: string): WritingTraceDraft | null {
+  if (!key) return null
+  if (traceDraftMemory.has(key)) return traceDraftMemory.get(key)!
+  try {
+    const value = JSON.parse(window.localStorage.getItem(key) || 'null')
+    if (!value || typeof value.input !== 'string' || typeof value.result !== 'string') return null
+    return {
+      input: value.input, result: value.result, complete: value.complete === true,
+      model: typeof value.model === 'string' ? value.model : '',
+      templateId: Number(value.templateId) || 0,
+      source: value.source && typeof value.source.content === 'string' && Number.isFinite(value.source.id) && ['chapter', 'document'].includes(value.source.type) ? value.source : null,
+      updatedAt: Number(value.updatedAt) || 0,
+    }
+  } catch { return null }
+}
+
+export function writeWritingTraceDraft(key: string, draft: WritingTraceDraft): void {
+  if (!key) return
+  traceDraftMemory.set(key, draft)
+  try { window.localStorage.setItem(key, JSON.stringify(draft)) } catch {
+    // A full or unavailable browser store must never discard the current result.
+  }
+}

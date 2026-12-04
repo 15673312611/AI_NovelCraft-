@@ -30,7 +30,7 @@ export interface UserCreditInfo {
 export interface CreditTransaction {
   id: number
   userId: number
-  type: 'RECHARGE' | 'CONSUME' | 'GIFT' | 'REDEEM_CODE' | 'REFUND' | 'ADMIN_ADJUST'
+  type: 'RECHARGE' | 'CONSUME' | 'GIFT' | 'REDEEM_CODE' | 'REFUND' | 'ADMIN_ADJUST' | 'INVITE_REWARD'
   amount: number
   balanceBefore: number
   balanceAfter: number

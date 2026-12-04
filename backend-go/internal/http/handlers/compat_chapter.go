@@ -83,12 +83,18 @@ func (h *CompatHandler) generateChapterMemorySummary(c *gin.Context, chapter mod
 
 func (h *CompatHandler) generateChapterMemorySummaryCtx(ctx context.Context, userID int64, chapter model.ChapterDetail, modelID string) (string, map[string]any, error) {
 	prompt := buildChapterMemoryExtractionPrompt(chapter)
-	result, err := h.services.AI.Call(ctx, userID, prompt, h.baseModelIDForExtraction(modelID), nil, nil, "chapter_memory_extraction")
+	var extracted map[string]any
+	_, err := h.services.AI.CallWithValidation(ctx, userID, prompt, h.baseModelIDForExtraction(modelID), nil, nil, nil, "chapter_memory_extraction", func(raw string) error {
+		extracted = parseAIJSONObject(raw)
+		if strings.TrimSpace(firstPayloadText(extracted, "chapterSummary", "summary")) == "" {
+			return fmt.Errorf("章节记忆提取缺少有效概要")
+		}
+		return nil
+	})
 	if err != nil {
 		fallback := fallbackChapterSummary(chapter)
 		return fallback, map[string]any{"chapterSummary": fallback}, nil
 	}
-	extracted := parseAIJSONObject(result.Content)
 	summary := firstPayloadText(extracted, "chapterSummary", "summary")
 	if strings.TrimSpace(summary) == "" {
 		summary = fallbackChapterSummary(chapter)

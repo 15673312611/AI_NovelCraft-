@@ -218,15 +218,15 @@ const NovelEditPage: React.FC = () => {
               label="目标总章数"
               rules={[
                 { required: true, message: '请输入目标总章数' },
-                { type: 'number', min: 10, max: 1000, message: '章数应在10-1000之间' },
+                { type: 'integer', min: 1, message: '章数须为正整数' },
               ]}
             >
               <InputNumber 
                 placeholder="例如：100" 
                 addonAfter="章"
                 size="large"
-                min={10}
-                max={1000}
+                min={1}
+                precision={0}
                 style={{ width: '100%' }}
               />
             </Form.Item>
@@ -236,15 +236,15 @@ const NovelEditPage: React.FC = () => {
               label="每章字数"
               rules={[
                 { required: true, message: '请输入每章字数' },
-                { type: 'number', min: 1000, max: 10000, message: '每章字数应在1000-10000之间' },
+                { type: 'integer', min: 1, message: '每章字数须为正整数' },
               ]}
             >
               <InputNumber 
                 placeholder="例如：3000" 
                 addonAfter="字"
                 size="large"
-                min={1000}
-                max={10000}
+                min={1}
+                precision={0}
                 style={{ width: '100%' }}
               />
             </Form.Item>
@@ -252,17 +252,19 @@ const NovelEditPage: React.FC = () => {
             <Form.Item
               name="plannedVolumeCount"
               label="计划卷数"
+              dependencies={['targetTotalChapters']}
               rules={[
                 { required: true, message: '请输入计划卷数' },
-                { type: 'number', min: 3, max: 8, message: '卷数应在3-8之间' },
+                { type: 'integer', min: 1, message: '卷数须为正整数' },
+                { validator: (_, value) => value > form.getFieldValue('targetTotalChapters') ? Promise.reject(new Error('卷数不能超过总章数')) : Promise.resolve() },
               ]}
             >
               <InputNumber 
-                placeholder="建议3-8卷，默认5卷" 
+                placeholder="按作品长度填写计划卷数"
                 addonAfter="卷"
                 size="large"
-                min={3}
-                max={8}
+                min={1}
+                precision={0}
                 style={{ width: '100%' }}
               />
             </Form.Item>
@@ -272,15 +274,14 @@ const NovelEditPage: React.FC = () => {
               label="总字数目标"
               rules={[
                 { required: true, message: '请输入总字数目标' },
-                { type: 'number', min: 10000, max: 5000000, message: '总字数应在1万-500万之间' },
+                { type: 'integer', min: 1, message: '总字数须为正整数' },
               ]}
             >
               <InputNumber 
                 placeholder="例如：300000" 
                 addonAfter="字"
                 size="large"
-                min={10000}
-                max={5000000}
+                min={1}
                 step={1000}
                 style={{ width: '100%' }}
               />
@@ -312,4 +313,4 @@ const NovelEditPage: React.FC = () => {
   )
 }
 
-export default NovelEditPage 
+export default NovelEditPage

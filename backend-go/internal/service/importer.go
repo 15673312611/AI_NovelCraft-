@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
 	"gorm.io/gorm"
 
 	"novel-backend-go/internal/store"
@@ -93,6 +94,7 @@ func (s *ImportService) Preview(file ImportFile) (map[string]any, error) {
 		"fileType":                  fileType,
 		"detectedNovelTitle":        detectImportedNovelTitle(file.Name, fileType, rawText),
 		"detectedChapterCount":      len(chapters),
+		"projectedChapterCount":     len(splitOversizedChapters(chapters)),
 		"totalWordCount":            totalWordCount,
 		"oversizedCount":            oversizedCount,
 		"maxChapterLength":          MaxChapterVisibleChars,
@@ -131,14 +133,27 @@ func (s *ImportService) ImportChapters(novelID int64, payloads []map[string]any,
 	if autoSplitLongChapters {
 		toImport = splitOversizedChapters(parsed)
 	}
-	nextNumber, err := s.nextChapterNumber(novelID)
-	if err != nil {
-		return nil, err
-	}
 	imported := make([]map[string]any, 0, len(toImport))
 	importedIDs := make([]int64, 0, len(toImport))
-	currentNumber := nextNumber
-	err = s.db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		var maxNumber int
+		if err := tx.Raw(`SELECT COALESCE(MAX(chapter_number), 0) FROM chapters WHERE novel_id = ?`, novelID).Scan(&maxNumber).Error; err != nil {
+			return err
+		}
+		currentNumber := maxNumber + 1
+		if s.schema.TableExists("novel_imported_memories") {
+			var previous NovelImportedMemory
+			result := tx.Where("novel_id = ?", novelID).Limit(1).Find(&previous)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected > 0 && previous.ThroughChapter != maxNumber {
+				return errors.New("已有导入章节之后存在其他章节，暂不支持再次追加导入，请新建小说导入")
+			}
+		}
 		for _, parsedChapter := range toImport {
 			title := buildImportedTitle(parsedChapter.Title, currentNumber)
 			id, createErr := s.chapter.createChapter(tx, map[string]any{
@@ -164,6 +179,11 @@ func (s *ImportService) ImportChapters(novelID int64, payloads []map[string]any,
 				"sourceTitle":   parsedChapter.SourceTitle,
 			})
 			currentNumber++
+		}
+		if s.schema.TableExists("novel_imported_memories") {
+			if err := RegisterImportedMemoryRange(tx, novelID, maxNumber+1, currentNumber-1); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -286,6 +306,13 @@ func (s *ImportService) FinalizeImportedNovel(novelID int64, chapterIDs []int64,
 		}
 	}
 	outline := strings.Join(outlineLines, "\n")
+	var existingOutline string
+	if s.schema.ColumnExists("novels", "outline") {
+		_ = s.db.Raw("SELECT COALESCE(outline, '') FROM novels WHERE id = ?", novelID).Scan(&existingOutline).Error
+	}
+	if strings.TrimSpace(existingOutline) != "" {
+		outline = existingOutline
+	}
 	updates := map[string]any{"updated_at": time.Now()}
 	if strings.TrimSpace(outline) != "" && s.schema.ColumnExists("novels", "outline") {
 		updates["outline"] = outline
@@ -296,79 +323,15 @@ func (s *ImportService) FinalizeImportedNovel(novelID int64, chapterIDs []int64,
 	_ = s.db.Table("novels").Where("id = ?", novelID).Updates(updates).Error
 
 	chapterCount := len(chapters)
-	volumeCount := (chapterCount + 19) / 20 // ceil(n/20)
-	if volumeCount < 1 {
-		volumeCount = 1
-	}
-
-	var createdBy int64
-	if s.schema.ColumnExists("novels", "created_by") {
-		_ = s.db.Raw("SELECT COALESCE(created_by, 0) FROM novels WHERE id = ? LIMIT 1", novelID).Scan(&createdBy).Error
-	}
 	var outlineID int64
 	if s.schema.TableExists("novel_outlines") {
 		_ = s.db.Raw("SELECT id FROM novel_outlines WHERE novel_id = ? ORDER BY id DESC LIMIT 1", novelID).Scan(&outlineID).Error
 	}
-
-	var activeVolumeID int64
-	if s.schema.TableExists("novel_volumes") {
-		txErr := s.db.Transaction(func(tx *gorm.DB) error {
-			if s.schema.TableExists("volume_chapter_outlines") {
-				_ = tx.Exec("DELETE vco FROM volume_chapter_outlines vco JOIN novel_volumes nv ON nv.id = vco.volume_id WHERE nv.novel_id = ?", novelID).Error
-			}
-			if s.schema.TableExists("foreshadow_lifecycle_log") {
-				_ = tx.Exec("DELETE fll FROM foreshadow_lifecycle_log fll JOIN novel_volumes nv ON nv.id = fll.volume_id WHERE nv.novel_id = ?", novelID).Error
-			}
-			if err := tx.Table("novel_volumes").Where("novel_id = ?", novelID).Delete(nil).Error; err != nil {
-				return err
-			}
-			chStart := 1
-			for i := 0; i < volumeCount; i++ {
-				per := chapterCount / volumeCount
-				if i < chapterCount%volumeCount {
-					per++
-				}
-				if per <= 0 {
-					per = 1
-				}
-				chEnd := chStart + per - 1
-				record := map[string]any{
-					"novel_id":             novelID,
-					"title":                fmt.Sprintf("第%d卷", i+1),
-					"volume_number":        i + 1,
-					"chapter_start":        chStart,
-					"chapter_end":          chEnd,
-					"estimated_word_count": per * 1200,
-					"actual_word_count":    0,
-					"status":               "PLANNED",
-					"is_ai_generated":      false,
-					"created_at":           time.Now(),
-					"updated_at":           time.Now(),
-				}
-				if outlineID > 0 && s.schema.ColumnExists("novel_volumes", "outline_id") {
-					record["outline_id"] = outlineID
-				}
-				if createdBy > 0 && s.schema.ColumnExists("novel_volumes", "created_by") {
-					record["created_by"] = createdBy
-				}
-				if err := tx.Table("novel_volumes").Create(record).Error; err != nil {
-					return err
-				}
-				if i == 0 {
-					_ = tx.Raw("SELECT LAST_INSERT_ID()").Scan(&activeVolumeID).Error
-				}
-				chStart = chEnd + 1
-			}
-			stageUpdates := map[string]any{"updated_at": time.Now()}
-			if s.schema.ColumnExists("novels", "creation_stage") {
-				stageUpdates["creation_stage"] = "VOLUMES_GENERATED"
-			}
-			return tx.Table("novels").Where("id = ?", novelID).Updates(stageUpdates).Error
-		})
-		if txErr != nil {
-			return nil, txErr
-		}
+	plan, err := s.InitializeImportedVolumes(novelID, outlineID)
+	if err != nil {
+		return nil, err
 	}
+	activeVolumeID := plan.ActiveVolumeID
 
 	var outlineIDVal, activeVolumeIDVal, activeVolumeNumVal any
 	if outlineID > 0 {
@@ -376,19 +339,20 @@ func (s *ImportService) FinalizeImportedNovel(novelID int64, chapterIDs []int64,
 	}
 	if activeVolumeID > 0 {
 		activeVolumeIDVal = activeVolumeID
-		activeVolumeNumVal = 1
+		activeVolumeNumVal = plan.ActiveVolumeNumber
 	}
 	return map[string]any{
 		"novelId":              novelID,
 		"outlineId":            outlineIDVal,
 		"importedChapterCount": chapterCount,
 		"importedWordCount":    importedWordCount,
-		"targetTotalChapters":  chapterCount,
-		"plannedVolumeCount":   volumeCount,
-		"volumeCount":          volumeCount,
+		"targetTotalChapters":  plan.TargetTotalChapters,
+		"plannedVolumeCount":   plan.PlannedVolumeCount,
+		"volumeCount":          len(plan.Volumes),
 		"activeVolumeId":       activeVolumeIDVal,
 		"activeVolumeNumber":   activeVolumeNumVal,
 		"samplingStrategy":     "even",
+		"nextChapterNumber":    plan.NextChapterNumber,
 		"usedFallbackVolumes":  true,
 		"outline":              outline,
 		"preferredModel":       preferredModel,
@@ -409,7 +373,15 @@ func parseImportFile(fileType string, data []byte) (string, error) {
 	case "docx":
 		return parseDocxText(data)
 	case "txt", "md", "json":
-		return string(data), nil
+		data = []byte(strings.TrimPrefix(string(data), "\ufeff"))
+		if utf8.Valid(data) {
+			return string(data), nil
+		}
+		decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(data)
+		if err != nil || strings.ContainsRune(string(decoded), '\ufffd') {
+			return "", errors.New("文件编码无法识别，请转换为 UTF-8 或 GB18030 后重试")
+		}
+		return string(decoded), nil
 	default:
 		return string(data), nil
 	}

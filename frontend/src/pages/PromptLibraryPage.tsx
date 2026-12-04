@@ -1,683 +1,913 @@
-import React, { useEffect, useState } from 'react';
-import { 
-  Button, Modal, Form, Input, message, 
-  Spin, Empty
-} from 'antd';
-import { 
-  PlusOutlined, StarOutlined, StarFilled, 
-  FileTextOutlined, HeartOutlined, GlobalOutlined,
-  CheckOutlined
-} from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import api from '@/services/api';
-import './PromptLibraryPage.css';
+import React, { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Button, Empty, Form, Input, Modal, Spin, Tooltip, message } from 'antd'
+import {
+  BranchesOutlined,
+  CheckOutlined,
+  CompassOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  EyeOutlined,
+  FileTextOutlined,
+  OrderedListOutlined,
+  PlusOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined,
+} from '@ant-design/icons'
+import { ArrowRightIcon } from '@heroicons/react/24/outline'
 
-const { TextArea } = Input;
+/**
+ * 个人提示词库定制图标：双层手稿提示卡 + 钢笔笔尖（无星星元素，自适应主题色）
+ */
+const PromptQuillCardIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    {/* 底层卡片偏移轮廓 */}
+    <path
+      d="M7.5 3.5H15.2C16.47 3.5 17.5 4.53 17.5 5.8V7.2"
+      stroke="currentColor"
+      strokeOpacity="0.48"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+    />
+    {/* 主提示词手稿卡 */}
+    <rect
+      x="3.5"
+      y="5.5"
+      width="13.5"
+      height="15"
+      rx="2.6"
+      fill="currentColor"
+      fillOpacity="0.12"
+      stroke="currentColor"
+      strokeWidth="1.7"
+    />
+    {/* 提示词指令符号 >_ */}
+    <path
+      d="M6.8 10L8.55 11.45L6.8 12.9"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M10.4 12.9H13.6"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+    />
+    {/* 稿纸文本行 */}
+    <path
+      d="M6.8 16.3H11.6"
+      stroke="currentColor"
+      strokeOpacity="0.65"
+      strokeWidth="1.55"
+      strokeLinecap="round"
+    />
+    {/* 右下角斜向钢笔笔尖 */}
+    <path
+      d="M14.2 20.1L15.15 15.15L19.85 10.65C20.38 10.14 21.22 10.16 21.73 10.69C22.24 11.22 22.22 12.06 21.69 12.57L17 17.05L14.2 20.1Z"
+      fill="currentColor"
+      fillOpacity="0.22"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+import {
+  createCustomPromptTemplate,
+  deleteCustomPromptTemplate,
+  getPromptTemplateDetail,
+  getUserCustomTemplates,
+  updateCustomPromptTemplate,
+  type PromptTemplate,
+} from '@/services/promptTemplateService'
+import novelService, { type Novel } from '@/services/novelService'
+import {
+  readWritingStudioPreferences,
+  writeWritingStudioPreferences,
+} from '@/utils/writingStudioStorage'
+import './PromptLibraryPage.css'
 
-interface PromptTemplate {
-  id: number;
-  name: string;
-  content?: string;
-  type: 'official' | 'custom';
-  category: string;
-  description: string;
-  usageCount: number;
-  isFavorited?: boolean;
+const { TextArea } = Input
+
+interface PromptStageMeta {
+  key: string
+  label: string
+  shortHint: string
+  toneClass: string
+  targetLabel: string
+  placeholder: string
+  targetWorkspace: 'volumes' | 'studio'
+  icon: React.ReactNode
+  applyHint: (templateName: string) => string
 }
 
+const PROMPT_STAGES: PromptStageMeta[] = [
+  {
+    key: 'outline',
+    label: '全书大纲',
+    shortHint: '主线架构与节奏',
+    toneClass: 'tone-violet',
+    targetLabel: '卷与大纲管理',
+    placeholder: '例如：采用强冲突三幕式结构，开篇前两章确立核心矛盾与主角目标；感情线服务于主线推进，避免支线分散……',
+    targetWorkspace: 'volumes',
+    icon: <CompassOutlined />,
+    applyHint: (name) => `进入作品「卷与大纲管理」，在全局大纲模板中选择「[个人] ${name}」。`,
+  },
+  {
+    key: 'volume_split',
+    label: '卷纲 / 蓝图',
+    shortHint: '分卷推进与高潮',
+    toneClass: 'tone-teal',
+    targetLabel: '卷与大纲管理',
+    placeholder: '例如：每一卷围绕一个独立核心危机展开，前半卷积蓄矛盾、中段反转破局、卷末打出大高潮并引出下一卷钩子……',
+    targetWorkspace: 'volumes',
+    icon: <BranchesOutlined />,
+    applyHint: (name) => `进入作品「卷与大纲管理」，在「当前卷蓝图模板」中选择「[个人] ${name}」。`,
+  },
+  {
+    key: 'chapter_outline',
+    label: '章节细纲',
+    shortHint: '单章剧情与冲突',
+    toneClass: 'tone-amber',
+    targetLabel: '大纲 / 写作台',
+    placeholder: '例如：每章至少安排一次预期违背或信息反转，结尾停在动作或悬念决策上，避免平铺直叙的流水账……',
+    targetWorkspace: 'volumes',
+    icon: <OrderedListOutlined />,
+    applyHint: (name) => `进入作品「卷与大纲管理」或写作台「生成章节细纲」，在提示词模板中选择「[个人] ${name}」。`,
+  },
+  {
+    key: 'chapter',
+    label: '正文文风',
+    shortHint: '叙事质感与文笔',
+    toneClass: 'tone-slate',
+    targetLabel: '写作工作台',
+    placeholder: '例如：冷峻克制的第三人称有限视角，多用动词与具体动作反馈，少形容词堆砌；对话讲究潜台词与交锋感……',
+    targetWorkspace: 'studio',
+    icon: <FileTextOutlined />,
+    applyHint: () => '确认后将进入「写作工作台」并自动选中这篇正文文风。',
+  },
+  {
+    key: 'review',
+    label: 'AI 审稿',
+    shortHint: '审校重点与标准',
+    toneClass: 'tone-emerald',
+    targetLabel: 'AI 审稿',
+    placeholder: '例如：重点排查剧情因果漏洞、人物动机突兀与水字数段落；每条问题直接给出可落地的修改建议……',
+    targetWorkspace: 'studio',
+    icon: <SafetyCertificateOutlined />,
+    applyHint: (name) => `进入「写作工作台」后打开右侧「AI 审稿」，在模板中选择「[个人] ${name}」。`,
+  },
+]
+
+const STAGE_MAP: Record<string, PromptStageMeta> = Object.fromEntries(
+  PROMPT_STAGES.map(stage => [stage.key, stage])
+)
+
+// 将历史遗留的 writing 分类统一归并到正文文风，保证筛选和展示一致。
+const normalizeStageCategory = (rawCategory?: string): string => {
+  const category = (rawCategory || '').trim()
+  if (!category || category === 'writing') return 'chapter'
+  return STAGE_MAP[category] ? category : 'chapter'
+}
+
+const getStageMeta = (rawCategory?: string): PromptStageMeta => {
+  const normalized = normalizeStageCategory(rawCategory)
+  return STAGE_MAP[normalized] || STAGE_MAP.chapter
+}
+
+const formatTemplateDate = (raw?: string): string => {
+  if (!raw) return ''
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return parsed.toLocaleDateString('zh-CN')
+}
 
 const PromptLibraryPage: React.FC = () => {
-  const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState('public');
-  const [publicTemplates, setPublicTemplates] = useState<PromptTemplate[]>([]);
-  const [favoriteTemplates, setFavoriteTemplates] = useState<PromptTemplate[]>([]);
-  const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [createModalVisible, setCreateModalVisible] = useState(false);
-  const [viewModalVisible, setViewModalVisible] = useState(false);
-  const [selectedTemplate, setSelectedTemplate] = useState<PromptTemplate | null>(null);
-  const [form] = Form.useForm();
-  const [editForm] = Form.useForm();
-  const [novelSelectVisible, setNovelSelectVisible] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [availableNovels, setAvailableNovels] = useState<any[]>([]);
-  const [selectedNovelId, setSelectedNovelId] = useState<number | null>(null);
+  const navigate = useNavigate()
+  const [form] = Form.useForm()
 
-  useEffect(() => {
-    loadTemplates();
-  }, [activeTab]);
+  const [loading, setLoading] = useState(true)
+  const [templates, setTemplates] = useState<PromptTemplate[]>([])
+  const [activeCategory, setActiveCategory] = useState<string>('all')
+  const [searchKeyword, setSearchKeyword] = useState<string>('')
+
+  const [editModalVisible, setEditModalVisible] = useState(false)
+  const [editingTemplate, setEditingTemplate] = useState<PromptTemplate | null>(null)
+  const [savingTemplate, setSavingTemplate] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+
+  const [viewModalVisible, setViewModalVisible] = useState(false)
+  const [viewingTemplate, setViewingTemplate] = useState<PromptTemplate | null>(null)
+  const [viewLoading, setViewLoading] = useState(false)
+  const [copiedInModal, setCopiedInModal] = useState(false)
+
+  const [novelSelectVisible, setNovelSelectVisible] = useState(false)
+  const [novels, setNovels] = useState<Novel[]>([])
+  const [novelsLoading, setNovelsLoading] = useState(false)
+  const [selectedNovelId, setSelectedNovelId] = useState<number | null>(null)
+  const [applyingTemplate, setApplyingTemplate] = useState<PromptTemplate | null>(null)
+
+  const watchedFormCategory = Form.useWatch('category', form)
+  const activeStageMeta = getStageMeta(watchedFormCategory || 'chapter')
 
   const loadTemplates = async () => {
-    setLoading(true);
+    setLoading(true)
     try {
-      if (activeTab === 'public') {
-        const response: any = await api.get('/prompt-templates/public');
-        setPublicTemplates(response?.data || []);
-      } else if (activeTab === 'favorites') {
-        const response: any = await api.get('/prompt-templates/favorites');
-        setFavoriteTemplates(response?.data || []);
-      } else if (activeTab === 'custom') {
-        const response: any = await api.get('/prompt-templates/custom');
-        setCustomTemplates(response?.data || []);
-      }
+      const list = await getUserCustomTemplates()
+      setTemplates(Array.isArray(list) ? list : [])
     } catch (error) {
-      console.error('加载模板失败:', error);
-      message.error('加载模板失败');
+      console.error('加载个人提示词失败:', error)
+      message.error('加载个人提示词失败')
     } finally {
-      setLoading(false);
+      setLoading(false)
     }
-  };
+  }
 
-  const handleFavorite = async (templateId: number, isFavorited: boolean, e?: React.MouseEvent) => {
-    e?.stopPropagation();
+  useEffect(() => {
+    loadTemplates()
+  }, [])
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: templates.length }
+    for (const stage of PROMPT_STAGES) {
+      counts[stage.key] = 0
+    }
+    for (const item of templates) {
+      const key = normalizeStageCategory(item.category)
+      counts[key] = (counts[key] || 0) + 1
+    }
+    return counts
+  }, [templates])
+
+  const librarySummary = useMemo(() => {
+    const totalUsage = templates.reduce((sum, item) => sum + (item.usageCount || 0), 0)
+    const coveredStages = PROMPT_STAGES.filter(stage => (categoryCounts[stage.key] || 0) > 0).length
+    return { totalUsage, coveredStages }
+  }, [categoryCounts, templates])
+
+  const filteredTemplates = useMemo(() => {
+    const keyword = searchKeyword.trim().toLowerCase()
+    return templates.filter((item) => {
+      const stageKey = normalizeStageCategory(item.category)
+      if (activeCategory !== 'all' && stageKey !== activeCategory) {
+        return false
+      }
+      if (!keyword) return true
+      const stageLabel = getStageMeta(stageKey).label.toLowerCase()
+      return (
+        item.name?.toLowerCase().includes(keyword) ||
+        item.description?.toLowerCase().includes(keyword) ||
+        stageLabel.includes(keyword)
+      )
+    })
+  }, [activeCategory, searchKeyword, templates])
+
+  const openCreateModal = (presetCategory?: string) => {
+    const initialCategory = presetCategory || (activeCategory !== 'all' ? activeCategory : 'chapter')
+    setEditingTemplate(null)
+    form.resetFields()
+    form.setFieldsValue({
+      category: initialCategory,
+      name: '',
+      description: '',
+      content: '',
+    })
+    setEditModalVisible(true)
+  }
+
+  const openEditModal = async (template: PromptTemplate) => {
+    setEditingTemplate(template)
+    form.setFieldsValue({
+      category: normalizeStageCategory(template.category),
+      name: template.name,
+      description: template.description || '',
+      content: template.content || '',
+    })
+    setEditModalVisible(true)
+    setDetailLoading(true)
     try {
-      if (isFavorited) {
-        await api.delete(`/prompt-templates/${templateId}/favorite`);
-        message.success('取消收藏成功');
-      } else {
-        await api.post(`/prompt-templates/${templateId}/favorite`);
-        message.success('收藏成功');
-      }
-      
-      const updateTemplateStatus = (templates: PromptTemplate[]) => 
-        templates.map(t => 
-          t.id === templateId ? { ...t, isFavorited: !isFavorited } : t
-        );
-      
-      setPublicTemplates(prev => updateTemplateStatus(prev));
-      setFavoriteTemplates(prev => updateTemplateStatus(prev));
-      setCustomTemplates(prev => updateTemplateStatus(prev));
-      
-      if (selectedTemplate && selectedTemplate.id === templateId) {
-        setSelectedTemplate({ ...selectedTemplate, isFavorited: !isFavorited });
-      }
-      
-      if (activeTab === 'favorites' && isFavorited) {
-        loadTemplates();
-      }
+      const detail = await getPromptTemplateDetail(template.id)
+      setEditingTemplate(detail)
+      form.setFieldsValue({
+        category: normalizeStageCategory(detail.category),
+        name: detail.name,
+        description: detail.description || '',
+        content: detail.content || '',
+      })
     } catch (error) {
-      console.error('收藏操作失败:', error);
-      message.error('操作失败');
+      console.error('加载提示词详情失败:', error)
+      message.error('加载提示词正文失败')
+    } finally {
+      setDetailLoading(false)
     }
-  };
+  }
 
-  const handleCreate = async () => {
+  const openDuplicateModal = async (template: PromptTemplate) => {
+    setEditingTemplate(null)
+    form.resetFields()
+    form.setFieldsValue({
+      category: normalizeStageCategory(template.category),
+      name: `${template.name}（副本）`,
+      description: template.description || '',
+      content: template.content || '',
+    })
+    setEditModalVisible(true)
+    if (template.content) return
+    setDetailLoading(true)
     try {
-      const values = await form.validateFields();
-      const response: any = await api.post('/prompt-templates', {
-        ...values,
-        category: 'chapter',
-      });
-      if (response?.code && response.code !== 200) {
-        throw new Error(response.message || '创建失败');
-      }
-      message.success('创建成功');
-      setCreateModalVisible(false);
-      form.resetFields();
-      if (activeTab === 'custom') {
-        loadTemplates();
-      } else {
-        setActiveTab('custom');
-      }
-    } catch (error: any) {
-      console.error('创建失败:', error);
-      message.error(error?.message || '创建失败');
+      const detail = await getPromptTemplateDetail(template.id)
+      form.setFieldValue('content', detail.content || '')
+    } catch (error) {
+      console.error('复制提示词正文失败:', error)
+      message.error('读取原提示词内容失败')
+    } finally {
+      setDetailLoading(false)
     }
-  };
+  }
 
-  const handleDelete = (templateId: number, e?: React.MouseEvent) => {
-    e?.stopPropagation();
+  const openViewModal = async (template: PromptTemplate) => {
+    setCopiedInModal(false)
+    setViewingTemplate(template)
+    setViewModalVisible(true)
+    setViewLoading(true)
+    try {
+      const detail = await getPromptTemplateDetail(template.id)
+      setViewingTemplate(detail)
+    } catch (error) {
+      console.error('加载提示词详情失败:', error)
+      message.error('加载提示词内容失败')
+    } finally {
+      setViewLoading(false)
+    }
+  }
+
+  const handleSaveTemplate = async () => {
+    try {
+      const values = await form.validateFields()
+      const payload = {
+        name: values.name.trim(),
+        category: normalizeStageCategory(values.category),
+        description: (values.description || '').trim(),
+        content: values.content,
+      }
+      setSavingTemplate(true)
+      if (editingTemplate) {
+        await updateCustomPromptTemplate(editingTemplate.id, payload)
+        message.success('提示词已更新')
+      } else {
+        await createCustomPromptTemplate(payload)
+        message.success('已添加到个人提示词库')
+      }
+      setEditModalVisible(false)
+      await loadTemplates()
+    } catch (error: any) {
+      if (error?.errorFields) return
+      console.error('保存提示词失败:', error)
+      message.error(error?.response?.data?.message || error?.message || '保存失败')
+    } finally {
+      setSavingTemplate(false)
+    }
+  }
+
+  const handleDeleteTemplate = (template: PromptTemplate) => {
     Modal.confirm({
-      title: '确认删除',
-      content: '确定要删除这个提示词模板吗？',
-      okText: '删除',
+      title: '确认删除这条提示词？',
+      content: `删除后「${template.name}」将无法恢复，已运行过的历史记录不受影响。`,
+      okText: '确认删除',
+      okType: 'danger',
       cancelText: '取消',
-      okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await api.delete(`/prompt-templates/${templateId}`);
-          message.success('删除成功');
-          loadTemplates();
-        } catch (error) {
-          console.error('删除失败:', error);
-          message.error('删除失败');
+          await deleteCustomPromptTemplate(template.id)
+          message.success('删除成功')
+          if (viewingTemplate?.id === template.id) {
+            setViewModalVisible(false)
+            setViewingTemplate(null)
+          }
+          await loadTemplates()
+        } catch (error: any) {
+          message.error(error?.response?.data?.message || '删除失败')
         }
-      }
-    });
-  };
+      },
+    })
+  }
 
-  const handleView = async (template: PromptTemplate) => {
-    // 自定义模板需要获取详情（包含 content）
-    if (template.type === 'custom') {
-      try {
-        const response: any = await api.get(`/prompt-templates/${template.id}`);
-        const fullTemplate = response?.data || template;
-        setSelectedTemplate(fullTemplate);
-        editForm.setFieldsValue({
-          name: fullTemplate.name,
-          description: fullTemplate.description,
-          content: fullTemplate.content,
-        });
-      } catch (error) {
-        console.error('获取模板详情失败:', error);
-        setSelectedTemplate(template);
-      }
-    } else {
-      setSelectedTemplate(template);
-    }
-    setIsEditing(false);
-    setViewModalVisible(true);
-  };
-
-  const handleEdit = async () => {
-    if (!selectedTemplate) return;
+  const handleCopyText = async (text?: string) => {
+    if (!text) return
     try {
-      const values = await editForm.validateFields();
-      await api.put(`/prompt-templates/${selectedTemplate.id}`, {
-        ...values,
-        category: 'chapter',
-      });
-      message.success('保存成功');
-      setIsEditing(false);
-      // 更新本地状态
-      setSelectedTemplate({ ...selectedTemplate, ...values });
-      // 刷新列表
-      loadTemplates();
-    } catch (error) {
-      console.error('保存失败:', error);
-      message.error('保存失败');
+      await navigator.clipboard.writeText(text)
+      setCopiedInModal(true)
+      window.setTimeout(() => setCopiedInModal(false), 1800)
+      message.success('已复制提示词正文')
+    } catch {
+      message.error('复制失败，请手动选中复制')
     }
-  };
+  }
 
-  const handleUseTemplate = async (template: PromptTemplate, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setSelectedTemplate(template);
-    setNovelSelectVisible(true);
-    
+  const openUseModal = async (template: PromptTemplate) => {
+    setApplyingTemplate(template)
+    setSelectedNovelId(null)
+    setNovelSelectVisible(true)
+    if (novels.length > 0) return
+    setNovelsLoading(true)
     try {
-      const response: any = await api.get('/novels/writable');
-      const writableNovels = response || [];
-      setAvailableNovels(writableNovels);
-      
-      if (writableNovels.length === 0) {
-        message.warning('暂无符合条件的书籍，请先创建书籍并生成大纲、卷大纲');
-      }
+      const list = await novelService.getNovels(0, 100)
+      setNovels(Array.isArray(list) ? list : [])
     } catch (error) {
-      console.error('加载书籍列表失败:', error);
-      message.error('加载书籍列表失败');
+      console.error('加载作品列表失败:', error)
+      message.error('加载作品列表失败')
+    } finally {
+      setNovelsLoading(false)
     }
-  };
+  }
 
-  const handleBindTemplate = async () => {
-    if (!selectedNovelId || !selectedTemplate) {
-      message.warning('请选择书籍');
-      return;
+  const handleConfirmUseNovel = () => {
+    if (!selectedNovelId || !applyingTemplate) {
+      message.warning('请先选择一部作品')
+      return
     }
-    
-    try {
-      const volumes: any = await api.get(`/volumes/novel/${selectedNovelId}`);
-      
-      if (!volumes || volumes.length === 0) {
-        message.warning('该书籍暂无可用的卷，请先生成卷规划');
-        return;
-      }
-      
-      const sortedVolumes = [...volumes].sort((a: any, b: any) => a.volumeNumber - b.volumeNumber);
-      const firstVolume = sortedVolumes[0];
-      
-      navigate(`/novels/${selectedNovelId}/writing-studio?templateId=${selectedTemplate.id}`, {
-        state: { initialVolumeId: firstVolume.id }
-      });
-      setNovelSelectVisible(false);
-      setSelectedNovelId(null);
-    } catch (error) {
-      console.error('获取卷列表失败:', error);
-      message.error('获取卷列表失败');
-    }
-  };
+    const stageKey = normalizeStageCategory(applyingTemplate.category)
+    const stageMeta = getStageMeta(stageKey)
+    setNovelSelectVisible(false)
 
-  const tabs = [
-    { key: 'public', label: '公开模板', icon: <GlobalOutlined /> },
-    { key: 'favorites', label: '我的收藏', icon: <HeartOutlined /> },
-    { key: 'custom', label: '自定义模板', icon: <FileTextOutlined /> },
-  ];
-
-  const renderTemplateCard = (template: PromptTemplate) => {
-    const isCustom = template.type === 'custom';
-    const isFavorited = template.isFavorited || false;
-
-    return (
-      <div 
-        key={template.id} 
-        className={`prompt-card ${template.type}`}
-        onClick={() => handleView(template)}
-      >
-        <div className="prompt-card-header">
-          <div className="prompt-card-meta">
-            <div className={`prompt-card-badge ${template.type}`}>
-              {template.type === 'official' ? '🏆 官方' : '✨ 自定义'}
-            </div>
-            <h3 className="prompt-card-title">{template.name}</h3>
-          </div>
-          <div 
-            className="prompt-card-favorite"
-            onClick={(e) => handleFavorite(template.id, isFavorited, e)}
-          >
-            {isFavorited ? (
-              <StarFilled style={{ color: '#f59e0b' }} />
-            ) : (
-              <StarOutlined />
-            )}
-          </div>
-        </div>
-
-        <p className="prompt-card-description">
-          {template.description || '暂无描述'}
-        </p>
-
-        <div className="prompt-card-footer">
-          <Button 
-            type="primary" 
-            size="small"
-            className="prompt-use-btn"
-            onClick={(e) => handleUseTemplate(template, e)}
-          >
-            使用模板
-          </Button>
-          {isCustom && (
-            <Button 
-              type="link" 
-              size="small" 
-              className="prompt-delete-btn"
-              onClick={(e) => handleDelete(template.id, e)}
-            >
-              删除
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const renderContent = () => {
-    let templates: PromptTemplate[] = [];
-    if (activeTab === 'public') templates = publicTemplates;
-    else if (activeTab === 'favorites') templates = favoriteTemplates;
-    else if (activeTab === 'custom') templates = customTemplates;
-
-    if (loading) {
-      return (
-        <div className="prompt-loading">
-          <Spin size="large" />
-        </div>
-      );
+    if (stageKey === 'chapter') {
+      const currentPrefs = readWritingStudioPreferences(selectedNovelId)
+      writeWritingStudioPreferences(selectedNovelId, {
+        ...currentPrefs,
+        writingStyleId: applyingTemplate.id,
+      })
+      navigate(`/novels/${selectedNovelId}/writing-studio?templateId=${applyingTemplate.id}`)
+      return
     }
 
-    if (templates.length === 0) {
-      if (activeTab === 'custom') {
-        return (
-          <div className="prompt-empty-state">
-            <div className="prompt-empty-icon">✨</div>
-            <h3>创建你的专属模板</h3>
-            <p>自定义AI写作风格，打造独一无二的创作助手</p>
-            <Button 
-              type="primary" 
-              size="large"
-              icon={<PlusOutlined />}
-              onClick={() => setCreateModalVisible(true)}
-              className="prompt-create-btn"
-            >
-              创建第一个模板
-            </Button>
-          </div>
-        );
-      }
-      return (
-        <div className="prompt-empty-state">
-          <div className="prompt-empty-icon">
-            <FileTextOutlined />
-          </div>
-          <h3>{activeTab === 'favorites' ? '还没有收藏任何模板' : '暂无公开模板'}</h3>
-          <p>{activeTab === 'favorites' ? '浏览公开模板，收藏你喜欢的' : '敬请期待更多模板'}</p>
-        </div>
-      );
+    if (stageMeta.targetWorkspace === 'volumes') {
+      message.info(stageMeta.applyHint(applyingTemplate.name), 5)
+      navigate(`/novels/${selectedNovelId}/volumes`)
+      return
     }
 
-    return (
-      <div className="prompt-grid">
-        {activeTab === 'custom' && (
-          <div className="prompt-card create-prompt-card" onClick={() => setCreateModalVisible(true)}>
-            <PlusOutlined />
-            <span>创建新模板</span>
-          </div>
-        )}
-        {templates.map(renderTemplateCard)}
-      </div>
-    );
-  };
+    message.info(stageMeta.applyHint(applyingTemplate.name), 5)
+    navigate(`/novels/${selectedNovelId}/writing-studio`)
+  }
 
   return (
     <div className="prompt-library-page">
       <div className="prompt-library-container">
-        {/* 页面头部 */}
-        <div className="prompt-page-header">
-          <div className="prompt-header-left">
-            <h1>提示词模板库</h1>
-            <p>选择或创建专属的AI写作提示词，提升创作效率</p>
-          </div>
-          <Button 
-            type="primary" 
-            icon={<PlusOutlined />}
-            onClick={() => setCreateModalVisible(true)}
-            className="prompt-create-btn"
-          >
-            创建模板
-          </Button>
-        </div>
+        <div className="prompt-workshop-header">
+          <div className="prompt-header-top">
+            <div className="prompt-header-left">
+              <div className="prompt-title-row">
+                <span className="prompt-title-icon-wrap">
+                  <PromptQuillCardIcon className="prompt-title-svg" />
+                </span>
+                <h1 className="prompt-workshop-title">
+                  <span>个人提示词库</span>
+                  <span className="prompt-total-chip">{templates.length}</span>
+                </h1>
+              </div>
+              <p className="prompt-subtitle">
+                沉淀你的全书大纲、卷蓝图、细纲、正文文风与 AI 审稿指令，写作时随时选用。
+                {templates.length > 0 && (
+                  <span className="prompt-subtitle-stats">
+                    <span>覆盖 {librarySummary.coveredStages}/{PROMPT_STAGES.length} 环节</span>
+                    {librarySummary.totalUsage > 0 && (
+                      <span>累计使用 {librarySummary.totalUsage} 次</span>
+                    )}
+                  </span>
+                )}
+              </p>
+            </div>
 
-        {/* Tab 切换 */}
-        <div className="prompt-tab-section">
-          <div className="prompt-tab-bar">
-            {tabs.map(tab => (
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              className="prompt-create-btn"
+              onClick={() => openCreateModal()}
+            >
+              新建提示词
+            </Button>
+          </div>
+
+          <div className="prompt-filter-row">
+            <div className="prompt-stage-pills" role="tablist" aria-label="提示词分类">
               <button
-                key={tab.key}
-                className={`prompt-tab-item ${activeTab === tab.key ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab.key)}
+                type="button"
+                className={`prompt-stage-pill ${activeCategory === 'all' ? 'active' : ''}`}
+                onClick={() => setActiveCategory('all')}
               >
-                {tab.icon}
-                <span>{tab.label}</span>
+                <span>全部</span>
+                <span className="prompt-pill-count">{categoryCounts.all || 0}</span>
               </button>
-            ))}
+              {PROMPT_STAGES.map(stage => (
+                <button
+                  key={stage.key}
+                  type="button"
+                  className={`prompt-stage-pill ${stage.toneClass} ${activeCategory === stage.key ? 'active' : ''}`}
+                  onClick={() => setActiveCategory(stage.key)}
+                >
+                  <span className={`prompt-pill-dot ${stage.toneClass}`} aria-hidden="true" />
+                  <span>{stage.label}</span>
+                  {(categoryCounts[stage.key] || 0) > 0 && (
+                    <span className="prompt-pill-count">{categoryCounts[stage.key]}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <Input
+              allowClear
+              prefix={<SearchOutlined className="prompt-search-icon" />}
+              placeholder="搜索名称、说明或环节..."
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              className="prompt-search-input"
+            />
           </div>
         </div>
 
-        {/* 内容区域 */}
-        {renderContent()}
+        {loading ? (
+          <div className="prompt-loading-box">
+            <Spin size="large" tip="正在加载个人提示词..." />
+          </div>
+        ) : filteredTemplates.length === 0 ? (
+          <div className="prompt-empty-box">
+            <div className="prompt-empty-visual">
+              <PromptQuillCardIcon className="prompt-empty-svg" />
+            </div>
+            <h3>
+              {templates.length === 0 ? '还没有保存个人提示词' : '没有找到匹配的提示词'}
+            </h3>
+            <p>
+              {templates.length === 0
+                ? '把顺手的大纲要求、文风偏好或审稿标准存下来，之后每本书都能直接套用。'
+                : '可以切换上方的创作环节，或清空搜索条件再看看。'}
+            </p>
+            {templates.length === 0 && (
+              <div className="prompt-empty-stage-picks">
+                {PROMPT_STAGES.map(stage => (
+                  <button
+                    key={stage.key}
+                    type="button"
+                    className={`prompt-empty-stage-btn ${stage.toneClass}`}
+                    onClick={() => openCreateModal(stage.key)}
+                  >
+                    {stage.icon}
+                    <span>+ {stage.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              className="prompt-create-btn"
+              onClick={() => openCreateModal()}
+            >
+              {activeCategory !== 'all'
+                ? `新建「${getStageMeta(activeCategory).label}」提示词`
+                : '新建第一条提示词'}
+            </Button>
+          </div>
+        ) : (
+          <div className="prompt-grid">
+            {filteredTemplates.map(template => {
+              const stageMeta = getStageMeta(template.category)
+              const dateLabel = formatTemplateDate(template.updatedTime || template.createdTime)
+              return (
+                <article
+                  key={template.id}
+                  className={`prompt-card-note ${stageMeta.toneClass}`}
+                  onClick={() => openViewModal(template)}
+                >
+                  <div className="prompt-note-top">
+                    <div className="prompt-stage-group">
+                      <span className={`prompt-stage-tag ${stageMeta.toneClass}`}>
+                        <span className="prompt-stage-dot" aria-hidden="true" />
+                        <span>{stageMeta.label}</span>
+                      </span>
+                      <span className="prompt-stage-hint">{stageMeta.targetLabel}</span>
+                    </div>
+                    <div
+                      className="prompt-card-icon-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Tooltip title="查看正文">
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<EyeOutlined />}
+                          onClick={() => openViewModal(template)}
+                        />
+                      </Tooltip>
+                      <Tooltip title="复制一份">
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<CopyOutlined />}
+                          onClick={() => openDuplicateModal(template)}
+                        />
+                      </Tooltip>
+                      <Tooltip title="删除">
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={() => handleDeleteTemplate(template)}
+                        />
+                      </Tooltip>
+                    </div>
+                  </div>
+
+                  <div className="prompt-card-body">
+                    <h3 className="prompt-card-title" title={template.name}>{template.name}</h3>
+                    <p className={`prompt-card-description ${!template.description ? 'is-muted' : ''}`}>
+                      {template.description || '暂未填写适用说明，点击卡片可预览或修改完整提示词正文。'}
+                    </p>
+                  </div>
+
+                  <div className="prompt-card-footer" onClick={(e) => e.stopPropagation()}>
+                    <span className="prompt-card-date">
+                      <span>{dateLabel ? `${dateLabel} 更新` : '个人预设'}</span>
+                      {template.usageCount > 0 && (
+                        <span className="prompt-card-usage">· 已用 {template.usageCount} 次</span>
+                      )}
+                    </span>
+                    <div className="prompt-card-actions">
+                      <button
+                        type="button"
+                        className="prompt-link-btn"
+                        onClick={() => openEditModal(template)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="prompt-link-btn primary"
+                        onClick={() => openUseModal(template)}
+                      >
+                        <span>去使用</span>
+                        <ArrowRightIcon className="prompt-arrow-svg" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )}
       </div>
 
-      {/* 创建模板弹窗 */}
+      {/* 新建 / 编辑提示词弹窗 */}
       <Modal
-        title="创建提示词模板"
-        open={createModalVisible}
-        onCancel={() => {
-          setCreateModalVisible(false);
-          form.resetFields();
-        }}
-        onOk={handleCreate}
-        width={640}
-        okText="创建"
+        title={editingTemplate ? '编辑个人提示词' : '新建个人提示词'}
+        open={editModalVisible}
+        onCancel={() => setEditModalVisible(false)}
+        onOk={handleSaveTemplate}
+        okText={editingTemplate ? '保存修改' : '确认创建'}
         cancelText="取消"
+        confirmLoading={savingTemplate}
+        width={740}
         className="prompt-modal"
+        destroyOnClose
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 20 }}>
-          <Form.Item
-            name="name"
-            label="模板名称"
-            rules={[{ required: true, message: '请输入模板名称' }]}
-          >
-            <Input placeholder="例如：网文大神风格" />
-          </Form.Item>
+        <Spin spinning={detailLoading}>
+          <Form form={form} layout="vertical" initialValues={{ category: 'chapter' }}>
+            <Form.Item
+              name="category"
+              label="适用环节"
+              rules={[{ required: true, message: '请选择适用环节' }]}
+            >
+              <StageSelectorGrid />
+            </Form.Item>
 
-          <Form.Item
-            name="description"
-            label="模板描述"
-            rules={[{ required: true, message: '请输入模板描述' }]}
-          >
-            <Input placeholder="简要描述这个模板的特点和用途" />
-          </Form.Item>
+            <Form.Item
+              name="name"
+              label="提示词名称"
+              rules={[
+                { required: true, message: '请输入提示词名称' },
+                { max: 80, message: '名称不超过 80 个字' },
+              ]}
+            >
+              <Input placeholder={`例如：我的常用${activeStageMeta.label}`} />
+            </Form.Item>
 
-          <Form.Item
-            name="content"
-            label="提示词内容"
-            rules={[{ required: true, message: '请输入提示词内容' }]}
-          >
-            <TextArea
-              rows={10}
-              placeholder="输入完整的提示词内容..."
-            />
-          </Form.Item>
-        </Form>
+            <Form.Item
+              name="description"
+              label="适用说明（选填）"
+              rules={[{ max: 200, message: '说明不超过 200 个字' }]}
+            >
+              <Input placeholder="简短备注适合什么题材或场景" />
+            </Form.Item>
+
+            <Form.Item
+              name="content"
+              label="提示词正文"
+              rules={[{ required: true, message: '请输入提示词内容' }]}
+            >
+              <TextArea
+                autoSize={{ minRows: 8, maxRows: 16 }}
+                showCount
+                placeholder={activeStageMeta.placeholder}
+              />
+            </Form.Item>
+          </Form>
+        </Spin>
       </Modal>
 
-      {/* 查看模板详情弹窗 */}
+      {/* 查看详情弹窗 */}
       <Modal
         title={null}
         open={viewModalVisible}
-        onCancel={() => {
-          setViewModalVisible(false);
-          setIsEditing(false);
-        }}
-        width={640}
-        className="prompt-modal"
-        footer={selectedTemplate?.type === 'custom' ? (
-          isEditing ? [
-            <Button 
-              key="cancel"
-              onClick={() => {
-                setIsEditing(false);
-                editForm.setFieldsValue({
-                  name: selectedTemplate.name,
-                  description: selectedTemplate.description,
-                  content: selectedTemplate.content,
-                });
-              }}
-            >
-              取消
-            </Button>,
-            <Button 
-              key="save" 
-              type="primary"
-              onClick={handleEdit}
-            >
-              保存
-            </Button>,
-          ] : [
-            <Button 
-              key="favorite"
-              icon={selectedTemplate?.isFavorited ? <StarFilled /> : <StarOutlined />}
-              onClick={() => selectedTemplate && handleFavorite(selectedTemplate.id, selectedTemplate.isFavorited || false)}
-            >
-              {selectedTemplate?.isFavorited ? '取消收藏' : '收藏'}
-            </Button>,
-            <Button 
-              key="edit"
-              onClick={() => setIsEditing(true)}
-            >
-              编辑
-            </Button>,
-            <Button 
-              key="use" 
-              type="primary" 
-              className="prompt-use-btn"
-              onClick={() => {
-                setViewModalVisible(false);
-                selectedTemplate && handleUseTemplate(selectedTemplate);
-              }}
-            >
-              使用此模板
-            </Button>,
-          ]
-        ) : [
-          <Button 
-            key="favorite"
-            icon={selectedTemplate?.isFavorited ? <StarFilled /> : <StarOutlined />}
-            onClick={() => selectedTemplate && handleFavorite(selectedTemplate.id, selectedTemplate.isFavorited || false)}
-          >
-            {selectedTemplate?.isFavorited ? '取消收藏' : '收藏'}
-          </Button>,
-          <Button 
-            key="use" 
-            type="primary" 
-            className="prompt-use-btn"
-            onClick={() => {
-              setViewModalVisible(false);
-              selectedTemplate && handleUseTemplate(selectedTemplate);
-            }}
-          >
-            使用此模板
-          </Button>,
-        ]}
-      >
-        {selectedTemplate && (
-          <div className="prompt-detail-card">
-            <div className={`prompt-detail-badge ${selectedTemplate.type}`}>
-              {selectedTemplate.type === 'official' ? '🏆 官方模板' : '✨ 自定义模板'}
-            </div>
-            
-            {/* 自定义模板：显示内容并支持编辑 */}
-            {selectedTemplate.type === 'custom' ? (
-              isEditing ? (
-                <Form form={editForm} layout="vertical" style={{ marginTop: 16 }}>
-                  <Form.Item
-                    name="name"
-                    label="模板名称"
-                    rules={[{ required: true, message: '请输入模板名称' }]}
-                  >
-                    <Input placeholder="例如：网文大神风格" />
-                  </Form.Item>
-                  <Form.Item
-                    name="description"
-                    label="模板描述"
-                    rules={[{ required: true, message: '请输入模板描述' }]}
-                  >
-                    <Input placeholder="简要描述这个模板的特点和用途" />
-                  </Form.Item>
-                  <Form.Item
-                    name="content"
-                    label="提示词内容"
-                    rules={[{ required: true, message: '请输入提示词内容' }]}
-                  >
-                    <TextArea
-                      rows={12}
-                      placeholder="输入完整的提示词内容..."
-                    />
-                  </Form.Item>
-                </Form>
-              ) : (
-                <>
-                  <h2 className="prompt-detail-title">{selectedTemplate.name}</h2>
-                  <div className="prompt-detail-section">
-                    <div className="prompt-detail-section-title">📝 简介</div>
-                    <div className="prompt-detail-description">
-                      {selectedTemplate.description || '暂无简介'}
-                    </div>
-                  </div>
-                  <div className="prompt-detail-section">
-                    <div className="prompt-detail-section-title">📝 提示词内容</div>
-                    <div className="prompt-detail-content">
-                      <pre style={{ 
-                        whiteSpace: 'pre-wrap', 
-                        wordBreak: 'break-word',
-                        background: '#f8fafc',
-                        padding: '16px',
-                        borderRadius: '8px',
-                        fontSize: '13px',
-                        lineHeight: '1.6',
-                        maxHeight: '300px',
-                        overflow: 'auto'
-                      }}>
-                        {selectedTemplate.content || '暂无内容'}
-                      </pre>
-                    </div>
-                  </div>
-                </>
-              )
-            ) : (
-              /* 官方模板：显示提示信息 */
-              <>
-                <h2 className="prompt-detail-title">{selectedTemplate.name}</h2>
-                <div className="prompt-detail-section">
-                  <div className="prompt-detail-section-title">📝 简介</div>
-                  <div className="prompt-detail-description">
-                    {selectedTemplate.description || '暂无简介'}
-                  </div>
-                </div>
-                <div className="prompt-detail-tip">
-                  <span className="prompt-detail-tip-icon">💡</span>
-                  <div className="prompt-detail-tip-content">
-                    <div className="prompt-detail-tip-title">提示</div>
-                    <div className="prompt-detail-tip-text">
-                      提示词核心内容为核心资产，仅在使用时应用于AI写作，不对外展示。
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </Modal>
-
-      {/* 选择书籍弹窗 */}
-      <Modal
-        title="选择要绑定的书籍"
-        open={novelSelectVisible}
-        onCancel={() => {
-          setNovelSelectVisible(false);
-          setSelectedNovelId(null);
-        }}
-        onOk={handleBindTemplate}
-        width={560}
-        okText="确认"
-        cancelText="取消"
-        okButtonProps={{ disabled: !selectedNovelId }}
-        className="prompt-modal"
-      >
-        {selectedTemplate && (
-          <div style={{ marginTop: 16 }}>
-            <div style={{ 
-              padding: '14px 18px', 
-              background: 'linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%)',
-              borderRadius: '12px',
-              marginBottom: 20,
-              fontSize: '14px',
-              color: '#1d4ed8',
-              fontWeight: 500
-            }}>
-              即将使用模板：{selectedTemplate.name}
-            </div>
-            
-            {availableNovels.length === 0 ? (
-              <Empty 
-                description="暂无符合条件的书籍" 
-                style={{ padding: '40px 0' }}
+        onCancel={() => setViewModalVisible(false)}
+        footer={
+          viewingTemplate ? (
+            <div className="prompt-view-footer">
+              <Button
+                icon={copiedInModal ? <CheckOutlined /> : <CopyOutlined />}
+                onClick={() => handleCopyText(viewingTemplate.content)}
+                disabled={!viewingTemplate.content}
               >
-                <p style={{ color: '#64748b', fontSize: '14px', marginTop: 8 }}>
-                  书籍需要满足：已生成大纲、卷大纲，且处于写作状态
-                </p>
-              </Empty>
-            ) : (
-              <div>
-                <div style={{ marginBottom: 12, fontSize: '14px', color: '#64748b' }}>
-                  选择书籍（{availableNovels.length} 本可用）
+                {copiedInModal ? '已复制' : '复制正文'}
+              </Button>
+              <Button
+                onClick={() => {
+                  const target = viewingTemplate
+                  setViewModalVisible(false)
+                  openDuplicateModal(target)
+                }}
+              >
+                复制新建
+              </Button>
+              <Button
+                icon={<EditOutlined />}
+                onClick={() => {
+                  const target = viewingTemplate
+                  setViewModalVisible(false)
+                  openEditModal(target)
+                }}
+              >
+                编辑
+              </Button>
+              <Button
+                type="primary"
+                onClick={() => {
+                  const target = viewingTemplate
+                  setViewModalVisible(false)
+                  openUseModal(target)
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  去使用
+                  <ArrowRightIcon style={{ width: 14, height: 14 }} />
+                </span>
+              </Button>
+            </div>
+          ) : null
+        }
+        width={720}
+        className="prompt-modal"
+      >
+        <Spin spinning={viewLoading}>
+          {viewingTemplate && (() => {
+            const stageMeta = getStageMeta(viewingTemplate.category)
+            const dateLabel = formatTemplateDate(viewingTemplate.updatedTime || viewingTemplate.createdTime)
+            return (
+              <div className="prompt-detail-card">
+                <div className="prompt-detail-meta-row">
+                  <span className={`prompt-detail-badge ${stageMeta.toneClass}`}>
+                    <span className="prompt-stage-tag-icon">{stageMeta.icon}</span>
+                    <span>{stageMeta.label}</span>
+                  </span>
+                  {dateLabel && <span className="prompt-detail-date">更新于 {dateLabel}</span>}
                 </div>
-                <div style={{ maxHeight: 320, overflowY: 'auto' }}>
-                  {availableNovels.map((novel: any) => (
-                    <div
-                      key={novel.id}
-                      className={`novel-select-card ${selectedNovelId === novel.id ? 'selected' : ''}`}
-                      onClick={() => setSelectedNovelId(novel.id)}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div>
-                          <div className="novel-select-card-title">{novel.title}</div>
-                          <div className="novel-select-card-meta">{novel.genre} · {novel.status}</div>
-                        </div>
-                        {selectedNovelId === novel.id && (
-                          <div className="novel-select-check">
-                            <CheckOutlined />
-                          </div>
-                        )}
-                      </div>
+
+                <h2 className="prompt-detail-title">{viewingTemplate.name}</h2>
+
+                {viewingTemplate.description && (
+                  <div className="prompt-detail-section">
+                    <div className="prompt-detail-section-title">适用说明</div>
+                    <div className="prompt-detail-description">
+                      {viewingTemplate.description}
                     </div>
-                  ))}
+                  </div>
+                )}
+
+                <div className="prompt-detail-section">
+                  <div className="prompt-detail-section-title">提示词正文</div>
+                  <div className="prompt-detail-content-box">
+                    {viewingTemplate.content || '暂无正文内容'}
+                  </div>
+                </div>
+
+                <div className="prompt-detail-tip">
+                  <div className="prompt-detail-tip-content">
+                    <div className="prompt-detail-tip-title">选用位置</div>
+                    <div className="prompt-detail-tip-text">
+                      {stageMeta.applyHint(viewingTemplate.name)}
+                    </div>
+                  </div>
                 </div>
               </div>
-            )}
+            )
+          })()}
+        </Spin>
+      </Modal>
+
+      {/* 选择作品弹窗 */}
+      <Modal
+        title="选择要应用的作品"
+        open={novelSelectVisible}
+        onCancel={() => setNovelSelectVisible(false)}
+        onOk={handleConfirmUseNovel}
+        okText="前往创作"
+        cancelText="取消"
+        width={540}
+        className="prompt-modal"
+      >
+        {applyingTemplate && (
+          <div className="prompt-apply-hint">
+            {getStageMeta(applyingTemplate.category).applyHint(applyingTemplate.name)}
           </div>
         )}
+        <Spin spinning={novelsLoading}>
+          {novels.length === 0 ? (
+            <Empty description="暂无作品，请先在首页创建一本小说">
+              <Button type="primary" onClick={() => navigate('/')}>
+                前往首页
+              </Button>
+            </Empty>
+          ) : (
+            <div className="novel-select-list">
+              {novels.map((novel) => {
+                const selected = selectedNovelId === novel.id
+                return (
+                  <div
+                    key={novel.id}
+                    className={`novel-select-card ${selected ? 'selected' : ''}`}
+                    onClick={() => setSelectedNovelId(novel.id)}
+                  >
+                    <div className="novel-select-row">
+                      <div>
+                        <div className="novel-select-card-title">{novel.title}</div>
+                        <div className="novel-select-card-meta">
+                          {novel.genre || '未分类'} · {novel.chapterCount || 0} 章 · {(novel.wordCount || 0).toLocaleString()} 字
+                        </div>
+                      </div>
+                      {selected && (
+                        <div className="novel-select-check">
+                          <CheckOutlined />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </Spin>
       </Modal>
     </div>
-  );
-};
+  )
+}
 
-export default PromptLibraryPage;
+interface StageSelectorGridProps {
+  value?: string
+  onChange?: (val: string) => void
+}
+
+const StageSelectorGrid: React.FC<StageSelectorGridProps> = ({ value, onChange }) => {
+  const normalized = normalizeStageCategory(value)
+  return (
+    <div className="stage-selector-grid">
+      {PROMPT_STAGES.map((stage) => {
+        const selected = normalized === stage.key
+        return (
+          <button
+            key={stage.key}
+            type="button"
+            className={`stage-selector-item ${stage.toneClass} ${selected ? 'selected' : ''}`}
+            onClick={() => onChange?.(stage.key)}
+          >
+            <span className="stage-selector-head">
+              <span className="stage-selector-icon">{stage.icon}</span>
+              <span className="stage-selector-title">{stage.label}</span>
+            </span>
+            <span className="stage-selector-hint">{stage.shortHint}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export default PromptLibraryPage

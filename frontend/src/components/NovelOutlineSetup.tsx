@@ -18,16 +18,19 @@ export type OutlineGenerationInput = {
   basicIdea: string
   targetChapters: number
   wordsPerChapter: number
+  plannedVolumeCount?: number
   regenerationRequirement?: string
   regenerationMode?: 'fresh' | 'refine'
 }
 
 interface Props {
   novelId: number
+  importedNovel?: boolean
   model?: string
   initialIdea?: string
   defaultTargetChapters?: number
   defaultWordsPerChapter?: number
+  defaultPlannedVolumeCount?: number
   outlineContent?: string
   outlineGenerating?: boolean
   outlineConfirmed?: boolean
@@ -60,10 +63,12 @@ const normalizeMarkdown = (content: string) => {
 
 export default function NovelOutlineSetup({
   novelId,
+  importedNovel = false,
   model,
   initialIdea = '',
   defaultTargetChapters = 300,
   defaultWordsPerChapter = 2000,
+  defaultPlannedVolumeCount = 3,
   outlineContent = '',
   outlineGenerating = false,
   outlineConfirmed = false,
@@ -89,6 +94,7 @@ export default function NovelOutlineSetup({
   const [idea, setIdea] = useState(initialIdea)
   const [targetChapters, setTargetChapters] = useState(defaultTargetChapters)
   const [wordsPerChapter, setWordsPerChapter] = useState(defaultWordsPerChapter)
+  const [plannedVolumeCount, setPlannedVolumeCount] = useState(defaultPlannedVolumeCount)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [outlineRequirement, setOutlineRequirement] = useState('')
@@ -113,11 +119,14 @@ export default function NovelOutlineSetup({
   const foundationLoadVersionRef = useRef(0)
 
   useEffect(() => {
-    if (!outlineContent.trim()) setIdea(initialIdea)
-  }, [initialIdea, outlineContent])
+    // The saved idea can arrive together with an existing draft after refresh.
+    // Restore it even when outline content is already present.
+    setIdea(initialIdea)
+  }, [initialIdea])
 
   useEffect(() => { setTargetChapters(defaultTargetChapters) }, [defaultTargetChapters])
   useEffect(() => { setWordsPerChapter(defaultWordsPerChapter) }, [defaultWordsPerChapter])
+  useEffect(() => { setPlannedVolumeCount(defaultPlannedVolumeCount) }, [defaultPlannedVolumeCount])
 
   useEffect(() => {
     if (outlineConfirmed && (blueprintGenerating || blueprintContent.trim() || blueprintConfirmed)) {
@@ -194,7 +203,7 @@ export default function NovelOutlineSetup({
 
   const startOutlineGeneration = (mode: 'fresh' | 'refine' = 'fresh', continueAll = false) => {
     const basicIdea = idea.trim()
-    if (!basicIdea) return
+    if (!basicIdea && !importedNovel) return
     if (basicIdea.length > 20000) {
       message.error('核心构思字数不能超过20000字')
       return
@@ -205,6 +214,7 @@ export default function NovelOutlineSetup({
       basicIdea,
       targetChapters: Math.max(1, targetChapters || defaultTargetChapters),
       wordsPerChapter: Math.max(1, wordsPerChapter || defaultWordsPerChapter),
+      plannedVolumeCount: Math.min(targetChapters, Math.max(1, plannedVolumeCount || defaultPlannedVolumeCount)),
       regenerationRequirement: outlineRequirement.trim() || undefined,
       regenerationMode: mode,
     })
@@ -401,7 +411,7 @@ export default function NovelOutlineSetup({
   const generateAll = async () => {
     if (isBusy) return
     if (!outlineReady) {
-      if (!idea.trim()) {
+      if (!importedNovel && !idea.trim()) {
         message.warning('请先填写创作构思')
         return
       }
@@ -480,8 +490,8 @@ export default function NovelOutlineSetup({
           </div>
           <div className="foundation-paper-inline-actions">
             <button type="button" onClick={() => { setDraft(outlineContent); setEditing(true) }} disabled={isBusy}><EditOutlined />编辑大纲</button>
-            <button type="button" onClick={() => startOutlineGeneration('fresh')} disabled={isBusy || !idea.trim()}><ReloadOutlined spin={outlineGenerating} />全新重生成</button>
-            <button className="primary" type="button" onClick={() => startOutlineGeneration('refine')} disabled={isBusy || !idea.trim() || !outlineRequirement.trim()}><EditOutlined />基于当前大纲调整</button>
+            <button type="button" onClick={() => startOutlineGeneration('fresh')} disabled={isBusy || (!importedNovel && !idea.trim())}><ReloadOutlined spin={outlineGenerating} />全新重生成</button>
+            <button className="primary" type="button" onClick={() => startOutlineGeneration('refine')} disabled={isBusy || (!importedNovel && !idea.trim()) || !outlineRequirement.trim()}><EditOutlined />基于当前大纲调整</button>
             {!outlineProgressReady && <button className="primary foundation-paper-sequence-button" type="button" onClick={() => void confirmOutlineAndContinue()} disabled={isBusy}><CheckOutlined />确认大纲并继续生成</button>}
           </div>
           </>}
@@ -492,12 +502,12 @@ export default function NovelOutlineSetup({
     return <div className="foundation-paper-empty">
       <div className="foundation-paper-generator foundation-paper-outline-generator">
         <div className="foundation-paper-generator-icon"><BookOutlined /></div>
-        <h2>{outlineGenerating ? '正在生成大纲' : '从构思开始规划全书'}</h2>
-        <p>{outlineGenerating ? 'AI 正在梳理主线、人物、世界规则与卷级推进。' : '填写核心构思后，生成可用于后续卷蓝图和正文写作的全书大纲。'}</p>
+        <h2>{outlineGenerating ? '正在生成大纲' : importedNovel ? '根据已导入正文规划续写' : '从构思开始规划全书'}</h2>
+        <p>{outlineGenerating ? 'AI 正在梳理主线、人物、世界规则与卷级推进。' : importedNovel ? '结合已导入正文、已有大纲和世界观生成续写规划，可选填续写要求。' : '填写核心构思后，生成可用于后续卷蓝图和正文写作的全书大纲。'}</p>
         <TextArea
           value={idea}
           onChange={(event) => setIdea(event.target.value)}
-          placeholder="描述题材、主角、核心冲突、故事钩子或想写的内容"
+          placeholder={importedNovel ? '续写要求（选填），例如希望发展的剧情方向' : '描述题材、主角、核心冲突、故事钩子或想写的内容'}
           autoSize={{ minRows: 5, maxRows: 9 }}
           disabled={outlineGenerating}
           showCount={{
@@ -511,9 +521,10 @@ export default function NovelOutlineSetup({
         />
         <div className="foundation-paper-outline-fields">
           <label><span>预计总章数</span><InputNumber value={targetChapters} onChange={(value) => setTargetChapters(Number(value) || defaultTargetChapters)} min={1} max={5000} disabled={outlineGenerating} addonAfter="章" /></label>
+          <label><span>计划卷数</span><InputNumber value={plannedVolumeCount} onChange={value => setPlannedVolumeCount(Number(value) || defaultPlannedVolumeCount)} min={1} max={targetChapters} precision={0} disabled={outlineGenerating} addonAfter="卷" /></label>
           <label><span>单章平均字数</span><InputNumber value={wordsPerChapter} onChange={(value) => setWordsPerChapter(Number(value) || defaultWordsPerChapter)} min={500} max={20000} disabled={outlineGenerating} addonAfter="字" /></label>
         </div>
-        <button className="foundation-paper-generate foundation-paper-sequence-button" type="button" disabled={outlineGenerating || !idea.trim() || idea.length > 20000} onClick={() => startOutlineGeneration('fresh')}><PlayCircleFilled />{outlineGenerating ? '正在生成...' : '生成大纲'}</button>
+        <button className="foundation-paper-generate foundation-paper-sequence-button" type="button" disabled={outlineGenerating || (!importedNovel && !idea.trim()) || idea.length > 20000} onClick={() => startOutlineGeneration('fresh')}><PlayCircleFilled />{outlineGenerating ? '正在生成...' : '生成大纲'}</button>
       </div>
     </div>
   }
@@ -610,7 +621,7 @@ export default function NovelOutlineSetup({
 
   const activeTitle = activeStage === 'outline' ? '全书大纲' : activeStage === 'highlights' ? '看点预测' : activeStage === 'characters' ? '角色档案' : `第${blueprintVolumeNumber}卷蓝图`
   const activeDescription = activeStage === 'outline'
-    ? (activeStageIsHistory ? '已完成，仅供查看' : outlineGenerating ? '正在生成完整大纲' : outlineReady ? '已生成，可编辑、确认或重新生成' : '填写构思后生成大纲')
+    ? (activeStageIsHistory ? '已完成，仅供查看' : outlineGenerating ? '正在生成完整大纲' : outlineReady ? '已生成，可编辑、确认或重新生成' : importedNovel ? '根据已导入正文生成续写大纲' : '填写构思后生成大纲')
     : activeStage === 'highlights'
       ? (activeStageIsHistory ? '已完成，仅供查看' : highlightsGenerating ? '正在生成看点预测' : highlightsReady ? '已生成，可查看或重新生成' : '确认全书大纲后生成')
       : activeStage === 'characters'
@@ -625,8 +636,8 @@ export default function NovelOutlineSetup({
       </div>
       <div className="foundation-paper-top-actions">
         <button className="foundation-paper-button foundation-paper-settings-button" type="button" aria-label="创作设置" title="创作设置" onClick={onOpenSettings}><SettingOutlined /></button>
-        {!outlineReady && <button className="foundation-paper-button foundation-paper-button--primary foundation-paper-sequence-button" type="button" disabled={isBusy || !idea.trim()} onClick={() => startOutlineGeneration('fresh')}><ReloadOutlined spin={outlineGenerating} />生成大纲</button>}
-        <button className="foundation-paper-button foundation-paper-button--primary foundation-paper-sequence-button" type="button" disabled={isBusy || (!outlineReady && !idea.trim())} onClick={() => void generateAll()}><ThunderboltOutlined />{generatingAll || generateAllAfterOutline ? '正在生成...' : '一键生成'}</button>
+        {!outlineReady && <button className="foundation-paper-button foundation-paper-button--primary foundation-paper-sequence-button" type="button" disabled={isBusy || (!importedNovel && !idea.trim())} onClick={() => startOutlineGeneration('fresh')}><ReloadOutlined spin={outlineGenerating} />生成大纲</button>}
+        <button className="foundation-paper-button foundation-paper-button--primary foundation-paper-sequence-button" type="button" disabled={isBusy || (!outlineReady && !importedNovel && !idea.trim())} onClick={() => void generateAll()}><ThunderboltOutlined />{generatingAll || generateAllAfterOutline ? '正在生成...' : '一键生成'}</button>
         <button className="foundation-paper-button foundation-paper-start-button" type="button" disabled={!blueprintConfirmed || blueprintGenerating} onClick={onStartWriting}>{blueprintConfirmed ? '开始创作' : '完成四步后开始创作'}</button>
       </div>
     </header>

@@ -57,6 +57,10 @@ const handleEvents = (
   let completed = false
 
   for (const event of events) {
+    if (event.data === '[DONE]' || event.event === 'done') {
+      completed = true
+      continue
+    }
     switch (event.event) {
       case 'message':
       case 'chunk':
@@ -128,6 +132,7 @@ export const streamChapterContinuation = async (
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
+  let completed = false
 
   try {
     while (true) {
@@ -137,13 +142,14 @@ export const streamChapterContinuation = async (
       buffer += decoder.decode(value, { stream: true })
       const parsed = extractSseEvents(buffer)
       buffer = parsed.remaining
-      handleEvents(parsed.events, handlers)
+      completed = handleEvents(parsed.events, handlers) || completed
     }
 
     buffer += decoder.decode()
     if (buffer.trim()) {
-      handleEvents(extractSseEvents(`${buffer}\n\n`).events, handlers)
+      completed = handleEvents(extractSseEvents(`${buffer}\n\n`).events, handlers) || completed
     }
+    if (!completed) throw new Error('续写连接已中断，已有内容已保留，请检查后使用或重试')
   } finally {
     // 关闭底层连接，避免连接泄漏（对已完成的流是 no-op）
     try {
@@ -151,6 +157,7 @@ export const streamChapterContinuation = async (
     } catch {
       // Ignore a reader that was already closed by an aborted request.
     }
+    reader.releaseLock()
   }
 }
 

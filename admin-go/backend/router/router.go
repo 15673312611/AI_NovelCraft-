@@ -10,7 +10,8 @@ import (
 )
 
 func Setup(db *gorm.DB, jwtExpMs int64) *gin.Engine {
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.Recovery())
 	r.Use(middleware.CORS())
 
 	registerRouteSet(r, "/admin", db, jwtExpMs)
@@ -34,6 +35,7 @@ func registerRouteSet(r *gin.Engine, prefix string, db *gorm.DB, jwtExpMs int64)
 	generatorH := handler.NewGeneratorHandler(db)
 	agentSkillH := handler.NewAgentSkillHandler(db)
 	sysH := handler.NewSystemConfigHandler(db)
+	errorLogH := handler.NewErrorLogHandler(db)
 	qimaoH := handler.NewQimaoHandler(db)
 	notificationH := handler.NewNotificationHandler(db)
 
@@ -46,6 +48,9 @@ func registerRouteSet(r *gin.Engine, prefix string, db *gorm.DB, jwtExpMs int64)
 
 	api := root.Group("/", middleware.Auth(db), middleware.OperationLogger(db))
 	{
+		api.GET("/error-logs", errorLogH.List)
+		api.GET("/error-logs/stats", errorLogH.Stats)
+		api.GET("/error-logs/:id", errorLogH.Get)
 		dash := api.Group("/dashboard")
 		{
 			dash.GET("/stats", dashH.Stats)

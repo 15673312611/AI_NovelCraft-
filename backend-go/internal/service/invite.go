@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +28,9 @@ func NewInviteService(db *gorm.DB, schema *store.SchemaInspector) *InviteService
 }
 
 // EnsureInviteSchema 创建邀请相关表并补齐 users 表的邀请列（幂等）。
-func (s *InviteService) EnsureInviteSchema() {
+func (s *InviteService) EnsureInviteSchema() error {
 	if s == nil || s.db == nil {
-		return
+		return errors.New("邀请服务未初始化")
 	}
 	ddls := []string{
 		`CREATE TABLE IF NOT EXISTS invite_relations (
@@ -56,21 +56,58 @@ func (s *InviteService) EnsureInviteSchema() {
 			invitee_bonus_credits DECIMAL(12,4) NOT NULL DEFAULT 0,
 			order_no VARCHAR(64) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			UNIQUE KEY uk_invite_rewards_order (order_no, reward_type, inviter_id),
-			UNIQUE KEY uk_invite_rewards_register (invitee_id, reward_type),
+			UNIQUE KEY uk_invite_rewards_event (invitee_id, reward_type, order_no),
 			KEY idx_invite_rewards_inviter (inviter_id, created_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	}
 	for _, ddl := range ddls {
 		if err := s.db.Exec(ddl).Error; err != nil {
-			log.Printf("ensure invite schema: %v", err)
+			return fmt.Errorf("ensure invite schema: %w", err)
 		}
 	}
-	ensureInviteColumn(s.db, "users", "invite_code", `ALTER TABLE users ADD COLUMN invite_code VARCHAR(16) NULL AFTER login_type`)
-	ensureInviteColumn(s.db, "users", "invited_by", `ALTER TABLE users ADD COLUMN invited_by BIGINT NULL AFTER invite_code`)
-	ensureInviteColumn(s.db, "users", "invited_at", `ALTER TABLE users ADD COLUMN invited_at DATETIME NULL AFTER invited_by`)
-	ensureInviteIndex(s.db, "users", "uk_users_invite_code", `ALTER TABLE users ADD UNIQUE KEY uk_users_invite_code (invite_code)`)
-	ensureInviteIndex(s.db, "users", "idx_users_invited_by", `ALTER TABLE users ADD KEY idx_users_invited_by (invited_by)`)
+	for column, definition := range map[string]string{"invite_code": "VARCHAR(16) NULL", "invited_by": "BIGINT NULL", "invited_at": "DATETIME NULL"} {
+		if err := ensureInviteColumn(s.db, "users", column, "ALTER TABLE users ADD COLUMN "+column+" "+definition); err != nil {
+			return err
+		}
+	}
+	if err := ensureInviteIndex(s.db, "users", "uk_users_invite_code", `ALTER TABLE users ADD UNIQUE KEY uk_users_invite_code (invite_code)`); err != nil {
+		return err
+	}
+	if err := ensureInviteIndex(s.db, "users", "idx_users_invited_by", `ALTER TABLE users ADD KEY idx_users_invited_by (invited_by)`); err != nil {
+		return err
+	}
+	// One registration per invitee; every paid order is a separate reward event.
+	if err := ensureInviteIndex(s.db, "invite_rewards", "uk_invite_rewards_event", `ALTER TABLE invite_rewards ADD UNIQUE KEY uk_invite_rewards_event (invitee_id, reward_type, order_no)`); err != nil {
+		return err
+	}
+	for _, index := range []string{"uk_invite_rewards_order", "uk_invite_rewards_register"} {
+		if s.db.Migrator().HasIndex("invite_rewards", index) {
+			if err := s.db.Migrator().DropIndex("invite_rewards", index); err != nil {
+				return err
+			}
+		}
+	}
+	for column, definition := range map[string]string{
+		"reward_asset":   "VARCHAR(16) NOT NULL DEFAULT 'CREDITS'",
+		"cash_amount":    "DECIMAL(14,2) NOT NULL DEFAULT 0",
+		"basis_credits":  "DECIMAL(12,4) NOT NULL DEFAULT 0",
+		"reward_percent": "DECIMAL(7,4) NOT NULL DEFAULT 0",
+	} {
+		if err := ensureInviteColumn(s.db, "invite_rewards", column, "ALTER TABLE invite_rewards ADD COLUMN "+column+" "+definition); err != nil {
+			return err
+		}
+	}
+	for key, value := range map[string]string{
+		"invite_enabled": "true", "invite_reward_mode": "BOTH",
+		"invite_register_inviter_credits": "100000", "invite_register_invitee_credits": "0",
+		"invite_recharge_rebate_percent": "10", "invite_recharge_invitee_bonus_percent": "0",
+		"invite_block_same_ip": "true", "invite_block_same_device": "true",
+		"invite_require_invitee_verified": "true", "invite_max_bind_per_ip_per_day": "2",
+	} {
+		if err := s.db.Exec(`INSERT IGNORE INTO system_ai_config (config_key, config_value) VALUES (?, ?)`, key, value).Error; err != nil {
+			return err
+		}
+	}
 	if s.schema != nil {
 		for _, column := range []string{"invite_code", "invited_by", "invited_at"} {
 			s.schema.MarkColumnExists("users", column)
@@ -78,38 +115,35 @@ func (s *InviteService) EnsureInviteSchema() {
 		s.schema.MarkTableExists("invite_relations")
 		s.schema.MarkTableExists("invite_rewards")
 	}
+	return nil
 }
 
-func ensureInviteColumn(db *gorm.DB, tableName, columnName, alterSQL string) {
+func ensureInviteColumn(db *gorm.DB, tableName, columnName, alterSQL string) error {
 	var count int64
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
 		tableName, columnName,
 	).Scan(&count).Error; err != nil {
-		return
+		return err
 	}
 	if count > 0 {
-		return
+		return nil
 	}
-	if err := db.Exec(alterSQL).Error; err != nil {
-		log.Printf("ensure invite column %s.%s: %v", tableName, columnName, err)
-	}
+	return db.Exec(alterSQL).Error
 }
 
-func ensureInviteIndex(db *gorm.DB, tableName, indexName, alterSQL string) {
+func ensureInviteIndex(db *gorm.DB, tableName, indexName, alterSQL string) error {
 	var count int64
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?`,
 		tableName, indexName,
 	).Scan(&count).Error; err != nil {
-		return
+		return err
 	}
 	if count > 0 {
-		return
+		return nil
 	}
-	if err := db.Exec(alterSQL).Error; err != nil {
-		log.Printf("ensure invite index %s.%s: %v", tableName, indexName, err)
-	}
+	return db.Exec(alterSQL).Error
 }
 
 // SystemConfig 读取 system_ai_config 配置（邀请模块独立副本，避免依赖其他服务的实例）。
@@ -130,8 +164,8 @@ func (s *InviteService) configFloat(key string, fallback float64) float64 {
 	if value == "" {
 		return fallback
 	}
-	parsed := 0.0
-	if _, err := fmt.Sscanf(value, "%g", &parsed); err != nil {
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 {
 		return fallback
 	}
 	return parsed
@@ -142,8 +176,8 @@ func (s *InviteService) configInt(key string, fallback int) int {
 	if value == "" {
 		return fallback
 	}
-	parsed := 0
-	if _, err := fmt.Sscanf(value, "%d", &parsed); err != nil {
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 0 {
 		return fallback
 	}
 	return parsed
@@ -158,16 +192,16 @@ func (s *InviteService) configBool(key string, fallback bool) bool {
 }
 
 func (s *InviteService) enabled() bool {
-	return s.configBool("invite_enabled", false)
+	return s.configBool("invite_enabled", true)
 }
 
 func (s *InviteService) rewardMode() string {
-	mode := strings.ToUpper(strings.TrimSpace(s.SystemConfig("invite_reward_mode", "RECHARGE_ONLY")))
+	mode := strings.ToUpper(strings.TrimSpace(s.SystemConfig("invite_reward_mode", "BOTH")))
 	switch mode {
 	case "REGISTER_ONLY", "RECHARGE_ONLY", "BOTH":
 		return mode
 	}
-	return "RECHARGE_ONLY"
+	return "BOTH"
 }
 
 // GetOrCreateInviteCode 返回用户邀请码，没有则生成（幂等）。
@@ -218,30 +252,30 @@ func generateInviteCode() (string, error) {
 }
 
 type inviteRules struct {
-	Enabled                 bool
-	Mode                    string
-	RegisterInviterCredits  float64
-	RegisterInviteeCredits  float64
-	RebatePercent           float64
-	InviteeBonusPercent     float64
-	RechargeMinAmount       float64
-	RebateMaxPerOrder       float64
-	MaxRewardedInvitees     int
-	DailyRewardCap          float64
-	BlockSameIP             bool
-	BlockSameDevice         bool
-	RequireInviteeVerified  bool
-	MaxBindPerIPPerDay      int
+	Enabled                bool
+	Mode                   string
+	RegisterInviterCredits float64
+	RegisterInviteeCredits float64
+	RebatePercent          float64
+	InviteeBonusPercent    float64
+	RechargeMinAmount      float64
+	RebateMaxPerOrder      float64
+	MaxRewardedInvitees    int
+	DailyRewardCap         float64
+	BlockSameIP            bool
+	BlockSameDevice        bool
+	RequireInviteeVerified bool
+	MaxBindPerIPPerDay     int
 }
 
 func (s *InviteService) rules() inviteRules {
 	return inviteRules{
 		Enabled:                s.enabled(),
 		Mode:                   s.rewardMode(),
-		RegisterInviterCredits: s.configFloat("invite_register_inviter_credits", 0),
+		RegisterInviterCredits: s.configFloat("invite_register_inviter_credits", 100000),
 		RegisterInviteeCredits: s.configFloat("invite_register_invitee_credits", 0),
-		RebatePercent:          s.configFloat("invite_recharge_rebate_percent", 0),
-		InviteeBonusPercent:    s.configFloat("invite_recharge_invitee_bonus_percent", 0),
+		RebatePercent:          math.Min(s.configFloat("invite_recharge_rebate_percent", 10), 100),
+		InviteeBonusPercent:    math.Min(s.configFloat("invite_recharge_invitee_bonus_percent", 0), 100),
 		RechargeMinAmount:      s.configFloat("invite_recharge_min_amount", 0),
 		RebateMaxPerOrder:      s.configFloat("invite_rebate_max_per_order", 0),
 		MaxRewardedInvitees:    s.configInt("invite_max_rewarded_invitees", 0),
@@ -265,6 +299,10 @@ func (s *InviteService) InviteRuleSummary() map[string]any {
 		"inviteeBonusPercent":    rules.InviteeBonusPercent,
 		"rechargeMinAmount":      rules.RechargeMinAmount,
 		"rebateMaxPerOrder":      rules.RebateMaxPerOrder,
+		"dailyRewardCap":         rules.DailyRewardCap,
+		"maxRewardedInvitees":    rules.MaxRewardedInvitees,
+		"rewardAsset":            "CREDITS",
+		"cashbackEnabled":        false,
 	}
 }
 
@@ -285,19 +323,19 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 	if code == "" {
 		return nil
 	}
-	rules := s.rules()
+	rules := (&InviteService{db: tx, schema: s.schema}).rules()
 	if !rules.Enabled {
 		return nil
 	}
 
 	var inviter struct {
-		ID             int64
-		Email          string
-		Status         string
-		EmailVerified  bool
-		CreatedAt      time.Time
+		ID            int64
+		Email         string
+		Status        string
+		EmailVerified bool
+		CreatedAt     time.Time
 	}
-	if err := tx.Raw(`SELECT id, email, status, email_verified, created_at FROM users WHERE UPPER(invite_code) = ? LIMIT 1`, code).Scan(&inviter).Error; err != nil {
+	if err := tx.Raw(`SELECT id, email, status, email_verified, created_at FROM users WHERE invite_code = ? LIMIT 1 FOR UPDATE`, code).Scan(&inviter).Error; err != nil {
 		return err
 	}
 	if inviter.ID == 0 {
@@ -306,7 +344,7 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 	if inviter.ID == inviteeID {
 		return errors.New("不能使用自己的邀请码")
 	}
-	if strings.EqualFold(strings.TrimSpace(inviter.Status), "BANNED") || strings.EqualFold(strings.TrimSpace(inviter.Status), "SUSPENDED") {
+	if !strings.EqualFold(strings.TrimSpace(inviter.Status), "ACTIVE") {
 		return errors.New("邀请码不可用")
 	}
 	if strings.EqualFold(strings.TrimSpace(inviteeEmail), strings.TrimSpace(inviter.Email)) {
@@ -352,7 +390,9 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 	// 同 IP 24h 被邀请绑定次数上限
 	if identity.IP != "" && rules.MaxBindPerIPPerDay > 0 {
 		var count int64
-		_ = tx.Raw(`SELECT COUNT(*) FROM invite_relations WHERE invitee_ip = ? AND created_at > ?`, identity.IP, time.Now().Add(-24*time.Hour)).Scan(&count).Error
+		if err := tx.Raw(`SELECT COUNT(*) FROM invite_relations WHERE invitee_ip = ? AND created_at > ?`, identity.IP, time.Now().Add(-24*time.Hour)).Scan(&count).Error; err != nil {
+			return err
+		}
 		if count >= int64(rules.MaxBindPerIPPerDay) {
 			return errors.New("当前网络邀请注册次数已达上限，请24小时后再试")
 		}
@@ -364,7 +404,9 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 	if modeGrantsRegisterReward(rules.Mode) {
 		if rules.MaxRewardedInvitees > 0 {
 			var rewardedCount int64
-			_ = tx.Raw(`SELECT COUNT(*) FROM invite_relations WHERE inviter_id = ? AND register_reward_credits > 0`, inviter.ID).Scan(&rewardedCount).Error
+			if err := tx.Raw(`SELECT COUNT(*) FROM invite_rewards WHERE inviter_id = ? AND reward_type = 'REGISTER' FOR UPDATE`, inviter.ID).Scan(&rewardedCount).Error; err != nil {
+				return err
+			}
 			if rewardedCount >= int64(rules.MaxRewardedInvitees) {
 				// 超出名额：关系照常建立，但不发注册奖励
 				registerReward = 0
@@ -381,11 +423,13 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 		if rules.DailyRewardCap > 0 && registerReward > 0 {
 			var todayTotal float64
 			dayStart := time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 0, 0, 0, 0, time.Now().Location())
-			_ = tx.Raw(`
+			if err := tx.Raw(`
 				SELECT COALESCE(SUM(credits), 0)
 				FROM invite_rewards
-				WHERE inviter_id = ? AND reward_type = 'REGISTER' AND created_at >= ?
-			`, inviter.ID, dayStart).Scan(&todayTotal).Error
+				WHERE inviter_id = ? AND created_at >= ? FOR UPDATE
+			`, inviter.ID, dayStart).Scan(&todayTotal).Error; err != nil {
+				return err
+			}
 			if todayTotal+registerReward > rules.DailyRewardCap {
 				allowed := rules.DailyRewardCap - todayTotal
 				if allowed <= 0 {
@@ -394,11 +438,6 @@ func (s *InviteService) BindInvite(tx *gorm.DB, inviteeID int64, inviteeEmail, c
 					registerReward = roundInviteCredits(allowed)
 				}
 			}
-		}
-		if registerReward <= 0 {
-			// 无奖可发时保持关系有效，但不发奖
-			registerReward = 0
-			inviteeReward = 0
 		}
 	}
 
@@ -436,22 +475,22 @@ func modeGrantsRechargeRebate(mode string) bool {
 
 func grantRegisterReward(tx *gorm.DB, inviterID, inviteeID int64, inviterCredits, inviteeCredits float64) error {
 	if inviterCredits > 0 {
-		var before float64
-		_ = tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ?`, inviterID).Scan(&before).Error
 		after, ok := addInviteCredits(tx, inviterID, inviterCredits)
 		if !ok {
 			return errors.New("邀请奖励发放失败")
 		}
-		recordInviteTransaction(tx, inviterID, inviterCredits, before, after, "邀请注册奖励")
+		if err := recordInviteTransaction(tx, inviterID, inviterCredits, after-inviterCredits, after, "邀请注册奖励"); err != nil {
+			return err
+		}
 	}
 	if inviteeCredits > 0 {
-		var before float64
-		_ = tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ?`, inviteeID).Scan(&before).Error
 		after, ok := addInviteCredits(tx, inviteeID, inviteeCredits)
 		if !ok {
 			return errors.New("邀请奖励发放失败")
 		}
-		recordInviteTransaction(tx, inviteeID, inviteeCredits, before, after, "受邀注册奖励")
+		if err := recordInviteTransaction(tx, inviteeID, inviteeCredits, after-inviteeCredits, after, "受邀注册奖励"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -475,25 +514,20 @@ func addInviteCredits(tx *gorm.DB, userID int64, credits float64) (float64, bool
 	return after, true
 }
 
-func recordInviteTransaction(tx *gorm.DB, userID int64, amount, before, after float64, description string) {
-	var tableCount int64
-	_ = tx.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'credit_transactions'`).Scan(&tableCount).Error
-	if tableCount == 0 {
-		return
-	}
-	_ = tx.Exec(`
+func recordInviteTransaction(tx *gorm.DB, userID int64, amount, before, after float64, description string) error {
+	return tx.Exec(`
 		INSERT INTO credit_transactions (user_id, type, amount, balance_before, balance_after, description, credit_source, created_at)
 		VALUES (?, 'INVITE_REWARD', ?, ?, ?, ?, 'INVITE', NOW())
 	`, userID, amount, before, after, description).Error
 }
 
 // ApplyRechargeRebate 在充值回调事务内给邀请人返利（幂等：order_no 唯一键）。
-// order 为 credit_recharge_orders 行；返利失败仅记日志，不阻断主充值。
+// order 为已校验支付签名的 credit_recharge_orders 行；失败必须回滚整个充值事务。
 func (s *InviteService) ApplyRechargeRebate(tx *gorm.DB, order map[string]any) error {
 	if s == nil || tx == nil || len(order) == 0 {
 		return nil
 	}
-	rules := s.rules()
+	rules := (&InviteService{db: tx, schema: s.schema}).rules()
 	if !rules.Enabled || !modeGrantsRechargeRebate(rules.Mode) {
 		return nil
 	}
@@ -510,10 +544,18 @@ func (s *InviteService) ApplyRechargeRebate(tx *gorm.DB, order map[string]any) e
 		InviterID int64
 		Status    string
 	}
-	if err := tx.Raw(`SELECT id, inviter_id, status FROM invite_relations WHERE invitee_id = ? LIMIT 1`, inviteeID).Scan(&relation).Error; err != nil {
+	if err := tx.Raw(`SELECT id, inviter_id, status FROM invite_relations WHERE invitee_id = ? LIMIT 1 FOR UPDATE`, inviteeID).Scan(&relation).Error; err != nil {
 		return err
 	}
-	if relation.ID == 0 || strings.EqualFold(relation.Status, "BLOCKED") {
+	if relation.ID == 0 || relation.Status != "ACTIVE" {
+		return nil
+	}
+	// Serialize all rewards for an inviter so concurrent registrations/orders respect caps.
+	var inviterStatus string
+	if err := tx.Raw(`SELECT status FROM users WHERE id = ? FOR UPDATE`, relation.InviterID).Scan(&inviterStatus).Error; err != nil {
+		return err
+	}
+	if inviterStatus != "ACTIVE" {
 		return nil
 	}
 	packageCredits := pickInviteFloat(order["package_credits"], 0)
@@ -539,7 +581,9 @@ func (s *InviteService) ApplyRechargeRebate(tx *gorm.DB, order map[string]any) e
 
 	// 幂等检查（唯一键兜底防并发）
 	var rewardID int64
-	_ = tx.Raw(`SELECT id FROM invite_rewards WHERE order_no = ? AND reward_type = 'RECHARGE_REBATE' AND inviter_id = ? LIMIT 1`, orderNo, relation.InviterID).Scan(&rewardID).Error
+	if err := tx.Raw(`SELECT id FROM invite_rewards WHERE order_no = ? AND reward_type = 'RECHARGE_REBATE' AND invitee_id = ? LIMIT 1 FOR UPDATE`, orderNo, inviteeID).Scan(&rewardID).Error; err != nil {
+		return err
+	}
 	if rewardID > 0 {
 		return nil
 	}
@@ -548,7 +592,9 @@ func (s *InviteService) ApplyRechargeRebate(tx *gorm.DB, order map[string]any) e
 	if rules.DailyRewardCap > 0 && inviterRebate > 0 {
 		dayStart := time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 0, 0, 0, 0, time.Now().Location())
 		var todayTotal float64
-		_ = tx.Raw(`SELECT COALESCE(SUM(credits), 0) FROM invite_rewards WHERE inviter_id = ? AND created_at >= ?`, relation.InviterID, dayStart).Scan(&todayTotal).Error
+		if err := tx.Raw(`SELECT COALESCE(SUM(credits), 0) FROM invite_rewards WHERE inviter_id = ? AND created_at >= ? FOR UPDATE`, relation.InviterID, dayStart).Scan(&todayTotal).Error; err != nil {
+			return err
+		}
 		if todayTotal+inviterRebate > rules.DailyRewardCap {
 			allowed := rules.DailyRewardCap - todayTotal
 			if allowed <= 0 {
@@ -563,27 +609,27 @@ func (s *InviteService) ApplyRechargeRebate(tx *gorm.DB, order map[string]any) e
 	}
 
 	if inviterRebate > 0 {
-		var before float64
-		_ = tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ?`, relation.InviterID).Scan(&before).Error
 		after, ok := addInviteCredits(tx, relation.InviterID, inviterRebate)
 		if !ok {
 			return errors.New("邀请返利发放失败")
 		}
-		recordInviteTransaction(tx, relation.InviterID, inviterRebate, before, after, fmt.Sprintf("邀请好友充值返利 订单:%s", orderNo))
+		if err := recordInviteTransaction(tx, relation.InviterID, inviterRebate, after-inviterRebate, after, fmt.Sprintf("邀请好友充值返字数 订单:%s", orderNo)); err != nil {
+			return err
+		}
 	}
 	if inviteeBonus > 0 {
-		var before float64
-		_ = tx.Raw(`SELECT COALESCE(balance, 0) FROM user_credits WHERE user_id = ?`, inviteeID).Scan(&before).Error
 		after, ok := addInviteCredits(tx, inviteeID, inviteeBonus)
 		if !ok {
 			return errors.New("受邀充值加成发放失败")
 		}
-		recordInviteTransaction(tx, inviteeID, inviteeBonus, before, after, fmt.Sprintf("受邀充值加成 订单:%s", orderNo))
+		if err := recordInviteTransaction(tx, inviteeID, inviteeBonus, after-inviteeBonus, after, fmt.Sprintf("受邀充值加成 订单:%s", orderNo)); err != nil {
+			return err
+		}
 	}
 	return tx.Exec(`
-		INSERT INTO invite_rewards (inviter_id, invitee_id, reward_type, credits, invitee_bonus_credits, order_no, created_at)
-		VALUES (?, ?, 'RECHARGE_REBATE', ?, ?, ?, NOW())
-	`, relation.InviterID, inviteeID, inviterRebate, inviteeBonus, orderNo).Error
+		INSERT INTO invite_rewards (inviter_id, invitee_id, reward_type, credits, invitee_bonus_credits, order_no, basis_credits, reward_percent, created_at)
+		VALUES (?, ?, 'RECHARGE_REBATE', ?, ?, ?, ?, ?, NOW())
+	`, relation.InviterID, inviteeID, inviterRebate, inviteeBonus, orderNo, packageCredits, rules.RebatePercent).Error
 }
 
 // GetInviteSummary 用户端邀请信息。
@@ -594,12 +640,28 @@ func (s *InviteService) GetInviteSummary(userID int64) (map[string]any, error) {
 	}
 	var inviteCount int64
 	_ = s.db.Raw(`SELECT COUNT(*) FROM invite_relations WHERE inviter_id = ?`, userID).Scan(&inviteCount).Error
-	var totalEarned float64
-	_ = s.db.Raw(`SELECT COALESCE(SUM(credits), 0) FROM invite_rewards WHERE inviter_id = ?`, userID).Scan(&totalEarned).Error
+	var totals struct {
+		TotalEarned    float64
+		RegisterEarned float64
+		RechargeEarned float64
+		TodayEarned    float64
+	}
+	now := time.Now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if err := s.db.Raw(`SELECT COALESCE(SUM(credits), 0) AS total_earned,
+	 COALESCE(SUM(CASE WHEN reward_type = 'REGISTER' THEN credits ELSE 0 END), 0) AS register_earned,
+	 COALESCE(SUM(CASE WHEN reward_type = 'RECHARGE_REBATE' THEN credits ELSE 0 END), 0) AS recharge_earned,
+	 COALESCE(SUM(CASE WHEN created_at >= ? THEN credits ELSE 0 END), 0) AS today_earned
+	 FROM invite_rewards WHERE inviter_id = ?`, dayStart, userID).Scan(&totals).Error; err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"inviteCode":     code,
 		"inviteCount":    inviteCount,
-		"totalEarned":    totalEarned,
+		"totalEarned":    totals.TotalEarned,
+		"registerEarned": totals.RegisterEarned,
+		"rechargeEarned": totals.RechargeEarned,
+		"todayEarned":    totals.TodayEarned,
 		"rules":          s.InviteRuleSummary(),
 	}, nil
 }
@@ -643,6 +705,8 @@ func roundInviteCredits(value float64) float64 {
 
 func pickInviteString(value any) string {
 	switch v := value.(type) {
+	case nil:
+		return ""
 	case string:
 		return strings.TrimSpace(v)
 	case []uint8:

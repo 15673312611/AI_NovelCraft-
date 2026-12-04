@@ -90,7 +90,7 @@ func TestStoryMemoryEditRebuildAndRevisionConflict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CommitStoryMemory(1, number, content, `{"protagonist":{"name":"林川"}}`, `{"characters":{"苏棠":{"knownTruth":"知道秘密"}}}`, "记忆", 1, attempt); err != nil {
+		if err := s.CommitStoryMemory(1, number, content, `{"protagonist":{"name":"林川"}}`, `{"protagonist":{"name":"林川"},"characters":{"苏棠":{"knownTruth":"知道秘密"}}}`, "记忆", 1, attempt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,9 +102,14 @@ func TestStoryMemoryEditRebuildAndRevisionConflict(t *testing.T) {
 	}
 	targetStatus, _ := s.StoryMemoryStatus(1, 2)
 	validRevision := targetStatus.Revision
-	// A tiny change after character 1000 must invalidate both chapter memories.
-	edited := strings.Replace(first, "知道秘密", "不知道秘密", 1)
-	if _, err := s.Chapter.Update(1, map[string]any{"content": edited}); err != nil {
+	// An AI replacement carrying its memory revision still invalidates both
+	// memories; manual saves now preserve an already valid ledger.
+	edited := first[:len(first)-len("苏棠知道秘密。")] + strings.Repeat("后半章事件已经完全改写。", 30)
+	rewriteRevision, err := StoryMemoryRevision(s.DB, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Chapter.Update(1, map[string]any{"content": edited, "expectedMemoryRevision": rewriteRevision}); err != nil {
 		t.Fatal(err)
 	}
 	status, err = s.StoryMemoryStatus(1, 0)
@@ -138,8 +143,9 @@ func TestStoryMemoryEditRebuildAndRevisionConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Changes during extraction invalidate the pending result and every descendant.
-	if _, err := s.Chapter.Update(1, map[string]any{"content": first}); err != nil {
+	// Another AI replacement during extraction invalidates the pending result
+	// and every descendant.
+	if _, err := s.Chapter.Update(1, map[string]any{"content": first, "expectedMemoryRevision": rewriteRevision}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CommitStoryMemory(1, 2, second, "{}", "{}", "old", 1, oldAttempt); err == nil {
@@ -148,7 +154,7 @@ func TestStoryMemoryEditRebuildAndRevisionConflict(t *testing.T) {
 	commit(1, first)
 	commit(2, second)
 	// A manual correction forces later chapters to be rebuilt.
-	if err := s.SaveStoryMemoryOverride(1, 1, `{"protagonist":{"name":"林川"}}`, "{}", 1); err != nil {
+	if err := s.SaveStoryMemoryOverride(1, 1, `{"protagonist":{"name":"林川"}}`, `{"protagonist":{"name":"林川"}}`, 1); err != nil {
 		t.Fatal(err)
 	}
 	status, _ = s.StoryMemoryStatus(1, 0)
@@ -170,8 +176,11 @@ func TestStoryMemoryFailureRollbackAndRetry(t *testing.T) {
 	if _, err := s.ClaimStoryMemory(1, 1, content); err == nil {
 		t.Fatal("duplicate running extraction was allowed")
 	}
-	if err := s.FailStoryMemory(1, 1, ContentHash(content), attempt, fmt.Errorf("模型返回非法JSON")); err != nil {
+	if err := s.FailStoryMemory(1, 1, ContentHash(content), attempt, "writer-model", fmt.Errorf("模型返回非法JSON")); err != nil {
 		t.Fatal(err)
+	}
+	if got := s.StoryMemoryRetryModel(1, 1, content); got != "writer-model" {
+		t.Fatalf("retry model = %q, want writer-model", got)
 	}
 	status, _ := s.StoryMemoryStatus(1, 0)
 	if status.Chapters[0].State != "failed" {
@@ -198,7 +207,7 @@ func TestStoryMemoryFailureRollbackAndRetry(t *testing.T) {
 	if count != 0 {
 		t.Fatal("partial archive was committed")
 	}
-	_ = s.FailStoryMemory(1, 1, ContentHash(content), attempt, fmt.Errorf("存储失败"))
+	_ = s.FailStoryMemory(1, 1, ContentHash(content), attempt, "writer-model", fmt.Errorf("存储失败"))
 	if err := s.DB.Exec("RENAME TABLE unavailable_summaries TO chapter_summaries").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +215,7 @@ func TestStoryMemoryFailureRollbackAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CommitStoryMemory(1, 1, content, "{}", "{}", "summary", 1, attempt); err != nil {
+	if err := s.CommitStoryMemory(1, 1, content, `{"protagonist":{"name":"林川"}}`, `{"protagonist":{"name":"林川"}}`, "summary", 1, attempt); err != nil {
 		t.Fatal(err)
 	}
 	var saved string

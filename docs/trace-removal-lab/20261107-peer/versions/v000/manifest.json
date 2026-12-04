@@ -1,0 +1,9 @@
+{
+  "version": "v000",
+  "created_at": "2026-11-07T00:44:41.692778+00:00",
+  "experiment_sha256": "85ddd4da7cd1240994b2e7478d60ea4919f8158f7d7646882d88db8db28cad7f",
+  "files": {
+    "prompt.md": "b292d495adf196805489adb8c72a4098f9fc3820bbafba69f51bd7c2e23dcd67",
+    "hypothesis.json": "6be1249abc9d1b81e3c8c32568198f8bbae30013e69bb0376d02b105efcb84e8"
+  }
+}

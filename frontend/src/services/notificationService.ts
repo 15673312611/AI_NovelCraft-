@@ -6,10 +6,12 @@ export interface AppNotificationListItem {
   summary: string
   category: string
   priority: number
+  popupType?: 'NONE' | 'ONCE' | 'DAILY'
   receiverType: 'ALL' | 'USER'
   publishTime?: string
   expireTime?: string
   publishedAt?: string
+  updatedAt?: string
   readAt?: string
   isRead: boolean
   isActive: boolean

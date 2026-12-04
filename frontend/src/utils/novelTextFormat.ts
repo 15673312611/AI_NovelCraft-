@@ -1,3 +1,10 @@
+/** Preserve authored paragraph boundaries when assigning JSON Lines IDs. */
+export const splitSourceParagraphs = (text: string): string[] =>
+  text.replace(/\r\n?/g, '\n').split('\n').map(line => line.trim()).filter(Boolean)
+
+export const formatTraceParagraphs = (paragraphs: string[]): string =>
+  paragraphs.map(text => `    ${text.trim()}`).join('\n\n')
+
 /**
  * 小说正文文本规范化与流式输出格式化。
  *
@@ -370,4 +377,9 @@ export const safeFormatStreamOutput = (text: string): string => {
     console.error('formatStreamOutput failed, fallback to raw text:', error)
     return text
   }
+}
+
+/** Literal global replacement: punctuation, dollar signs and backslashes are text. */
+export function replaceLiteralText(content: string, keyword: string, replacement: string): string {
+  return keyword ? content.split(keyword).join(replacement) : content
 }

@@ -103,7 +103,9 @@ func apiError(c *gin.Context, status int, message string) {
 }
 
 func (h *AuthHandler) recordAuthActivity(c *gin.Context, eventType string, userID int64) {
-	if userID == 0 || !h.services.Schema.TableExists("user_auth_activity_logs") {
+	// Registration identity is required by registration limits and invite checks.
+	// Successful logins no longer append an unbounded device history.
+	if eventType != "REGISTER" || userID == 0 || !h.services.Schema.TableExists("user_auth_activity_logs") {
 		return
 	}
 	record := map[string]any{

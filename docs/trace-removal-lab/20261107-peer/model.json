@@ -1,0 +1,14 @@
+{
+  "generation_method": "current-session",
+  "provider": "current-assistant",
+  "model": "unknown",
+  "temperature": "unknown",
+  "top_p": "unknown",
+  "seeds": [
+    null,
+    null
+  ],
+  "system_instructions": "当前会话既有系统指令，不可完整观测",
+  "context_policy": "使用版本完整两阶段提示词及固定任务；不调用项目付费模型；非隔离调用",
+  "limitation": "会话内探索和自评；不是部署模型复测，用户和同行样本的模型参数未知，不能算受控检测比较。"
+}

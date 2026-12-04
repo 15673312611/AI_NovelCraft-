@@ -143,6 +143,12 @@
   margin-bottom: 18px;
 }
 
+.zen-creation-plan { margin: 22px 0; padding: 18px; border: 1px solid var(--zen-border); border-radius: 12px; background: var(--zen-surface-muted); }
+.zen-plan-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.zen-plan-fields .ant-input-number-group-wrapper { width: 100%; }
+.zen-plan-fields .ant-form-item { margin-bottom: 12px; }
+@media (max-width: 600px) { .zen-plan-fields { grid-template-columns: 1fr; } .zen-creation-plan .zen-label-row { align-items: flex-start; flex-direction: column; gap: 4px; } }
+
 .zen-form-item:last-child {
   margin-bottom: 0;
 }

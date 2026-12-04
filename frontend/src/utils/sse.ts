@@ -49,12 +49,14 @@ const parseSseEvent = (chunk: string): SseEventMessage | null => {
 }
 
 export const extractSseEvents = (buffer: string) => {
-  const normalizedBuffer = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  // A packet may split CRLF. Preserve its final CR until the next packet.
+  const trailingCR = buffer.endsWith('\r') ? '\r' : ''
+  const normalizedBuffer = (trailingCR ? buffer.slice(0, -1) : buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const chunks = normalizedBuffer.split('\n\n')
   const remaining = chunks.pop() || ''
 
   return {
-    remaining,
+    remaining: remaining + trailingCR,
     events: chunks
       .map(parseSseEvent)
       .filter((event): event is SseEventMessage => event !== null),

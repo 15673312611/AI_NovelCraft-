@@ -12,6 +12,9 @@ import (
 // document/folder, volume/outline, and conversation/document dependencies.
 var novelChildTables = []string{
 	"ledger_compactions",
+	"novel_imported_memories",
+	"legacy_graph_migrations",
+	"novel_inspiration_pools",
 	"ai_conversation",
 	"ai_tasks",
 	"agent_runs",

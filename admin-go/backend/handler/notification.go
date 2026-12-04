@@ -28,6 +28,7 @@ type notificationPayload struct {
 	Content       string  `json:"content"`
 	Category      string  `json:"category"`
 	Priority      int     `json:"priority"`
+	PopupType     string  `json:"popupType"`
 	ReceiverType  string  `json:"receiverType"`
 	ActionText    string  `json:"actionText"`
 	ActionURL     string  `json:"actionUrl"`
@@ -82,6 +83,7 @@ func (h *NotificationHandler) List(c *gin.Context) {
 			COALESCE(n.summary, '') AS summary,
 			n.category,
 			n.priority,
+			COALESCE(n.popup_type, 'ONCE') AS popup_type,
 			n.receiver_type,
 			n.status,
 			COALESCE(n.action_text, '') AS action_text,
@@ -126,6 +128,7 @@ func (h *NotificationHandler) Get(c *gin.Context) {
 			n.content_format,
 			n.category,
 			n.priority,
+			COALESCE(n.popup_type, 'ONCE') AS popup_type,
 			n.receiver_type,
 			n.status,
 			COALESCE(n.action_text, '') AS action_text,
@@ -205,6 +208,7 @@ func (h *NotificationHandler) Create(c *gin.Context) {
 		ContentFormat: "HTML",
 		Category:      normalizeNotificationCategory(payload.Category),
 		Priority:      payload.Priority,
+		PopupType:     normalizePopupType(payload.PopupType),
 		ReceiverType:  normalizeReceiverType(payload.ReceiverType),
 		Status:        "DRAFT",
 		ActionText:    strings.TrimSpace(payload.ActionText),
@@ -271,6 +275,7 @@ func (h *NotificationHandler) Update(c *gin.Context) {
 	notification.Content = strings.TrimSpace(payload.Content)
 	notification.Category = normalizeNotificationCategory(payload.Category)
 	notification.Priority = payload.Priority
+	notification.PopupType = normalizePopupType(payload.PopupType)
 	notification.ReceiverType = normalizeReceiverType(payload.ReceiverType)
 	notification.ActionText = strings.TrimSpace(payload.ActionText)
 	notification.ActionURL = strings.TrimSpace(payload.ActionURL)
@@ -385,6 +390,17 @@ func normalizeReceiverType(raw string) string {
 		return "USER"
 	default:
 		return "ALL"
+	}
+}
+
+func normalizePopupType(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "NONE":
+		return "NONE"
+	case "DAILY":
+		return "DAILY"
+	default:
+		return "ONCE"
 	}
 }
 

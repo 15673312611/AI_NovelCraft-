@@ -1,3 +1,6 @@
+//go:build ignore
+
+// Standalone diagnostic script; exclude it from normal server builds.
 package main
 
 import (

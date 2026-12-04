@@ -106,6 +106,7 @@ test_regex.go
 **/.go-build/
 **/.gocache/
 **/gocache/
+**/.cache/
 admin-go/release/
 admin-go/backend/admin-go/
 

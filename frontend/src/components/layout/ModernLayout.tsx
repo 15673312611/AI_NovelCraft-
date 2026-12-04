@@ -274,7 +274,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
     )
   }
 
-  const isAIChat = location.pathname.startsWith('/ai-chat')
+  const isAIChat = location.pathname.startsWith('/ai-chat') || location.pathname.startsWith('/ai-generators/trace-removal')
 
   return (
     <div className={`modern-layout ${isAIChat ? 'is-ai-chat' : ''}`}>
@@ -284,7 +284,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
           <span className="sidebar-logo-mark" aria-hidden="true">
             <SparklesIcon />
           </span>
-          <span className="sidebar-logo-name">NovelCraft</span>
+          <span className="sidebar-logo-name">妙笔写作</span>
         </div>
 
         <nav className="sidebar-nav">
@@ -374,19 +374,19 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
         {!isAIChat && (
           <header className="modern-header">
           <div className="header-left">
-            <div className="header-title" aria-label={`当前位置：NovelCraft，${getPageTitle()}`}>
-              <span className="header-product-name">NovelCraft</span>
+            <div className="header-title" aria-label={`当前位置：妙笔写作，${getPageTitle()}`}>
+              <span className="header-product-name">妙笔写作</span>
               <span className="header-title-separator" aria-hidden="true">/</span>
               <span className="header-current-page">{getPageTitle()}</span>
             </div>
           </div>
 
           <div className="header-right">
-            <NotificationCenter />
+            {isAuthenticated && <NotificationCenter />}
 
             <button
               className="header-recharge-btn"
-              onClick={() => setRechargeModalVisible(true)}
+              onClick={() => isAuthenticated ? setRechargeModalVisible(true) : navigate('/login', { state: { from: location } })}
             >
               <CrownFilled aria-hidden="true" />
               <span>充值</span>
@@ -401,7 +401,11 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
             </button>
             
             {/* User Dropdown - 带字数信息 */}
-            <div className="user-dropdown-wrapper" ref={dropdownRef}>
+            {!isAuthenticated ? (
+              <button className="header-contact-btn" onClick={() => navigate('/login', { state: { from: location } })}>
+                <UserOutlined /> 登录 / 注册
+              </button>
+            ) : <div className="user-dropdown-wrapper" ref={dropdownRef}>
               <div 
                 className={`user-profile-trigger ${dropdownOpen ? 'active' : ''}`}
                 onClick={() => setDropdownOpen(!dropdownOpen)}
@@ -528,7 +532,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
                   </div>
                 </div>
               )}
-            </div>
+            </div>}
           </div>
         </header>
         )}

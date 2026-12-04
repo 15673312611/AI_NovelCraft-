@@ -85,12 +85,9 @@ func (s *FolderService) GetByID(id int64) (*model.NovelFolder, error) {
 }
 
 func (s *FolderService) Update(id int64, payload map[string]any) (*model.NovelFolder, error) {
-	folder, err := s.GetByID(id)
+	_, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
-	}
-	if folder.IsSystem {
-		return nil, errors.New("系统文件夹不可重命名")
 	}
 	updates := map[string]any{"updated_at": time.Now()}
 	assignOptionalString(updates, payload, "folderName", "folder_name")
@@ -109,15 +106,44 @@ func (s *FolderService) Delete(id int64) error {
 	if err != nil {
 		return err
 	}
-	if folder.IsSystem {
-		return errors.New("系统文件夹不可删除")
-	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Table(s.documentTableName()).Where("folder_id = ?", id).Delete(nil).Error; err != nil {
+		// 按小说限定遍历子树，在同一事务内删除所有文档和文件夹。
+		var folders []model.NovelFolder
+		if err := tx.Table(s.tableName()).Where("novel_id = ?", folder.NovelID).Find(&folders).Error; err != nil {
 			return err
 		}
-		return tx.Table(s.tableName()).Where("id = ?", id).Delete(nil).Error
+		ids := folderSubtreeIDs(folders, id)
+		if err := tx.Table(s.documentTableName()).Where("folder_id IN ?", ids).Delete(nil).Error; err != nil {
+			return err
+		}
+		// 从最深层开始删除，兼容存在父目录外键约束的数据库。
+		for i := len(ids) - 1; i >= 0; i-- {
+			if err := tx.Table(s.tableName()).Where("id = ? AND novel_id = ?", ids[i], folder.NovelID).Delete(nil).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+
+func folderSubtreeIDs(folders []model.NovelFolder, rootID int64) []int64 {
+	children := make(map[int64][]int64)
+	for _, folder := range folders {
+		if folder.ParentID != nil {
+			children[*folder.ParentID] = append(children[*folder.ParentID], folder.ID)
+		}
+	}
+	ids := []int64{rootID}
+	seen := map[int64]bool{rootID: true}
+	for i := 0; i < len(ids); i++ {
+		for _, childID := range children[ids[i]] {
+			if !seen[childID] {
+				seen[childID] = true
+				ids = append(ids, childID)
+			}
+		}
+	}
+	return ids
 }
 
 func (s *FolderService) InitDefaultFolders(novelID int64) error {

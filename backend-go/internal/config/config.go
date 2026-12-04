@@ -15,6 +15,7 @@ type Config struct {
 	Server   ServerConfig
 	Database DatabaseConfig
 	JWT      JWTConfig
+	Storage  StorageConfig
 }
 
 type ServerConfig struct {
@@ -29,6 +30,11 @@ type DatabaseConfig struct {
 type JWTConfig struct {
 	Secret          string
 	ExpirationHours int
+}
+
+type StorageConfig struct {
+	CleanupEnabled bool
+	ErrorLogDays   int
 }
 
 var envFileValues = map[string]string{}
@@ -46,6 +52,7 @@ func Load() (*Config, error) {
 	dbPass := getEnv("DB_PASSWORD", getEnv("DB_PASS", "root"))
 
 	cfg := &Config{
+		Storage: loadStorageConfig(),
 		Server: ServerConfig{
 			Port:      port,
 			APIPrefix: getEnv("API_PREFIX", "/api"),
@@ -74,6 +81,18 @@ func Load() (*Config, error) {
 		cfg.JWT.Secret = secret
 	}
 	return cfg, nil
+}
+
+func loadStorageConfig() StorageConfig {
+	enabled, err := strconv.ParseBool(getEnv("STORAGE_CLEANUP_ENABLED", "true"))
+	if err != nil {
+		enabled = true
+	}
+	days, err := strconv.Atoi(getEnv("ERROR_LOG_RETENTION_DAYS", "30"))
+	if err != nil || days < 1 || days > 3650 {
+		days = 30
+	}
+	return StorageConfig{CleanupEnabled: enabled, ErrorLogDays: days}
 }
 
 func getEnv(key, fallback string) string {
@@ -248,6 +267,9 @@ func defaultEnvContent() string {
 		"DB_USERNAME=root",
 		"DB_PASSWORD=root",
 		"JWT_SECRET=" + secret,
+		"# Clean system logs and old diagnostic snapshots; preserve user content.",
+		"STORAGE_CLEANUP_ENABLED=true",
+		"ERROR_LOG_RETENTION_DAYS=30",
 		"",
 	}, "\n")
 }

@@ -173,12 +173,16 @@ func (s *ExternalAuthService) SendEmailCode(email, codeType, captchaToken string
 }
 
 func (s *ExternalAuthService) recordEmailVerificationLog(email, codeType, ip, userAgent string, sendErr error) {
+	// Successful registration sends are needed for the hourly IP rate limit.
+	if sendErr == nil && !strings.EqualFold(codeType, "REGISTER") {
+		return
+	}
 	if !s.schema.TableExists("email_verification_logs") {
 		return
 	}
 	errorMessage := ""
 	if sendErr != nil {
-		errorMessage = sendErr.Error()
+		errorMessage = SanitizeErrorLog(sendErr.Error(), 255)
 	}
 	_ = s.db.Table("email_verification_logs").Create(map[string]any{
 		"email":         truncateAuthLogValue(email, 191),
@@ -378,7 +382,7 @@ func (s *ExternalAuthService) sendSMTP(toEmail, code string, expireMinutes int) 
 	port := strings.TrimSpace(s.SystemConfig("email_smtp_port", "465"))
 	username := strings.TrimSpace(s.SystemConfig("email_smtp_username", ""))
 	password := strings.TrimSpace(s.SystemConfig("email_smtp_password", ""))
-	fromName := valueOrDefault(s.SystemConfig("email_from_name", ""), "AI小说创作系统")
+	fromName := valueOrDefault(s.SystemConfig("email_from_name", ""), "妙笔写作")
 	if host == "" {
 		return errors.New("邮箱SMTP服务器未配置")
 	}
@@ -444,8 +448,8 @@ func (s *ExternalAuthService) findOrCreateEmailUser(email, inviteCode string) (m
 	if err := s.db.Table("users").Omit("WechatOpenid").Create(&user).Error; err != nil {
 		return user, err
 	}
-	s.bindInviteForNewUser(user.ID, email, inviteCode)
 	s.initUserCredits(user.ID)
+	s.bindInviteForNewUser(user.ID, email, inviteCode)
 	return user, nil
 }
 
@@ -488,8 +492,8 @@ func (s *ExternalAuthService) findOrCreateWechatUser(info wechatUserInfo, invite
 	}
 	updates := map[string]any{"wechat_openid": info.OpenID, "wechat_unionid": info.UnionID, "login_type": "WECHAT"}
 	_ = s.db.Table("users").Where("id = ?", user.ID).Updates(updates).Error
-	s.bindInviteForNewUser(user.ID, user.Email, inviteCode)
 	s.initUserCredits(user.ID)
+	s.bindInviteForNewUser(user.ID, user.Email, inviteCode)
 	return user, nil
 }
 

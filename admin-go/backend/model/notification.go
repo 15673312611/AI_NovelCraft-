@@ -10,6 +10,7 @@ type Notification struct {
 	ContentFormat string    `json:"contentFormat"`
 	Category     string     `json:"category"`
 	Priority     int        `json:"priority"`
+	PopupType    string     `gorm:"column:popup_type" json:"popupType"`
 	ReceiverType string     `json:"receiverType"`
 	Status       string     `json:"status"`
 	ActionText   string     `json:"actionText"`
@@ -45,6 +46,7 @@ type NotificationListItem struct {
 	Summary         string `json:"summary"`
 	Category        string `json:"category"`
 	Priority        int    `json:"priority"`
+	PopupType       string `json:"popupType"`
 	ReceiverType    string `json:"receiverType"`
 	Status          string `json:"status"`
 	ActionText      string `json:"actionText"`

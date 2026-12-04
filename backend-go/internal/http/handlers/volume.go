@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
@@ -136,6 +137,26 @@ func (h *VolumeHandler) CreateChapterOutline(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func (h *VolumeHandler) DeleteChapterOutline(c *gin.Context) {
+	outlineID, err := strconv.ParseInt(c.Param("outlineId"), 10, 64)
+	if err != nil || outlineID <= 0 {
+		response.Error(c, http.StatusBadRequest, "章纲ID无效")
+		return
+	}
+	if !requireChapterOutlineOwner(c, h.services, outlineID) {
+		return
+	}
+	if err := h.services.Volume.DeleteChapterOutline(outlineID); err != nil {
+		if errors.Is(err, service.ErrDeleteWrittenChapterOutline) {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "删除章纲失败: "+err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "outlineId": outlineID})
 }
 
 func (h *VolumeHandler) GenerateChapterOutlines(c *gin.Context) {
@@ -294,12 +315,12 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 	}
 	requestedStart := pickCompatInt(firstNonNil(payload, "startInVolume", "start_in_volume", "fromChapter", "from_chapter"), 0)
 	requestedEnd := pickCompatInt(firstNonNil(payload, "endInVolume", "end_in_volume", "toChapter", "to_chapter"), 0)
-	count := pickCompatInt(payload["count"], 10)
+	count := pickCompatInt(payload["count"], 5)
 	if regenerate && requestedStart > 0 && requestedEnd >= requestedStart {
 		count = requestedEnd - requestedStart + 1
 	}
 	if count <= 0 {
-		count = 10
+		count = 5
 	}
 	if count > 15 {
 		count = 15
@@ -316,51 +337,87 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 		volumeStart = 1
 	}
 	totalInVolume := h.totalChaptersInVolume(volume)
-	if totalInVolume > 0 && startInVolume > totalInVolume {
-		return nil, fmt.Errorf("重新生成起始章节超出本卷范围: %d（本卷共 %d 章）", startInVolume, totalInVolume)
+	if asString(volume["status"]) == "COMPLETED" && startInVolume > totalInVolume {
+		return map[string]any{"volumeId": volumeID, "novelId": volume["novel_id"], "message": "本卷已结束，请切换到下一卷继续生成。", "count": 0}, nil
 	}
-	endInVolume := startInVolume + count - 1
-	if totalInVolume > 0 && endInVolume > totalInVolume {
+	var nextVolumeStart int
+	if err := h.services.DB.Raw(`SELECT COALESCE(MIN(chapter_start), 0) FROM novel_volumes WHERE novel_id = ? AND id <> ? AND chapter_start > ?`, volume["novel_id"], volumeID, volumeStart).Scan(&nextVolumeStart).Error; err != nil {
+		return nil, err
+	}
+	volume["has_later_volume"] = nextVolumeStart > 0
+	existingOutlines := h.volumeChapterOutlineRows(volumeID)
+	var existingChapters []int
+	if !regenerate {
+		for _, item := range existingOutlines {
+			existingChapters = append(existingChapters, pickCompatInt(item["chapter_in_volume"], 0))
+		}
+	}
+	endInVolume := chapterOutlineBatchEnd(startInVolume, count, totalInVolume, nextVolumeStart, volumeStart, existingChapters...)
+	if asString(volume["status"]) == "COMPLETED" && endInVolume > totalInVolume {
 		endInVolume = totalInVolume
 	}
-	if totalInVolume > 0 && startInVolume > totalInVolume {
-		return map[string]any{"volumeId": volumeID, "novelId": volume["novel_id"], "message": "All outlines in this volume are generated.", "count": 0}, nil
+	if endInVolume < startInVolume {
+		return map[string]any{"volumeId": volumeID, "novelId": volume["novel_id"], "message": "后续章节属于已有的下一卷，请切换到该卷继续生成。", "count": 0}, nil
 	}
 	startGlobal := volumeStart + startInVolume - 1
 	endGlobal := volumeStart + endInVolume - 1
-	existingOutlines := h.volumeChapterOutlineRows(volumeID)
+	if endGlobal > pickCompatInt(volume["chapter_end"], 0) {
+		// Preview the extended endpoint for pacing; save it only with valid outlines.
+		volume["chapter_end"] = endGlobal
+	}
+	inspirations, err := h.prepareOutlineInspirations(c, pickCompatInt64(volume["novel_id"], 0), startGlobal, payload)
+	if err != nil {
+		return nil, err
+	}
+	volume["_inspiration_snapshot"] = inspirations
 	(&CompatHandler{services: h.services}).tryConsolidateLedgerBeforeOutline(c.Request.Context(), middleware.CurrentUserID(c), pickCompatInt64(volume["novel_id"], 0), startGlobal)
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["_userId"] = middleware.CurrentUserID(c)
 	messages, err := h.buildVolumeOutlineMessages(novel, volume, outline, payload, existingOutlines, startInVolume, endInVolume, startGlobal, endGlobal)
 	if err != nil {
 		return nil, err
 	}
-	var raw strings.Builder
 	taskName := "volume_chapter_outlines_generation"
 	if regenerate {
 		taskName = "volume_chapter_outlines_regeneration"
 	}
-	_, err = h.services.AI.StreamMessagesWithConfig(
+	var outlines []map[string]any
+	var saved []map[string]any
+	_, err = h.services.AI.StreamMessagesWithValidation(
 		c.Request.Context(),
 		middleware.CurrentUserID(c),
 		messages,
 		requestedModelDeep(payload),
 		aiRequestConfig(payload),
-		optionalInt(payload["maxTokens"]),
+		generationMaxTokens(payload),
 		optionalFloat(payload["temperature"]),
 		taskName,
-		func(chunk string) error {
-			raw.WriteString(chunk)
-			return nil
+		nil,
+		func(raw string) error {
+			var err error
+			outlines, err = parseNextBatchJsonOutlines(raw, startInVolume, endInVolume)
+			if err != nil {
+				return err
+			}
+			if err := appendOutlineInspirationDetails(outlines); err != nil {
+				return err
+			}
+			return validateOutlineInspirationPlans(outlines, inspirations, volumeStart, startGlobal, endGlobal)
+		},
+		func(tx *gorm.DB) error {
+			if err := c.Request.Context().Err(); err != nil {
+				return err
+			}
+			services := *h.services
+			services.DB = tx
+			writer := &VolumeHandler{services: &services}
+			var err error
+			saved, err = writer.persistGeneratedOutlineBatch(volume, outlines, startGlobal, endGlobal, inspirations)
+			return err
 		},
 	)
-	if err != nil {
-		return nil, err
-	}
-	outlines, err := parseNextBatchJsonOutlines(raw.String(), startInVolume, endInVolume)
-	if err != nil {
-		return nil, err
-	}
-	saved, err := h.persistBatchOutlines(volume, outlines, startGlobal, endGlobal)
 	if err != nil {
 		return nil, err
 	}
@@ -376,16 +433,24 @@ func (h *VolumeHandler) generateChapterOutlinesAI(c *gin.Context, volumeID int64
 		"batchEndGlobal":     endGlobal,
 		"count":              len(saved),
 		"outlines":           saved,
+		"chapterEnd":         volume["chapter_end"],
 	}, nil
 }
 
 func (h *VolumeHandler) buildVolumeOutlineMessages(novel, volume, outline, payload map[string]any, existingOutlines []map[string]any, startInVolume, endInVolume, startGlobal, endGlobal int) ([]service.AIMessage, error) {
-	systemPrompt, err := taskTemplateContent(h.services, pickCompatInt64(payload["outlinePromptTemplateId"], 0), "chapter_outline", "volume.chapter_outline.next_batch.json.v2")
+	status, err := h.services.StoryMemoryStatus(pickCompatInt64(volume["novel_id"], 0), startGlobal)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireReadyStoryMemory(status); err != nil {
+		return nil, err
+	}
+	userID := pickCompatInt64(firstNonNil(payload, "_userId"), pickCompatInt64(novel["user_id"], 0))
+	systemPrompt, err := taskTemplateContentForUser(h.services, pickCompatInt64(payload["outlinePromptTemplateId"], 0), userID, "chapter_outline", "volume.chapter_outline.next_batch.json.v2")
 	if err == nil && strings.TrimSpace(systemPrompt) == "" {
 		err = fmt.Errorf("缺少细纲提示词，请在后台添加默认模板")
 	}
 	systemPrompt = strings.TrimSpace(renderPromptTemplate(systemPrompt, map[string]any{}))
-	systemPrompt += "\n\n【输出约束】只输出本次指定范围的 JSON 数组。每项必须包含 chapterInVolume（卷内章号）、title、mainCharacters（角色字符串数组）、unitPurpose、plotPoints（恰好五条完整句子）。历史正文是既成事实，禁止推翻；每章行动与结果必须有因果联系，情节点必须具体可写。不要输出 Markdown 或额外说明。"
 	if err != nil {
 		return nil, err
 	}
@@ -405,11 +470,32 @@ func (h *VolumeHandler) buildVolumeOutlineMessages(novel, volume, outline, paylo
 	previousChapter := h.previousChapterContext(pickCompatInt64(volume["novel_id"], 0), startGlobal)
 	requirement := firstPayloadText(payload, "userRequirement", "requirement", "instructions")
 	parameters := h.volumeOutlineParametersMessage(novel, volume, outline, profilesBlock, previousOutlines, previousChapter, requirement, startInVolume, endInVolume, startGlobal, endGlobal)
-	return []service.AIMessage{
+	messages := []service.AIMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: parameters},
-	}, nil
+	}
+	if snapshot, ok := volume["_inspiration_snapshot"].(*inspirationOutlineSnapshot); ok {
+		guidance, err := taskTemplateContent(h.services, 0, "inspiration_outline", "inspiration.outline.v1")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(guidance) == "" {
+			return nil, fmt.Errorf("请在后台配置灵感章纲采用提示词")
+		}
+		messages = outlineInspirationMessages(messages, snapshot, guidance)
+	}
+	// Transport structure must not replace the selected template's chapter
+	// structure. Keep this after supplemental prompts as the final contract.
+	messages[0].Content += chapterOutlineOutputContract
+	return messages, nil
 }
+
+const chapterOutlineOutputContract = `
+
+【JSON 外壳】
+只返回本次指定章节范围的 JSON 数组，每章一项。每项使用 chapterInVolume（实际卷内章号，整数）和 content（本章完整细纲，可为字符串、对象或数组）。灵感采用记录使用同一项的 inspirationUses 数组，没有则为 []。
+content 的字段、内容、结构和格式完全遵守所选提示词；程序不另行规定。数组外不输出说明或代码围栏，字符串中的换行按 JSON 规则转义。
+`
 
 func (h *VolumeHandler) volumeChapterOutlineSystemPrompt() (string, error) {
 	if template := managedPromptContent(h.services, "volume.chapter_outline.next_batch.json.v2"); template != "" {
@@ -431,17 +517,40 @@ func (h *VolumeHandler) volumeOutlineParametersMessage(novel, volume, outline ma
 	var builder strings.Builder
 	builder.WriteString(fmt.Sprintf("【本次生成参数】\n小说：%s\n当前卷：第%s卷 %s\n本次范围：卷内第 %d - %d 章（全书第 %d - %d 章），共 %d 章。", asString(novel["title"]), firstNonBlankString(asString(volume["volume_number"]), "?"), asString(volume["title"]), startInVolume, endInVolume, startGlobal, endGlobal, endInVolume-startInVolume+1))
 	fullOutline := h.volumeOutlineContent(pickCompatInt64(volume["novel_id"], 0), outline)
-	appendVolumeParameterSection(&builder, "【全书大纲】", fullOutline)
+	if _, usingInspirations := volume["_inspiration_snapshot"]; usingInspirations {
+		var world string
+		if h.services.Schema.TableExists("novel_foundations") {
+			_ = h.services.DB.Table("novel_foundations").Select("world_content").Where("novel_id = ?", volume["novel_id"]).Scan(&world).Error
+		}
+		if strings.TrimSpace(world) == "" {
+			world = fullOutline
+		} // legacy novels store rules in the outline
+		appendVolumeParameterSection(&builder, "【世界设定与硬约束（未来计划仅供方向参考）】", world)
+	} else {
+		appendVolumeParameterSection(&builder, "【全书大纲】", fullOutline)
+	}
 	appendVolumeParameterSection(&builder, "【当前卷蓝图】", asString(volume["content_outline"]))
 	appendVolumeParameterSection(&builder, "【本卷人设卡】", profiles)
-	appendVolumeParameterSection(&builder, "【剧情连续性快照】", h.volumeContinuitySnapshot(pickCompatInt64(volume["novel_id"], 0), startGlobal))
+	continuity := h.volumeContinuitySnapshot(pickCompatInt64(volume["novel_id"], 0), startGlobal)
+	appendVolumeParameterSection(&builder, "【剧情连续性快照】", continuity)
 	if h.services.Schema.TableExists("story_memory_archives") {
 		compat := &CompatHandler{services: h.services}
-		appendVolumeParameterSection(&builder, "【相关历史事实与线索（不是未来计划）】", compat.storyRecallBlock(pickCompatInt64(volume["novel_id"], 0), startGlobal, asString(volume["content_outline"])+profiles+requirement))
+		appendVolumeParameterSection(&builder, "【相关历史事实与线索（不是未来计划）】", compat.storyRecallBlockExcluding(pickCompatInt64(volume["novel_id"], 0), startGlobal, asString(volume["content_outline"])+profiles+requirement, continuity))
 	}
 	appendVolumeParameterSection(&builder, "【前置章纲摘要】", previousOutlines)
 	appendVolumeParameterSection(&builder, "【上一章真实正文】", previousChapter)
+	if strings.TrimSpace(previousChapter) != "" {
+		appendVolumeParameterSection(&builder, "【衔接事实优先级】", "真实正文是已发生事实的基线，具体章号以【全局章节号】为准，可能早于本批次的紧邻前章。其人物位置、时间推进、已获能力和未完成动作优先于大纲、卷蓝图、人设卡中的概括。正文之后已生成的有效前置章纲属于连续规划，须承接其推进后的落点，不得每批都退回旧正文的结尾重新设计同一段剧情。不得把已经离开的地点、已经结束的任务或未来身份当作当前现场。末章有多条场景线时，分别保留各条线的最后现场，不能把场外议事写成主角亲历；允许切回主线，但须延续该线最新状态。")
+	}
+	// Imported books can have their last written chapters in an earlier
+	// planned volume. Preserve that handoff explicitly for the first generated
+	// outline batch; ordinary novels have no imported-memory boundary and are
+	// unchanged.
+	if imported := (&CompatHandler{services: h.services}).importedContinuationContext(pickCompatInt64(volume["novel_id"], 0), startGlobal); strings.TrimSpace(imported) != "" {
+		appendVolumeParameterSection(&builder, "【导入结尾既成事实（优先级最高）】", imported+"\n\n章纲第一章必须从导入边界后的下一章开始，不能重演导入结尾前已经解决的剧情；若当前卷蓝图与导入正文或账本冲突，以导入正文和账本为准。")
+	}
 	appendVolumeParameterSection(&builder, "【本次用户额外要求】", requirement)
+	endingHint, finalBatch := chapterOutlineEndingHint(novel, outline, volume, startGlobal, endGlobal)
 	batchPrinciples := managedPromptContent(h.services, "volume.chapter_outline.batch_principles.v1")
 	if strings.TrimSpace(batchPrinciples) != "" {
 		batchPrinciples = renderPromptTemplate(batchPrinciples, map[string]any{
@@ -449,13 +558,73 @@ func (h *VolumeHandler) volumeOutlineParametersMessage(novel, volume, outline ma
 		})
 	} else {
 		batchPrinciples = strings.Join([]string{
-			fmt.Sprintf("1. 首章承接：本次批次的第一章（全书第 %d 章）必须紧密承接上一章正文的落脚镜头与未决危机，迅速展开本批次核心矛盾。", startGlobal),
+			fmt.Sprintf("1. 首章承接：本次批次的第一章（全书第 %d 章）承接紧邻前章的有效章纲或正文落点；正文较早时，沿后续已规划章纲继续推进，不能退回旧正文结尾重演。", startGlobal),
 			"2. 草蛇灰线（SeedBank）：在推进主线冲突的同时，中途章节可漫不经心地随手埋下1个微小异常、未解细节或神秘物品作为线索种子（切忌生硬宣称）；亦可借机呼应推进此前埋下的伏笔种子。",
 			"3. 批次接力棒（Baton）：批次最后一章细纲必须保留强烈的情绪悬念或倒计时危机，并在细纲结尾指明引向下一批次的关键抓手，实现批次间无缝接力。",
 		}, "\n")
 	}
-	appendVolumeParameterSection(&builder, "【批次章纲规划原则（草蛇灰线与接力棒机制）】", batchPrinciples)
+	if !finalBatch {
+		appendVolumeParameterSection(&builder, "【批次章纲规划原则（草蛇灰线与接力棒机制）】", batchPrinciples)
+	}
+	appendVolumeParameterSection(&builder, "【收尾进度】", endingHint)
+	appendVolumeParameterSection(&builder, "【连续规划边界（优先于模板中的笼统承接要求）】", fmt.Sprintf("本次只规划全书第%d-%d章。已写正文和有效账本决定事实；前置章纲中尚未写出的内容仅是规划，不能冒充已发生事实，但本批须沿这些有效规划推进后的落点继续，不得重做前一批情节。若最近正文早于第%d章，不代表本批要从该正文结尾重新开局；中间缺失的规划也不能靠重演旧事件填充。分卷或提前结束不会重置剧情，旧卷蓝图未写出的高潮、结局不视为已经完成，已经解决的冲突、已获得的物品和已完成的成长不能再次安排相同过程；未完成事件须产生新的推进或后果。", startGlobal, endGlobal, startGlobal-1))
 	return builder.String()
+}
+
+func (h *VolumeHandler) persistGeneratedOutlineBatch(volume map[string]any, outlines []map[string]any, startGlobal, endGlobal int, inspirationSnapshots ...*inspirationOutlineSnapshot) ([]map[string]any, error) {
+	var saved []map[string]any
+	err := h.services.DB.Transaction(func(tx *gorm.DB) error {
+		if len(inspirationSnapshots) > 0 {
+			if err := service.LockStoryNovel(tx, pickCompatInt64(volume["novel_id"], 0)); err != nil {
+				return err
+			}
+		}
+		current := map[string]any{}
+		if err := tx.Table("novel_volumes").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", volume["id"]).Take(&current).Error; err != nil {
+			return err
+		}
+		if pickCompatInt(current["chapter_start"], 1) != pickCompatInt(volume["chapter_start"], 1) {
+			return fmt.Errorf("卷章节范围已变更，请刷新后重新生成")
+		}
+		if asString(current["status"]) == "COMPLETED" && endGlobal > pickCompatInt(current["chapter_end"], 0) {
+			return fmt.Errorf("本卷已结束，请切换到下一卷继续生成")
+		}
+		var nextStart int
+		if err := tx.Raw(`SELECT COALESCE(MIN(chapter_start), 0) FROM novel_volumes WHERE novel_id = ? AND id <> ? AND chapter_start > ?`, volume["novel_id"], volume["id"], volume["chapter_start"]).Scan(&nextStart).Error; err != nil {
+			return err
+		}
+		if nextStart > 0 && endGlobal >= nextStart {
+			return fmt.Errorf("后续卷章节范围已变更，请刷新后重新生成")
+		}
+		services := *h.services
+		services.DB = tx
+		writer := &VolumeHandler{services: &services}
+		var err error
+		saved, err = writer.persistBatchOutlines(volume, outlines, startGlobal, endGlobal)
+		if err != nil {
+			return err
+		}
+		if len(saved) == 0 {
+			return fmt.Errorf("AI returned no valid outlines")
+		}
+		actualEnd := pickCompatInt(current["chapter_end"], 0)
+		for _, row := range saved {
+			if chapter := pickCompatInt(row["global_chapter_number"], 0); chapter > actualEnd {
+				actualEnd = chapter
+			}
+		}
+		if actualEnd > pickCompatInt(current["chapter_end"], 0) {
+			if err := tx.Table("novel_volumes").Where("id = ?", volume["id"]).Updates(map[string]any{"chapter_end": actualEnd, "updated_at": time.Now()}).Error; err != nil {
+				return err
+			}
+		}
+		volume["chapter_end"] = actualEnd
+		if len(inspirationSnapshots) > 0 {
+			return persistOutlineInspirations(tx, pickCompatInt64(volume["novel_id"], 0), inspirationSnapshots[0], outlines, saved, startGlobal, endGlobal)
+		}
+		return nil
+	})
+	return saved, err
 }
 
 func appendVolumeParameterSection(builder *strings.Builder, title, content string) {
@@ -568,7 +737,7 @@ func formatVolumeCharacterStates(rows []map[string]any) string {
 			line += " | 状态：已死亡"
 		}
 		if info := strings.TrimSpace(asString(row["character_info"])); info != "" {
-			line += " | 状态说明：" + truncateRunes(info, 160)
+			line += " | 状态说明：" + info
 		}
 		lines = append(lines, line)
 	}
@@ -587,7 +756,7 @@ func formatVolumeRelationshipStates(rows []map[string]any) string {
 			line += " | 类型：" + relationType
 		}
 		if description := strings.TrimSpace(asString(row["description"])); description != "" {
-			line += " | " + truncateRunes(description, 160)
+			line += " | " + description
 		}
 		lines = append(lines, line)
 	}
@@ -603,7 +772,7 @@ func formatVolumeOpenQuests(rows []map[string]any) string {
 		}
 		line := "- " + id
 		if description := strings.TrimSpace(asString(row["description"])); description != "" {
-			line += " | " + truncateRunes(description, 180)
+			line += " | " + description
 		}
 		if due := pickCompatInt(row["due_by_chapter"], 0); due > 0 {
 			line += " | 计划完成：第" + strconv.Itoa(due) + "章"
@@ -620,7 +789,7 @@ func formatVolumeForeshadows(rows []map[string]any) string {
 		if content == "" {
 			continue
 		}
-		line := "- " + truncateRunes(content, 180)
+		line := "- " + content
 		if due := pickCompatInt(row["planned_reveal_chapter"], 0); due > 0 {
 			line += " | 计划回收：第" + strconv.Itoa(due) + "章"
 		}
@@ -672,7 +841,7 @@ func (h *VolumeHandler) persistBatchOutlines(volume map[string]any, outlines []m
 			"updated_at":            time.Now(),
 		}
 		var existingID int64
-		_ = h.services.DB.Raw(`SELECT id FROM volume_chapter_outlines WHERE volume_id = ? AND chapter_in_volume = ? LIMIT 1`, volumeID, chapterInVolume).Scan(&existingID).Error
+		_ = h.services.DB.Raw(`SELECT id FROM volume_chapter_outlines WHERE volume_id = ? AND (global_chapter_number = ? OR (COALESCE(global_chapter_number, 0) <= 0 AND chapter_in_volume = ?)) ORDER BY id DESC LIMIT 1`, volumeID, globalChapter, chapterInVolume).Scan(&existingID).Error
 		if existingID > 0 {
 			if err := h.services.DB.Table("volume_chapter_outlines").Where("id = ?", existingID).Updates(record).Error; err != nil {
 				return nil, err
@@ -707,12 +876,21 @@ func (h *VolumeHandler) volumeChapterOutlineRows(volumeID int64) []map[string]an
 		return rows
 	}
 	_ = h.services.DB.Raw(`
-		SELECT *
-		FROM volume_chapter_outlines
-		WHERE volume_id = ?
-		ORDER BY COALESCE(chapter_in_volume, 0) ASC, id ASC
+		SELECT o.*, v.chapter_start AS volume_start
+		FROM volume_chapter_outlines o
+		JOIN novel_volumes v ON v.id = o.volume_id AND v.novel_id = o.novel_id
+		WHERE o.volume_id = ? AND COALESCE(o.status, '') <> 'ABANDONED'
+		ORDER BY COALESCE(o.global_chapter_number, 0) ASC, o.chapter_in_volume ASC, o.id ASC
 	`, volumeID).Scan(&rows).Error
-	return rows
+	active := rows[:0]
+	for _, row := range rows {
+		civ := service.ResolveChapterInVolume(pickCompatInt(row["global_chapter_number"], 0), pickCompatInt(row["chapter_in_volume"], 0), pickCompatInt(row["volume_start"], 1))
+		if civ > 0 {
+			row["chapter_in_volume"] = civ
+			active = append(active, row)
+		}
+	}
+	return active
 }
 
 func (h *VolumeHandler) volumeWrittenChapterRows(volume map[string]any) []map[string]any {
@@ -836,6 +1014,15 @@ func (h *VolumeHandler) previousOutlinesContext(novelID int64, outlines []map[st
 	eligible := make([]map[string]any, 0, len(outlines))
 	for _, row := range outlines {
 		civ := pickCompatInt(row["chapter_in_volume"], 0)
+		if strings.EqualFold(strings.TrimSpace(asString(row["status"])), "ABANDONED") {
+			continue
+		}
+		if owner := pickCompatInt64(row["novel_id"], 0); owner > 0 && owner != novelID {
+			continue
+		}
+		if global := pickCompatInt(row["global_chapter_number"], 0); global > 0 {
+			civ = global - (batchStartGlobal - batchStartInVolume + 1) + 1
+		}
 		if civ > 0 && civ < batchStartInVolume {
 			eligible = append(eligible, row)
 		}
@@ -850,12 +1037,18 @@ func (h *VolumeHandler) previousOutlinesContext(novelID int64, outlines []map[st
 		needed := 10 - len(eligible)
 		extraRows := make([]map[string]any, 0, needed)
 		if h.services.Schema.ColumnExists("volume_chapter_outlines", "global_chapter_number") {
+			statusFilter := ""
+			if h.services.Schema.ColumnExists("volume_chapter_outlines", "status") {
+				statusFilter = " AND COALESCE(vco.status, '') <> 'ABANDONED'"
+			}
 			_ = h.services.DB.Raw(`
 				SELECT vco.*
 				FROM volume_chapter_outlines vco
 				JOIN novel_volumes nv ON nv.id = vco.volume_id
-				WHERE nv.novel_id = ? AND vco.global_chapter_number < ?
-				ORDER BY vco.global_chapter_number DESC
+				WHERE nv.novel_id = ? AND vco.novel_id = nv.novel_id
+				  AND vco.global_chapter_number < ?
+				  AND vco.global_chapter_number BETWEEN nv.chapter_start AND nv.chapter_end`+statusFilter+`
+				ORDER BY vco.global_chapter_number DESC, vco.id DESC
 				LIMIT ?
 			`, novelID, batchStartGlobal, needed).Scan(&extraRows).Error
 		}
@@ -872,6 +1065,7 @@ func (h *VolumeHandler) previousOutlinesContext(novelID int64, outlines []map[st
 				gn := pickCompatInt(row["global_chapter_number"], 0)
 				if !existingGlobals[gn] {
 					combined = append(combined, row)
+					existingGlobals[gn] = true
 				}
 			}
 			combined = append(combined, eligible...)
@@ -883,8 +1077,7 @@ func (h *VolumeHandler) previousOutlinesContext(novelID int64, outlines []map[st
 		return ""
 	}
 	// Preserve enough recent planning history for cross-chapter continuity.
-	// Each outline is bounded independently in outlinePreview; no other chapter
-	// outline prompt context is shortened here.
+	// Selected outlines are included in full, without a per-outline length cap.
 	if len(eligible) > 15 {
 		eligible = eligible[len(eligible)-15:]
 	}
@@ -912,7 +1105,7 @@ func (h *VolumeHandler) previousOutlinesContext(novelID int64, outlines []map[st
 func outlinePreview(row map[string]any) string {
 	preview := firstNonBlankString(asString(row["direction"]), asString(row["key_plot_points"]))
 	preview = strings.Join(strings.Fields(preview), " ")
-	return truncateRunes(preview, 1500)
+	return preview
 }
 
 func (h *VolumeHandler) previousChapterContext(novelID int64, batchStartGlobal int) string {
@@ -923,7 +1116,7 @@ func (h *VolumeHandler) previousChapterContext(novelID int64, batchStartGlobal i
 	_ = h.services.DB.Raw(`
 		SELECT id, novel_id, title, chapter_number, content
 		FROM chapters
-		WHERE novel_id = ? AND chapter_number < ? AND COALESCE(content, '') <> ''
+		WHERE novel_id = ? AND chapter_number < ? AND CHAR_LENGTH(TRIM(COALESCE(content, ''))) > 0
 		ORDER BY chapter_number DESC, id DESC
 		LIMIT 1
 	`, novelID, batchStartGlobal).Scan(&row).Error
@@ -956,23 +1149,41 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 		payload["existingProfiles"] = h.volumeProfilesContextWithFallback(volumeID, novelID)
 	}
 	messages := buildVolumeProfilesMessages(h.services, novel, volume, outline, payload)
-	result, err := h.services.AI.CallMessagesWithConfig(ctx, userID, messages, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "volume_character_profiles")
+	var items []map[string]any
+	var generated map[string]any
+	_, err = h.services.AI.CallMessagesWithValidation(ctx, userID, messages, requestedModel(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "volume_character_profiles", func(raw string) error {
+		var err error
+		items, err = parseVolumeCharacterProfileItems(raw)
+		if err == nil && len(items) == 0 && !boolFromPayload(payload, "appendOnly", "append_only", "newOnly", "new_only") {
+			return fmt.Errorf("AI 返回了空角色列表，请检查角色提示词或重试生成")
+		}
+		return err
+	}, func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		services := *h.services
+		services.DB = tx
+		writer := &VolumeHandler{services: &services}
+		var err error
+		generated, err = writer.persistGeneratedVolumeProfiles(volumeID, volume, items, payload)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	items := parseVolumeCharacterProfileItems(result.Content)
+	return generated, nil
+}
+
+func (h *VolumeHandler) persistGeneratedVolumeProfiles(volumeID int64, volume map[string]any, items []map[string]any, payload map[string]any) (map[string]any, error) {
 	if len(items) == 0 {
 		if boolFromPayload(payload, "appendOnly", "append_only", "newOnly", "new_only") {
 			return map[string]any{"volumeId": volumeID, "count": 0, "profiles": []map[string]any{}}, nil
 		}
-		return nil, fmt.Errorf("AI returned empty character profiles")
+		return nil, fmt.Errorf("AI 返回了空角色列表，请检查角色提示词或重试生成")
 	}
 	saved := make([]map[string]any, 0, len(items))
-	for _, raw := range items {
-		item, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
+	for _, item := range items {
 		name := pickText(item, "name", "character_name", "characterName", "姓名", "角色名", "角色名称")
 		if strings.TrimSpace(name) == "" {
 			continue
@@ -993,12 +1204,16 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 			"updated_at":     time.Now(),
 		}
 		var existingID int64
-		_ = h.services.DB.Raw(`SELECT id FROM volume_character_profiles WHERE volume_id = ? AND character_name = ? LIMIT 1`, volumeID, name).Scan(&existingID).Error
+		if err := h.services.DB.Raw(`SELECT id FROM volume_character_profiles WHERE volume_id = ? AND character_name = ? LIMIT 1`, volumeID, name).Scan(&existingID).Error; err != nil {
+			return nil, err
+		}
 		if existingID > 0 {
 			if boolFromPayload(payload, "appendOnly", "append_only", "newOnly", "new_only") {
 				continue
 			}
-			_ = h.services.DB.Table("volume_character_profiles").Where("id = ?", existingID).Updates(record).Error
+			if err := h.services.DB.Table("volume_character_profiles").Where("id = ?", existingID).Updates(record).Error; err != nil {
+				return nil, err
+			}
 			record["id"] = existingID
 		} else {
 			record["created_at"] = time.Now()
@@ -1025,50 +1240,31 @@ func (h *VolumeHandler) generateVolumeCharacterProfilesForVolume(ctx context.Con
 			}
 		}
 		if len(savedIDs) > 0 {
-			_ = h.services.DB.Table("volume_character_profiles").Where("volume_id = ? AND id NOT IN ?", volumeID, savedIDs).Delete(nil).Error
+			if err := h.services.DB.Table("volume_character_profiles").Where("volume_id = ? AND id NOT IN ?", volumeID, savedIDs).Delete(nil).Error; err != nil {
+				return nil, err
+			}
 		}
 	}
 	return map[string]any{"volumeId": volumeID, "count": len(saved), "profiles": saved}, nil
 }
 
-func parseVolumeCharacterProfileItems(content string) []any {
+func parseVolumeCharacterProfileItems(content string) ([]map[string]any, error) {
 	if strings.TrimSpace(content) == "" {
-		return []any{}
+		return nil, fmt.Errorf("AI 未返回角色正文，请检查模型响应及输出 token 上限后重试")
 	}
-	if objectContent := extractJSONObjectContent(content); objectContent != "" {
-		var envelope map[string]any
-		if json.Unmarshal([]byte(cleanJSONQuotes(objectContent)), &envelope) == nil {
-			for _, key := range []string{"characters", "profiles", "items", "data", "result"} {
-				if items, ok := envelope[key].([]any); ok && len(items) > 0 {
-					return items
-				}
-			}
+	items, err := decodeCharacterProfileItems(content, 0)
+	if err != nil {
+		return nil, fmt.Errorf("AI 角色档案格式无法识别或返回不完整，请检查后台角色提示词的 JSON 输出格式（characters 数组，包含 name、summary、description）")
+	}
+	profiles := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if profile := normalizeCharacterProfile(item); profile != nil {
+			profiles = append(profiles, profile)
+		} else {
+			return nil, fmt.Errorf("AI 角色档案缺少姓名或档案内容，请检查后台角色提示词的 name 和 description 字段")
 		}
 	}
-	if jsonText, err := extractPureJSONArray(content); err == nil {
-		jsonText = cleanJSONQuotes(jsonText)
-		var items []any
-		if json.Unmarshal([]byte(jsonText), &items) == nil && len(items) > 0 {
-			return items
-		}
-	}
-	return parseAIJSONArrayFromKeys(content,
-		"profiles",
-		"characters",
-		"items",
-		"data",
-		"result",
-		"list",
-		"character_profiles",
-		"characterProfiles",
-		"volume_character_profiles",
-		"volumeCharacterProfiles",
-		"本卷人设卡",
-		"人设卡",
-		"角色人设",
-		"角色列表",
-		"人物列表",
-	)
+	return profiles, nil
 }
 
 func (h *VolumeHandler) volumeGenerationContext(volumeID int64) (map[string]any, map[string]any, map[string]any, error) {
@@ -1111,13 +1307,19 @@ func (h *VolumeHandler) nextChapterInVolume(volume map[string]any, regenerate bo
 	if volumeStart <= 0 {
 		volumeStart = 1
 	}
-	lastOutline := 0
+	outlined := map[int]bool{}
 	if !regenerate {
-		_ = h.services.DB.Raw(`SELECT COALESCE(MAX(chapter_in_volume), 0) FROM volume_chapter_outlines WHERE volume_id = ?`, volumeID).Scan(&lastOutline).Error
+		for _, row := range h.volumeChapterOutlineRows(volumeID) {
+			civ := pickCompatInt(row["chapter_in_volume"], 0)
+			if asString(volume["status"]) == "COMPLETED" && civ > h.totalChaptersInVolume(volume) {
+				continue
+			}
+			outlined[civ] = true
+		}
 	}
 	lastWritten := 0
 	rows := make([]map[string]any, 0)
-	where := "novel_id = ? AND chapter_number >= ? AND COALESCE(content, '') <> ''"
+	where := "novel_id = ? AND chapter_number >= ? AND TRIM(COALESCE(content, '')) <> ''"
 	args := []any{volume["novel_id"], volumeStart}
 	if volumeEnd := pickCompatInt(volume["chapter_end"], 0); volumeEnd >= volumeStart {
 		where += " AND chapter_number <= ?"
@@ -1134,10 +1336,15 @@ func (h *VolumeHandler) nextChapterInVolume(volume map[string]any, regenerate bo
 			lastWritten = civ
 		}
 	}
-	if lastWritten > lastOutline {
-		return lastWritten + 1
+	return firstMissingOutlineChapter(lastWritten, outlined)
+}
+
+func firstMissingOutlineChapter(lastWritten int, outlined map[int]bool) int {
+	chapter := lastWritten + 1
+	for outlined[chapter] {
+		chapter++
 	}
-	return lastOutline + 1
+	return chapter
 }
 
 func (h *VolumeHandler) totalChaptersInVolume(volume map[string]any) int {
@@ -1176,6 +1383,7 @@ func buildVolumeProfilesMessages(services *service.Services, novel, volume, outl
 	// The managed template is the instruction message; runtime context is sent
 	// separately, so remove template placeholders instead of exposing them.
 	template = strings.TrimSpace(renderPromptTemplate(template, map[string]any{}))
+	template += volumeProfilesOutputContract
 	return appendVolumeProfileContextMessages(
 		[]service.AIMessage{
 			{Role: "system", Content: template},
@@ -1188,6 +1396,13 @@ func buildVolumeProfilesMessages(services *service.Services, novel, volume, outl
 		requirement,
 	)
 }
+
+const volumeProfilesOutputContract = `
+
+【角色档案 JSON 传输格式】
+将按以上提示词生成的完整人设放入 JSON 对象 {"characters":[{"name":"角色姓名","summary":"角色摘要","description":"完整人设内容"}]}。
+每个角色的 name、summary、description 均为字符串。description 保留提示词要求的全部栏目和内容，换行、双引号、反斜杠按 JSON 规则转义。对象外不输出解释或代码围栏。仅在本次任务明确允许无新增角色时可以返回 {"characters":[]}。
+`
 
 func appendVolumeProfileContextMessages(messages []service.AIMessage, outline, highlights, volumeOutline, existingProfiles, requirement string) []service.AIMessage {
 	messages = appendVolumeContextMessage(messages, "【全书大纲】", outline)
@@ -1232,7 +1447,10 @@ func parseNextBatchJsonOutlines(raw string, batchStartInVolume, batchEndInVolume
 	if err != nil {
 		return nil, err
 	}
-	jsonText = cleanJSONQuotes(jsonText)
+	// Do not rewrite punctuation inside valid JSON chapter content.
+	if !json.Valid([]byte(jsonText)) {
+		jsonText = cleanJSONQuotes(jsonText)
+	}
 	var parsed []map[string]any
 	if err := json.Unmarshal([]byte(jsonText), &parsed); err != nil {
 		preview := jsonText
@@ -1293,55 +1511,65 @@ func normalizeNextBatchOutline(item map[string]any, fallbackChapterInVolume int)
 		pickText(item, "outline"),
 		pickText(item, "direction"),
 	)
-	if content != "" {
+	contentFields := 0
+	for key := range item {
+		if key != "chapterInVolume" && key != "chapter_in_volume" && key != "inspirationUses" {
+			contentFields++
+		}
+	}
+	if content != "" && contentFields == 1 {
 		return map[string]any{
 			"chapterInVolume":  chapterInVolume,
+			"inspirationUses":  item["inspirationUses"],
 			"direction":        strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\r", "\n")),
 			"keyPlotPoints":    nil,
 			"foreshadowAction": "NONE",
 			"foreshadowDetail": nil,
 		}, nil
 	}
-	title := normalizeChapterTitle(firstNonBlankString(
-		pickText(item, "title"),
-		pickText(item, "chapterTitle"),
-		pickText(item, "chapter_title"),
-	))
-	if title == "" {
-		return nil, fmt.Errorf("Outline chapter %d missing title", chapterInVolume)
-	}
-	mainCharacters := readStringList(firstNonNil(item, "mainCharacters", "majorCharacters"))
-	if len(mainCharacters) == 0 {
-		return nil, fmt.Errorf("Outline chapter %d missing mainCharacters", chapterInVolume)
-	}
-	unitPurpose := firstNonBlankString(
-		pickText(item, "unitPurpose"),
-		pickText(item, "chapterPurpose"),
-		pickText(item, "purpose"),
-	)
-	if unitPurpose == "" {
-		return nil, fmt.Errorf("Outline chapter %d missing unitPurpose", chapterInVolume)
-	}
-	plotPoints := readStringList(firstNonNil(item, "plotPoints", "keyPlotPoints", "key_plot_points"))
-	cleanedPlotPoints := make([]string, 0, len(plotPoints))
-	for _, plotPoint := range plotPoints {
-		if cleaned := cleanPlotPointText(plotPoint); cleaned != "" {
-			cleanedPlotPoints = append(cleanedPlotPoints, cleaned)
+	// Preserve template-defined fields without enforcing a chapter schema.
+	payload := make(map[string]any, len(item))
+	for key, value := range item {
+		if key != "chapterInVolume" && key != "chapter_in_volume" && key != "inspirationUses" {
+			payload[key] = value
 		}
 	}
-	if len(cleanedPlotPoints) != 5 {
-		return nil, fmt.Errorf("Outline chapter %d plotPoints count must be 5, actual: %d", chapterInVolume, len(cleanedPlotPoints))
+	if !hasOutlineContent(payload) {
+		return nil, fmt.Errorf("Outline chapter %d has no content", chapterInVolume)
+	}
+	serialized, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"chapterInVolume":  chapterInVolume,
-		"title":            title,
-		"mainCharacters":   mainCharacters,
-		"unitPurpose":      unitPurpose,
-		"keyPlotPoints":    cleanedPlotPoints,
-		"direction":        buildStructuredOutlineText(chapterInVolume, title, mainCharacters, unitPurpose, cleanedPlotPoints),
+		"inspirationUses":  item["inspirationUses"],
+		"direction":        string(serialized),
 		"foreshadowAction": "NONE",
 		"foreshadowDetail": nil,
 	}, nil
+}
+
+func hasOutlineContent(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case bool, float64, json.Number:
+		return true
+	case map[string]any:
+		for _, child := range typed {
+			if hasOutlineContent(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if hasOutlineContent(child) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseOutlineChapterInVolume(item map[string]any) int {

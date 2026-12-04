@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "created_at": "2026-11-07T00:44:41.687776+00:00",
+  "files": {
+    "profile.md": "f08f05c3f7364501747e9e005f3d3b5666bdf70d6c95c4a414daba1cf62cba84",
+    "contract.json": "2fb089cd8987e15b3266efcebc70eb9e94258b2f0a85333cc5c6a9e386eecbbc",
+    "benchmark.json": "4a17188a233028d10f02e96672097519845b70797d9366381da28c5e5d565cb8",
+    "model.json": "236d78d9378228848fce3cdf4567c361906bf6eab167ee0b54acee89c600a1f1",
+    "settings.json": "723355a0158d502d5f321c8a2cc1d59dc91e410fa4aa9f0d952826dc6451d98b",
+    "reference/peer-final.txt": "97fb65869762c7196af09222d4e3f15716899c754b05f121c6b49584e46c9116",
+    "reference/peer-initial.txt": "337b580863ef040f7350e9f17d632c49f2e7d1d417ad671d4b4681fcab9d6303",
+    "reference/source.txt": "bd3e6e9586d4f95af1f97265116bb49603bbbf249175d88e0a4a8705580df19e",
+    "reference/user-result.txt": "dd7e036c2dda4333490c3d5fb1c216bd37c50d41e0efa0e9b4a70ef3299d873a"
+  },
+  "effective_settings": {
+    "endpoint": "https://ai-gateway.edgeone.link/v1/providers/zhuque-text/classify",
+    "is_merge": true,
+    "repeats": 2,
+    "max_requests": 8,
+    "quality_min": 3.5,
+    "quality_pair_tolerance": 0.5,
+    "quality_mean_tolerance": 0.25,
+    "min_flagged_improvement": 0.05,
+    "detector_regression_tolerance": 0.05,
+    "min_win_fraction": 0.5
+  }
+}

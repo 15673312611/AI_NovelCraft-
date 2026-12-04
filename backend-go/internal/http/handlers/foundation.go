@@ -159,7 +159,7 @@ func (h *FoundationHandler) GenerateStream(c *gin.Context) {
 		return
 	}
 	var generated strings.Builder
-	_, err = h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "novel_foundation_"+asset, func(chunk string) error {
+	_, err = h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "novel_foundation_"+asset, func(chunk string) error {
 		generated.WriteString(chunk)
 		writeSSERaw(c, "chunk", chunk)
 		c.Writer.Flush()
@@ -751,13 +751,17 @@ func decodeCharacterProfileItems(content string, depth int) ([]map[string]any, e
 	}
 	for _, candidate := range candidates {
 		var value any
-		cleaned := sanitizeAIJSONText(candidate)
-		if err := json.Unmarshal([]byte(cleaned), &value); err != nil {
-			if err = json.Unmarshal([]byte(repairLooseJSONStringQuotes(cleaned)), &value); err != nil {
-				continue
+		// Decode valid JSON before repairing loose model output. Global quote
+		// replacement corrupts punctuation and JSON serialized inside a string.
+		if err := json.Unmarshal([]byte(candidate), &value); err != nil {
+			cleaned := sanitizeAIJSONText(candidate)
+			if err = json.Unmarshal([]byte(cleaned), &value); err != nil {
+				if err = json.Unmarshal([]byte(repairLooseJSONStringQuotes(cleaned)), &value); err != nil {
+					continue
+				}
 			}
 		}
-		if items := characterProfileItemsFromValue(value, depth); len(items) > 0 {
+		if items := characterProfileItemsFromValue(value, depth); items != nil {
 			return items, nil
 		}
 	}
@@ -765,6 +769,9 @@ func decodeCharacterProfileItems(content string, depth int) ([]map[string]any, e
 }
 
 func characterProfileItemsFromValue(value any, depth int) []map[string]any {
+	if depth > 8 {
+		return nil
+	}
 	switch typed := value.(type) {
 	case string:
 		items, _ := decodeCharacterProfileItems(typed, depth+1)
@@ -774,18 +781,22 @@ func characterProfileItemsFromValue(value any, depth int) []map[string]any {
 		for _, value := range typed {
 			if profile, ok := value.(map[string]any); ok {
 				items = append(items, profile)
+				continue
 			}
+			// An explicit empty array is a valid append-mode response, but a
+			// non-empty array containing scalars is malformed model output.
+			return nil
 		}
 		return items
 	case map[string]any:
-		for _, key := range []string{"characters", "characterprofile", "characterprofiles", "characterprofileslist", "characterarchives", "roles", "roleprofiles", "items", "list", "data", "result", "output", "response", "payload", "content", "角色", "角色档案", "人物", "人物档案"} {
+		for _, key := range []string{"characters", "profiles", "characterprofile", "characterprofiles", "volumecharacterprofiles", "characterprofileslist", "characterarchives", "roles", "roleprofiles", "items", "list", "data", "result", "output", "response", "payload", "content", "角色", "角色档案", "人物", "人物档案", "本卷人设卡", "人设卡", "角色人设", "角色列表", "人物列表"} {
 			if nested, exists := characterEnvelopeValue(typed, key); exists {
-				if items := characterProfileItemsFromValue(nested, depth+1); len(items) > 0 {
+				if items := characterProfileItemsFromValue(nested, depth+1); items != nil {
 					return items
 				}
 			}
 		}
-		if firstCharacterText(typed, "name", "character_name", "characterName", "character", "角色名", "姓名") != "" {
+		if firstCharacterText(typed, "name", "character_name", "characterName", "character", "角色名", "角色名称", "姓名") != "" {
 			return []map[string]any{typed}
 		}
 	}
@@ -804,7 +815,7 @@ func characterEnvelopeValue(value map[string]any, wanted string) (any, bool) {
 }
 
 func normalizeCharacterProfile(item map[string]any) map[string]any {
-	name := firstCharacterText(item, "name", "character_name", "characterName", "character", "角色名", "姓名")
+	name := firstCharacterText(item, "name", "character_name", "characterName", "character", "角色名", "角色名称", "姓名")
 	summary := firstCharacterText(item, "summary", "brief", "overview", "摘要", "简介", "概述")
 	description := firstCharacterText(item, "description", "profile", "character_profile", "details", "档案", "角色档案", "描述", "详情")
 	if description == "" {
@@ -993,25 +1004,17 @@ func foundationBlueprintContext(db *gorm.DB, novelID int64) string {
 		}
 		parts := []string{name}
 		if value := strings.TrimSpace(asString(row["summary"])); value != "" {
-			parts = append(parts, "summary："+truncateFoundationContext(value, 360))
+			parts = append(parts, "summary："+value)
 		}
 		if value := strings.TrimSpace(asString(row["description"])); value != "" {
-			parts = append(parts, "description："+truncateFoundationContext(value, 1200))
+			parts = append(parts, "description："+value)
 		}
 		lines = append(lines, strings.Join(parts, "\n"))
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	return base + "\n\n【第一卷十维角色档案】\n" + truncateFoundationContext(strings.Join(lines, "\n\n"), 7500)
-}
-
-func truncateFoundationContext(content string, limit int) string {
-	content = strings.TrimSpace(content)
-	if limit <= 0 || len([]rune(content)) <= limit {
-		return content
-	}
-	return string([]rune(content)[:limit]) + "..."
+	return base + "\n\n【第一卷十维角色档案】\n" + strings.Join(lines, "\n\n")
 }
 
 func seedFirstVolumeProfiles(tx *gorm.DB, novelID, volumeID int64, volumeNumber int) error {
@@ -1051,7 +1054,7 @@ func seedFirstVolumeProfiles(tx *gorm.DB, novelID, volumeID int64, volumeNumber 
 		if isJSON {
 			currentPersona = firstPayloadText(profile, "external_persona")
 			if currentState := strings.TrimSpace(asString(row["current_state"])); currentState != "" {
-				currentPersona = firstNonBlankString(currentPersona+"；当前状态："+truncateFoundationContext(currentState, 800), currentState)
+				currentPersona = firstNonBlankString(currentPersona+"；当前状态："+currentState, currentState)
 			}
 		}
 		// 新版角色档案把 profile_json 直接存为纯文本描述（非 JSON）。

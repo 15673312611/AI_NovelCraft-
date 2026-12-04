@@ -4,6 +4,7 @@ import {
   App,
   Avatar,
   Badge,
+  Breadcrumb,
   Button,
   Drawer,
   Dropdown,
@@ -28,6 +29,8 @@ import {
   LogoutOutlined,
   MailOutlined,
   MenuOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   NotificationOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -72,6 +75,7 @@ const navigationSections: Array<{ title: string; items: NavigationItem[] }> = [
       { key: '/templates', label: '\u6a21\u677f\u7ba1\u7406', blurb: '\u6a21\u677f\u4e0e\u63d0\u793a\u8bcd\u5e93', section: '\u6a21\u677f', icon: <FileTextOutlined /> },
       { key: '/generators', label: '\u751f\u6210\u5668\u63d0\u793a\u8bcd', blurb: '\u5de5\u5177\u7bb1\u751f\u6210\u5668\u4e0e\u5b9e\u9645 Prompt', section: '\u6a21\u677f', icon: <RobotOutlined /> },
       { key: '/agent-skills', label: 'Agent Skills', blurb: 'Agent 可用 skills 与策略资产', section: 'AI', icon: <RobotOutlined /> },
+      { key: '/error-logs', label: '错误日志', blurb: '写作、账本和灵感的失败与恢复记录', section: '日志', icon: <FileSearchOutlined /> },
       { key: '/prompt-optimizer', label: '\u63d0\u793a\u8bcd\u4f18\u5316', blurb: '\u63d0\u793a\u8bcd\u5b9e\u9a8c\u4e0e\u8ba8\u8bba', section: '\u5b9e\u9a8c\u5ba4', icon: <BulbOutlined /> },
       { key: '/system', label: '\u7cfb\u7edf\u914d\u7f6e', blurb: '\u5e73\u53f0\u8fd0\u884c\u53c2\u6570', section: '\u7cfb\u7edf', icon: <SettingOutlined /> },
       { key: '/logs', label: '\u64cd\u4f5c\u65e5\u5fd7', blurb: '\u540e\u53f0\u884c\u4e3a\u8bb0\u5f55', section: '\u65e5\u5fd7', icon: <FileSearchOutlined /> },
@@ -109,17 +113,17 @@ const RootLayout = styled(Layout)`
   background: transparent;
 `
 
-const DesktopSider = styled(Sider)`
+const DesktopSider = styled(Sider, { shouldForwardProp: (prop) => prop !== '$collapsed' })<{ $collapsed?: boolean }>`
   position: fixed !important;
   inset: 0 auto 0 0;
   z-index: 100;
-  width: 256px !important;
-  max-width: 256px !important;
-  min-width: 256px !important;
+  width: ${({ $collapsed }) => ($collapsed ? '64px' : '220px')} !important;
+  max-width: ${({ $collapsed }) => ($collapsed ? '64px' : '220px')} !important;
+  min-width: ${({ $collapsed }) => ($collapsed ? '64px' : '220px')} !important;
   background: transparent !important;
 
   .ant-layout-sider-children {
-    padding: 20px 16px 16px;
+    padding: 0;
   }
 `
 
@@ -127,33 +131,30 @@ const SiderInner = styled.div`
   display: flex;
   flex-direction: column;
   height: 100%;
-  border: 1px solid ${designTokens.surfaces.border};
-  border-radius: 18px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.96) 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.92) inset,
-    ${designTokens.shadows.md};
+  border-right: 0;
+  background: ${designTokens.surfaces.panel};
   overflow: hidden;
 `
 
 const BrandArea = styled.div`
-  padding: 22px 18px 18px;
+  height: 56px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
   border-bottom: 1px solid ${designTokens.surfaces.borderSubtle};
 `
 
 const BrandMark = styled.div`
-  width: 36px;
-  height: 36px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
-  background: ${designTokens.gradients.primary};
+  border-radius: 6px;
+  background: ${designTokens.colors.primary};
   color: #fff;
   font-size: 16px;
-  font-weight: 800;
-  box-shadow: ${designTokens.shadows.glow.primary};
+  font-weight: 600;
 `
 
 const MenuArea = styled.div`
@@ -173,13 +174,11 @@ const SectionLabel = styled.div`
 `
 
 const SiderFooter = styled.div`
-  padding: 16px 18px 18px;
-  border-top: 1px solid ${designTokens.surfaces.borderSubtle};
-  background: linear-gradient(180deg, rgba(248, 250, 252, 0.9) 0%, rgba(243, 246, 251, 0.96) 100%);
+  display: none;
 `
 
-const MainLayout = styled(Layout)<{ $mobile: boolean }>`
-  margin-left: ${({ $mobile }) => ($mobile ? '0' : '256px')};
+const MainLayout = styled(Layout)<{ $mobile: boolean; $collapsed?: boolean }>`
+  margin-left: ${({ $mobile, $collapsed }) => ($mobile ? '0' : $collapsed ? '64px' : '220px')};
   background: transparent;
 `
 
@@ -191,12 +190,11 @@ const TopBar = styled(Header)`
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  height: 64px !important;
+  height: 56px !important;
   padding: 0 24px !important;
-  background: rgba(248, 251, 255, 0.82) !important;
+  background: #fff !important;
   border-bottom: 1px solid ${designTokens.surfaces.borderSubtle};
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.03);
-  backdrop-filter: blur(14px);
+  box-shadow: none;
 `
 
 const HeaderCluster = styled.div`
@@ -224,7 +222,7 @@ const ContentShell = styled(Content)`
   }
 `
 
-const SearchBox = styled(Input.Search)`
+const SearchBox = styled(Input)`
   width: min(360px, 36vw);
 
   @media (max-width: 992px) {
@@ -238,8 +236,9 @@ const UserButton = styled.button`
   gap: 10px;
   padding: 5px 8px 5px 5px;
   border: 1px solid ${designTokens.surfaces.border};
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.92);
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
   color: inherit;
   cursor: pointer;
   transition:
@@ -248,9 +247,7 @@ const UserButton = styled.button`
     transform ${designTokens.transitions.fast};
 
   &:hover {
-    transform: translateY(-1px);
-    border-color: #dbe3ef;
-    box-shadow: 0 10px 22px rgba(15, 23, 42, 0.06);
+    background: ${designTokens.surfaces.panelMuted};
   }
 `
 
@@ -286,6 +283,11 @@ const AdminLayout = () => {
   const [userName, setUserName] = useState('\u7ba1\u7406\u5458')
   const [userRole, setUserRole] = useState('\u7cfb\u7edf\u63a7\u5236\u53f0')
   const [searchValue, setSearchValue] = useState('')
+  const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem('novel-admin-sider-collapsed') === '1')
+
+  useEffect(() => {
+    window.localStorage.setItem('novel-admin-sider-collapsed', collapsed ? '1' : '0')
+  }, [collapsed])
 
   const isMobile = !screens.lg
   const activeItem = useMemo(() => getActiveItem(location.pathname), [location.pathname])
@@ -390,7 +392,6 @@ const AdminLayout = () => {
             <Title level={5} style={{ margin: 0, color: designTokens.text.primary }}>
               Novel Admin
             </Title>
-            <Text style={{ color: designTokens.text.tertiary }}>{'\u7b80\u7ea6\u540e\u53f0\u7ba1\u7406\u7cfb\u7edf'}</Text>
           </div>
         </Space>
       </BrandArea>
@@ -415,7 +416,8 @@ const AdminLayout = () => {
   return (
     <RootLayout>
       {!isMobile && (
-        <DesktopSider width={256} trigger={null}>
+        <DesktopSider $collapsed={collapsed} width={collapsed ? 64 : 220} collapsed={collapsed} collapsedWidth={64} trigger={null}>
+          <Button type="text" aria-label={collapsed ? '展开侧边栏' : '折叠侧边栏'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed((value) => !value)} style={{ position: 'absolute', top: 16, right: -18, zIndex: 2, background: '#fff', border: '1px solid var(--border)' }} />
           {siderContent}
         </DesktopSider>
       )}
@@ -424,27 +426,22 @@ const AdminLayout = () => {
         {siderContent}
       </Drawer>
 
-      <MainLayout $mobile={isMobile}>
+      <MainLayout $mobile={isMobile} $collapsed={collapsed}>
         <TopBar>
           <HeaderCluster>
-            {isMobile && <HeaderButton icon={<MenuOutlined />} onClick={() => setDrawerOpen(true)} />}
-            <div style={{ minWidth: 0 }}>
-              <Title level={5} style={{ margin: 0, color: designTokens.text.primary }}>
-                {activeItem.label}
-              </Title>
-              {!isMobile && <Text style={{ color: designTokens.text.tertiary }}>{activeItem.blurb}</Text>}
-            </div>
+            <HeaderButton icon={isMobile ? <MenuOutlined /> : <MenuFoldOutlined />} aria-label="切换导航" onClick={() => (isMobile ? setDrawerOpen(true) : setCollapsed((value) => !value))} />
+            <Breadcrumb items={[{ title: '首页' }, { title: activeItem.label }]} />
           </HeaderCluster>
 
           <HeaderCluster style={{ flex: 1, justifyContent: 'flex-end' }}>
             {!isMobile && (
               <SearchBox
                 allowClear
-                placeholder={'\u641c\u7d22\u9875\u9762'}
+                placeholder="搜索页面  ⌘K"
                 prefix={<SearchOutlined style={{ color: designTokens.text.tertiary }} />}
                 value={searchValue}
                 onChange={(event) => setSearchValue(event.target.value)}
-                onSearch={handleGlobalSearch}
+                onPressEnter={(event) => handleGlobalSearch(event.currentTarget.value)}
               />
             )}
             <Badge dot>

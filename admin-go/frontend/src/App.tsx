@@ -10,6 +10,7 @@ import EmailConfigPage from './pages/EmailConfig'
 import EmailVerificationLogs from './pages/EmailVerificationLogs'
 import Login from './pages/Login'
 import OperationLogs from './pages/Logs/OperationLogs'
+import ErrorLogs from './pages/Logs/ErrorLogs'
 import NovelDetail from './pages/Novels/NovelDetail'
 import NovelList from './pages/Novels/NovelList'
 import PromptOptimizer from './pages/PromptOptimizer'
@@ -90,6 +91,7 @@ function App() {
           <Route path="qimao/short-story" element={<QimaoList presetCategory="short_story" />} />
           <Route path="system" element={<SystemConfig />} />
           <Route path="logs" element={<OperationLogs />} />
+          <Route path="error-logs" element={<ErrorLogs />} />
         </Route>
       </Routes>
     </BrowserRouter>

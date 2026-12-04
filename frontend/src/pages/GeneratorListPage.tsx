@@ -221,6 +221,7 @@ const GeneratorListPage: React.FC = () => {
   });
 
   const showCoverCard = activeCategory === 'all' || activeCategory === 'visual';
+  const showTraceCard = activeCategory === 'all' || activeCategory === 'writing';
 
   return (
     <div className="generator-list-page">
@@ -277,6 +278,30 @@ const GeneratorListPage: React.FC = () => {
                 >
                   视觉设计
                 </span>
+              </span>
+            </button>
+          )}
+
+          {showTraceCard && (
+            <button
+              type="button"
+              className="generator-card generator-trace-card"
+              onClick={() => navigate('/ai-generators/trace-removal')}
+            >
+              <i className="generator-card-deco fa-solid fa-eraser" aria-hidden="true" />
+              <span className="generator-card-header">
+                <span className="generator-icon">
+                  <i className="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+                </span>
+                <span className="generator-trace-card-badge">正文处理</span>
+              </span>
+              <span className="generator-content">
+                <strong>小说 AI 消痕</strong>
+                <span>深度改写小说正文，保留人物、设定和事件顺序，让文字读起来更自然。</span>
+              </span>
+              <span className="generator-card-footer">
+                <span className="generator-category-badge writing">强力消痕</span>
+                <span className="generator-trace-card-arrow">开始使用 <i className="fa-solid fa-arrow-right" /></span>
               </span>
             </button>
           )}

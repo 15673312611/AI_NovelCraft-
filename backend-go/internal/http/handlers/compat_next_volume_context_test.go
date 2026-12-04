@@ -117,12 +117,90 @@ func TestBuildNextVolumeBlueprintPromptPrioritizesWrittenFacts(t *testing.T) {
 
 	for _, expected := range []string{
 		"上一卷实际写作结果（优先级高于原蓝图）",
-		"已写正文、完整章纲、人物状态、关系、未完成任务和未回收伏笔属于既成事实",
+		"已写正文及从正文提取的人物状态、关系、未完成任务和未回收伏笔属于既成事实",
 		"进入新地图",
 		"只生成下一卷",
 	} {
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("expected prompt to contain %q, got:\n%s", expected, prompt)
+		}
+	}
+}
+
+func TestNextVolumeBlueprintUsesEarlyHandoffInsteadOfPlannedEnd(t *testing.T) {
+	handler := &CompatHandler{}
+	unexecutedPlan := "旧卷从81章开始的未写剧情和原定卷末高潮"
+	messages := handler.buildNextVolumeBlueprintMessages(
+		map[string]any{"id": int64(1), "title": "测试小说", "description": "测试简介", "outline": "全书方向"},
+		map[string]any{"plot_structure": "全书方向"},
+		[]map[string]any{{"volume_number": 1, "title": "第一卷", "chapter_start": 1, "chapter_end": 100, "content_outline": unexecutedPlan}},
+		map[string]any{}, 2, 81, 30,
+	)
+	if len(messages) != 2 {
+		t.Fatalf("expected two prompt messages, got %d", len(messages))
+	}
+	for _, expected := range []string{"章节：1-80", "提前结束上一卷（原计划到第100章）", "未自动发生", "已解决冲突"} {
+		if !strings.Contains(messages[1].Content+messages[0].Content, expected) {
+			t.Fatalf("handoff prompt missing %q:\n%s\n%s", expected, messages[0].Content, messages[1].Content)
+		}
+	}
+	if strings.Contains(messages[1].Content, "章节：1-100") {
+		t.Fatalf("old planned boundary leaked as the active handoff: %s", messages[1].Content)
+	}
+	if strings.Contains(messages[1].Content, unexecutedPlan) {
+		t.Fatalf("unexecuted old-volume blueprint leaked into the next-volume prompt: %s", messages[1].Content)
+	}
+	if !strings.Contains(messages[1].Content, "未执行计划不作为下一卷剧情依据") {
+		t.Fatalf("early handoff must explain why the old plan is omitted: %s", messages[1].Content)
+	}
+}
+
+func TestNextVolumeBlueprintOmitsUnexecutedPlanAfterVolumeAlreadyClosed(t *testing.T) {
+	handler := &CompatHandler{}
+	unexecutedPlan := "旧卷未执行的后续剧情"
+	messages := handler.buildNextVolumeBlueprintMessages(
+		map[string]any{"id": int64(1), "title": "测试小说", "description": "测试简介", "outline": "全书方向"},
+		map[string]any{"plot_structure": "全书方向"},
+		[]map[string]any{{"id": int64(10), "volume_number": 1, "title": "第一卷", "chapter_start": 1, "chapter_end": 80, "content_outline": unexecutedPlan}},
+		map[string]any{"forceCloseCurrentVolume": true, "forceCloseVolumeId": int64(10)}, 2, 81, 30,
+	)
+	if len(messages) != 2 {
+		t.Fatalf("expected two prompt messages, got %d", len(messages))
+	}
+	if strings.Contains(messages[1].Content, unexecutedPlan) {
+		t.Fatalf("closed volume's unexecuted plan leaked into the next-volume prompt: %s", messages[1].Content)
+	}
+	if !strings.Contains(messages[1].Content, "本次按提前结束本卷处理") {
+		t.Fatalf("explicit early-close request was not reflected in the handoff: %s", messages[1].Content)
+	}
+}
+
+func TestNextVolumeOutlineSnapshotLabelsPlansAsNonFacts(t *testing.T) {
+	context := formatNextVolumeContinuationSnapshot(nextVolumeContinuationSnapshot{
+		chapterOutlines: []map[string]any{{"global_chapter_number": 80, "direction": "正文实际走向"}},
+	})
+	if !strings.Contains(context, "规划参考") || !strings.Contains(context, "以实际正文为准") {
+		t.Fatalf("written outlines must be labeled as plans, got: %s", context)
+	}
+}
+
+func TestNextVolumeDoesNotReintroduceOlderUnexecutedBlueprints(t *testing.T) {
+	handler := &CompatHandler{}
+	for _, forceClose := range []bool{false, true} {
+		messages := handler.buildNextVolumeBlueprintMessages(
+			map[string]any{"id": int64(1)}, nil,
+			[]map[string]any{
+				{"id": int64(10), "volume_number": 1, "chapter_start": 1, "chapter_end": 40, "content_outline": "第一卷原计划第41-100章的未执行高潮"},
+				{"id": int64(20), "volume_number": 2, "chapter_start": 41, "chapter_end": 70, "content_outline": "第二卷蓝图"},
+			},
+			map[string]any{"forceCloseCurrentVolume": forceClose, "forceCloseVolumeId": int64(20)},
+			3, 71, 30,
+		)
+		if strings.Contains(messages[1].Content, "第一卷原计划第41-100章的未执行高潮") {
+			t.Fatal("an older volume's abandoned ending returned to the planning context")
+		}
+		if !forceClose && !strings.Contains(messages[1].Content, "第二卷蓝图") {
+			t.Fatal("ordinary handoff should retain the immediate previous blueprint as planning reference")
 		}
 	}
 }

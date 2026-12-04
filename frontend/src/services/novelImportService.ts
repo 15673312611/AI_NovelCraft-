@@ -13,6 +13,7 @@ export interface ImportedNovelFinalizeResult {
   volumeCount: number
   activeVolumeId?: number | null
   activeVolumeNumber?: number | null
+  nextChapterNumber?: number
   samplingStrategy?: string
   usedFallbackVolumes?: boolean
   enhanced?: boolean
@@ -21,6 +22,13 @@ export interface ImportedNovelFinalizeResult {
   profileGenerationWarnings?: string[]
   warnings?: string[]
   message?: string
+}
+
+export interface ImportedNovelStatus {
+  imported: boolean
+  throughChapter: number
+  outlineReady: boolean
+  setupNeeded: boolean
 }
 
 export const previewNovelImport = async (
@@ -41,7 +49,20 @@ export const finalizeImportedNovel = async (
   payload: {
     chapterIds: number[]
     preferredModel?: string
+    maxTokens?: number
+    basicIdea?: string
+    regenerationRequirement?: string
+    templateId?: number
+    draft?: boolean
   }
 ): Promise<ImportedNovelFinalizeResult> => {
   return await api.post(`/novels/${novelId}/import/finalize`, payload)
+}
+
+export const prepareImportedNovel = async (novelId: number): Promise<ImportedNovelFinalizeResult> => {
+  return await api.post(`/novels/${novelId}/import/prepare`, {})
+}
+
+export const getImportedNovelStatus = async (novelId: number): Promise<ImportedNovelStatus> => {
+  return await api.get(`/novels/${novelId}/import/status`)
 }

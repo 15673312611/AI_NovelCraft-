@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
+	"novel-backend-go/internal/service"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (h *CompatHandler) WritableNovels(c *gin.Context) {
@@ -25,6 +27,16 @@ func (h *CompatHandler) WritableNovels(c *gin.Context) {
 	creationStageFilter := "1 = 1"
 	if h.services.Schema.ColumnExists("novels", "creation_stage") {
 		creationStageFilter = "COALESCE(n.creation_stage, '') <> 'OUTLINE_PENDING'"
+	}
+	outlineReadyFilter := "COALESCE(n.outline, '') <> ''"
+	if h.services.Schema.TableExists("novel_outlines") {
+		outlineReadyFilter = `(
+			COALESCE(n.outline, '') <> ''
+			OR EXISTS (
+				SELECT 1 FROM novel_outlines no
+				WHERE no.novel_id = n.id AND COALESCE(no.plot_structure, '') <> ''
+			)
+		)`
 	}
 	if err := h.services.DB.Raw(`
 		SELECT n.id, n.title, COALESCE(n.subtitle, '') AS subtitle,
@@ -40,7 +52,7 @@ func (h *CompatHandler) WritableNovels(c *gin.Context) {
 		       n.updated_at AS updatedAt
 		FROM novels n
 		WHERE `+ownerWhere+`
-		  AND COALESCE(n.outline, '') <> ''
+		  AND `+outlineReadyFilter+`
 		  AND `+creationStageFilter+`
 		ORDER BY n.updated_at DESC, n.id DESC
 	`, ownerArgs...).Scan(&rows).Error; err != nil {
@@ -57,6 +69,7 @@ type nextVolumeBlueprintContext struct {
 	nextChapterStart  int
 	chaptersPerVolume int
 	totalChapters     int
+	sourceRevision    string
 }
 
 func (h *CompatHandler) loadNextVolumeBlueprintSource(novelID int64) (map[string]any, map[string]any, error) {
@@ -100,8 +113,13 @@ func (h *CompatHandler) loadNextVolumeBlueprintSource(novelID int64) (map[string
 }
 
 func (h *CompatHandler) prepareNextVolumeBlueprintContext(novel, outline map[string]any, payload map[string]any) (*nextVolumeBlueprintContext, error) {
+	novelID := novelIDFromRow(novel)
+	revision, err := h.nextVolumeSourceRevision(h.services.DB, novelID)
+	if err != nil {
+		return nil, err
+	}
 	existing := make([]map[string]any, 0)
-	_ = h.services.DB.Raw(`
+	if err := h.services.DB.Raw(`
 		SELECT id, novel_id, COALESCE(volume_number, 0) AS volume_number,
 		       COALESCE(title, '') AS title, COALESCE(theme, '') AS theme,
 		       COALESCE(content_outline, '') AS content_outline,
@@ -109,7 +127,9 @@ func (h *CompatHandler) prepareNextVolumeBlueprintContext(novel, outline map[str
 		FROM novel_volumes
 		WHERE novel_id = ?
 		ORDER BY volume_number ASC, chapter_start ASC, id ASC
-	`, novel["id"]).Scan(&existing).Error
+	`, novel["id"]).Scan(&existing).Error; err != nil {
+		return nil, err
+	}
 	if len(existing) == 0 {
 		return nil, errors.New("当前小说还没有可承接的卷")
 	}
@@ -119,6 +139,9 @@ func (h *CompatHandler) prepareNextVolumeBlueprintContext(novel, outline map[str
 	// the actual COMPLETED update is performed only when the writer confirms the
 	// edited blueprint.
 	last := copyMap(existing[len(existing)-1])
+	if requestedID := pickCompatInt64(firstNonNil(payload, "forceCloseVolumeId", "currentVolumeId", "force_close_volume_id"), 0); requestedID > 0 && requestedID != pickCompatInt64(last["id"], 0) {
+		return nil, errors.New("当前卷已变化，请刷新卷列表后重试")
+	}
 	chapterStart := pickCompatInt(firstNonNil(last, "chapter_start", "chapterStart"), 1)
 	chapterEnd := pickCompatInt(firstNonNil(last, "chapter_end", "chapterEnd"), 0)
 	if lastWritten := h.lastWrittenChapterInVolume(novelIDFromRow(novel), last); lastWritten >= chapterStart && lastWritten < chapterEnd {
@@ -135,19 +158,9 @@ func (h *CompatHandler) prepareNextVolumeBlueprintContext(novel, outline map[str
 	if totalChapters <= 0 {
 		totalChapters = pickCompatInt(outline["target_chapter_count"], 0)
 	}
-	if totalChapters > 0 && lastChapterEnd >= totalChapters {
-		return nil, fmt.Errorf("当前卷已经是最终卷，目标总章节已覆盖到第%d章", lastChapterEnd)
-	}
-
-	chaptersPerVolume := currentVolumeChapterCount(novel, outline, payload, totalChapters)
-	if chaptersPerVolume <= 0 {
-		chaptersPerVolume = 30
-	}
-	if totalChapters > 0 && nextChapterStart+chaptersPerVolume-1 > totalChapters {
-		chaptersPerVolume = totalChapters - nextChapterStart + 1
-	}
-	if chaptersPerVolume <= 0 {
-		return nil, errors.New("当前卷已经结束，暂无可规划的下一卷章节范围")
+	chaptersPerVolume := nextVolumeChapterCount(novel, outline, payload, nextChapterStart, totalChapters)
+	if err := h.validateNextVolumeSource(h.services.DB, novelID, revision); err != nil {
+		return nil, err
 	}
 
 	return &nextVolumeBlueprintContext{
@@ -157,6 +170,7 @@ func (h *CompatHandler) prepareNextVolumeBlueprintContext(novel, outline map[str
 		nextChapterStart:  nextChapterStart,
 		chaptersPerVolume: chaptersPerVolume,
 		totalChapters:     totalChapters,
+		sourceRevision:    revision,
 	}, nil
 }
 
@@ -279,6 +293,11 @@ func (h *CompatHandler) NextVolumeBlueprintStream(c *gin.Context) {
 		return
 	}
 
+	if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, planContext.nextChapterStart, requestedModelDeep(payload), func(phase string) { writeSSERaw(c, "status", phase); c.Writer.Flush() }); err != nil {
+		writeSSERaw(c, "error", "下一卷规划已暂停，前文章本必须先同步成功："+err.Error())
+		c.Writer.Flush()
+		return
+	}
 	writeSSERaw(c, "status", fmt.Sprintf("正在生成第%d卷蓝图...", planContext.nextVolumeNumber))
 	c.Writer.Flush()
 	messages := h.buildNextVolumeBlueprintMessages(
@@ -290,10 +309,22 @@ func (h *CompatHandler) NextVolumeBlueprintStream(c *gin.Context) {
 		planContext.nextChapterStart,
 		planContext.chaptersPerVolume,
 	)
-	_, err = h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "next_volume_blueprint_preview", func(chunk string) error {
+	if err := h.validateNextVolumeSource(h.services.DB, novelID, planContext.sourceRevision); err != nil {
+		writeSSERaw(c, "error", err.Error())
+		c.Writer.Flush()
+		return
+	}
+	writeSSERaw(c, "source_revision", planContext.sourceRevision)
+	c.Writer.Flush()
+	_, err = h.services.AI.StreamMessagesWithValidation(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "next_volume_blueprint_preview", func(chunk string) error {
 		writeSSERaw(c, "chunk", chunk)
 		c.Writer.Flush()
 		return nil
+	}, func(raw string) error {
+		if _, err := parseMarkdownVolumeBlueprint(raw, planContext.nextVolumeNumber); err != nil {
+			return err
+		}
+		return h.validateNextVolumeSource(h.services.DB, novelID, planContext.sourceRevision)
 	})
 	if err != nil {
 		writeSSERaw(c, "error", err.Error())
@@ -343,18 +374,17 @@ func (h *CompatHandler) ConfirmNextVolumeBlueprint(c *gin.Context) {
 		resultError(c, err.Error())
 		return
 	}
+	if expected := firstPayloadText(payload, "sourceRevision"); expected != "" && expected != planContext.sourceRevision {
+		resultError(c, errNextVolumeSourceChanged.Error())
+		return
+	}
 	plan, err := parseMarkdownVolumeBlueprint(blueprint, planContext.nextVolumeNumber)
 	if err != nil {
 		resultError(c, "解析下一卷蓝图失败: "+err.Error())
 		return
 	}
-	// Validate and parse the writer's exact draft before changing the current
-	// volume. This keeps a malformed draft or a parse error retryable and makes
-	// preview generation side-effect free until this confirmation request.
-	if err := h.forceCloseVolumeBeforeNextGeneration(novelID, volumeID); err != nil {
-		resultError(c, "提前结束当前卷失败: "+err.Error())
-		return
-	}
+	// Closing the source is committed together with the new volume below.
+	payload["forceCloseVolumeId"] = volumeID
 	// Keep the exact text the writer approved, while still using the parsed
 	// title/theme fields for the volume metadata columns.
 	plan["contentOutline"] = blueprint
@@ -419,7 +449,31 @@ func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, nov
 		"updated_at":            time.Now(),
 	}
 
+	alreadyExists := false
 	if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
+		if err := service.LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		var lockedVolumes []struct{ ID int64 }
+		if err := tx.Table("novel_volumes").Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("novel_id = ?", novelID).Order("id ASC").Find(&lockedVolumes).Error; err != nil {
+			return err
+		}
+		services := *h.services
+		services.DB = tx
+		writer := &CompatHandler{services: &services}
+		sourceID := pickCompatInt64(firstNonNil(payload, "forceCloseVolumeId", "currentVolumeId", "force_close_volume_id"), 0)
+		// A retry or concurrent confirmation reuses the committed successor.
+		if existingNext := writer.findNextVolumeAfter(novelID, sourceID); len(existingNext) > 0 {
+			record = existingNext
+			alreadyExists = true
+			return nil
+		}
+		if err := writer.validateNextVolumeSource(tx, novelID, planContext.sourceRevision); err != nil {
+			return err
+		}
+		if err := writer.forceCloseVolumeBeforeNextGenerationTx(tx, novelID, sourceID); err != nil {
+			return err
+		}
 		if err := tx.Table("novel_volumes").Create(record).Error; err != nil {
 			return err
 		}
@@ -435,6 +489,9 @@ func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, nov
 		return tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"creation_stage": "VOLUMES_GENERATED", "updated_at": time.Now()}).Error
 	}); err != nil {
 		return nil, fmt.Errorf("保存下一卷蓝图失败: %w", err)
+	}
+	if alreadyExists {
+		return []map[string]any{record}, nil
 	}
 	if stateErr != nil {
 		record["character_state_warning"] = stateErr.Error()

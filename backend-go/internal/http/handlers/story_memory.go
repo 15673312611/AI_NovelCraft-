@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -21,7 +22,33 @@ func (h *CompatHandler) StoryMemoryStatus(c *gin.Context) {
 	if !requireNovelOwner(c, h.services, id) {
 		return
 	}
-	status, err := h.services.StoryMemoryStatus(id, 0)
+	before := pickCompatInt(c.Query("beforeChapter"), 0)
+	status, err := h.services.StoryMemoryStatus(id, before)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, status)
+}
+
+// Free migration only: opening the writing page must never start extraction.
+func (h *CompatHandler) MigrateLegacyGraphMemory(c *gin.Context) {
+	id := paramInt64(c, "novelId")
+	if !requireNovelOwner(c, h.services, id) {
+		return
+	}
+	var payload struct {
+		BeforeChapter int `json:"beforeChapter"`
+	}
+	if err := c.ShouldBindJSON(&payload); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "参数错误"})
+		return
+	}
+	if err := h.services.TryMigrateLegacyGraph(id); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "旧图谱迁移失败，尚未调用记忆模型：" + err.Error()})
+		return
+	}
+	status, err := h.services.StoryMemoryStatus(id, payload.BeforeChapter)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
 		return
@@ -60,6 +87,20 @@ func (h *CompatHandler) RebuildStoryMemory(c *gin.Context) {
 			if count == 0 {
 				return fmt.Errorf("该章没有已保存正文")
 			}
+			from := number
+			var importedFrom int
+			if err := tx.Model(&service.ChapterMemoryJob{}).Select("COALESCE(MIN(chapter_number),0)").Where("novel_id = ? AND legacy_through >= ?", id, number).Scan(&importedFrom).Error; err != nil {
+				return err
+			}
+			if importedFrom > 0 && importedFrom < from {
+				from = importedFrom
+			}
+			if err := tx.Table("chapters").Where("novel_id = ? AND chapter_number >= ? AND TRIM(COALESCE(content, '')) <> ''", id, from).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > historicalMemoryChapterThreshold {
+				return fmt.Errorf("该操作会使%d章账本失效，已保留当前账本；请确认需要重建的正文范围", count)
+			}
 			return service.InvalidateStoryMemory(tx, id, number)
 		})
 		if err != nil {
@@ -67,11 +108,14 @@ func (h *CompatHandler) RebuildStoryMemory(c *gin.Context) {
 			return
 		}
 	}
-	if err := h.syncStoryMemoryBatch(c.Request.Context(), middleware.CurrentUserID(c), id, 0, requestedModel(payload), nil, true); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
+	before := pickCompatInt(payload["beforeChapter"], 0)
+	// retry 仅控制基础模型失败后是否允许使用页面模型；不改变顺序补账和批次上限。
+	if err := h.syncStoryMemoryBatch(c.Request.Context(), middleware.CurrentUserID(c), id, before, requestedModel(payload), nil, true, boolValue(payload["retry"], false)); err != nil {
+		status, _ := h.services.StoryMemoryStatus(id, before)
+		c.JSON(http.StatusConflict, gin.H{"message": err.Error(), "memory": status})
 		return
 	}
-	status, err := h.services.StoryMemoryStatus(id, 0)
+	status, err := h.services.StoryMemoryStatus(id, before)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
 		return
@@ -81,8 +125,9 @@ func (h *CompatHandler) RebuildStoryMemory(c *gin.Context) {
 
 func decodeStoryLedger(raw string) (NarrativeLedger, error) {
 	var ledger NarrativeLedger
-	if err := json.Unmarshal([]byte(extractJSONPayload(raw)), &ledger); err != nil {
-		return ledger, fmt.Errorf("记忆提取返回了非法 JSON：%w", err)
+	payload := extractJSONPayload(raw)
+	if err := json.Unmarshal([]byte(payload), &ledger); err != nil {
+		return ledger, fmt.Errorf("记忆提取返回了非法 JSON：%s", service.FormatJSONSyntaxError(payload, err))
 	}
 	if strings.TrimSpace(ledger.Protagonist.Name) == "" {
 		return ledger, fmt.Errorf("记忆提取缺少主角信息")
@@ -94,9 +139,11 @@ func decodeStoryLedger(raw string) (NarrativeLedger, error) {
 }
 
 func (h *CompatHandler) syncStoryMemoryBefore(ctx context.Context, userID, novelID int64, before int, model string, progress func(string)) error {
-	return h.syncStoryMemoryBatch(ctx, userID, novelID, before, model, progress, false)
+	return h.syncStoryMemoryBatch(ctx, userID, novelID, before, model, progress, false, false)
 }
 
+// A valid older checkpoint is insufficient when a newer preceding chapter is
+// unsynchronized. Every generation context must cover the whole written prefix.
 func requireReadyStoryMemory(status service.StoryMemoryStatus) error {
 	if status.PendingFrom > 0 {
 		for _, item := range status.Chapters {
@@ -109,16 +156,21 @@ func requireReadyStoryMemory(status service.StoryMemoryStatus) error {
 	return nil
 }
 
+// The UI must offer repair even if an edit happened after its preflight check.
+func (h *CompatHandler) writeStoryMemoryRequired(c *gin.Context, novelID int64, before int) {
+	if status, err := h.services.StoryMemoryStatus(novelID, before); err == nil && status.PendingFrom > 0 {
+		writeSSE(c, "memory_required", status)
+	}
+}
+
 const automaticMemoryChapterLimit = 3
 const manualMemoryChapterLimit = 5
-const automaticMemoryBodyLimit = 20000
-const manualMemoryBodyLimit = 30000
+const historicalMemoryChapterThreshold = 20 // Protect explicit whole-prefix invalidation only.
 
 // Plan before any model call. A write action never starts a large hidden
 // rebuild; explicit updates advance by a bounded batch and are resumable.
-func storyMemoryBatchPlan(status service.StoryMemoryStatus, chapterLimit, bodyLimit int) ([]service.MemoryChapterStatus, error) {
+func storyMemoryBatchPlan(status service.StoryMemoryStatus, chapterLimit int) ([]service.MemoryChapterStatus, error) {
 	plan := []service.MemoryChapterStatus{}
-	chars := 0
 	for _, item := range status.Chapters {
 		if item.State == "ready" {
 			continue
@@ -129,35 +181,65 @@ func storyMemoryBatchPlan(status service.StoryMemoryStatus, chapterLimit, bodyLi
 		if len(plan) >= chapterLimit {
 			break
 		}
-		if chars+item.ContentChars > bodyLimit {
-			if len(plan) == 0 {
-				return nil, fmt.Errorf("第%d章正文超过本次同步的 %d 字符预算，请拆分长章节后重试", item.ChapterNumber, bodyLimit)
-			}
-			break
-		}
 		plan = append(plan, item)
-		chars += item.ContentChars
 	}
 	return plan, nil
 }
 
-func (h *CompatHandler) syncStoryMemoryBatch(ctx context.Context, userID, novelID int64, before int, model string, progress func(string), manual bool) error {
+func (h *CompatHandler) syncStoryMemoryBatch(ctx context.Context, userID, novelID int64, before int, model string, progress func(string), manual, manualRetry bool) error {
 	status, err := h.services.StoryMemoryStatus(novelID, before)
 	if err != nil {
 		return err
 	}
-	chapterLimit, bodyLimit := automaticMemoryChapterLimit, automaticMemoryBodyLimit
-	if manual {
-		chapterLimit, bodyLimit = manualMemoryChapterLimit, manualMemoryBodyLimit
+	if status.PendingCount == 0 {
+		return nil
 	}
-	plan, err := storyMemoryBatchPlan(status, chapterLimit, bodyLimit)
+	if status.ImportPreparation != nil && status.ImportPreparation.PendingCount > 0 {
+		// An imported prefix uses one full-text read per context-sized range.
+		// Do not run the optional reader/inspiration request for every old chapter.
+		if !manual {
+			return requireReadyStoryMemory(status)
+		}
+		return h.syncImportedMemoryOnce(ctx, userID, novelID, status, model, manual && manualRetry)
+	}
+	// Legacy import is a free compatibility step, never a prerequisite for
+	// repairing the current ledger. Already migrated books use their ledger.
+	if status.GraphMigration == nil || status.GraphMigration.Status != "migrated" {
+		if migrationErr := h.services.TryMigrateLegacyGraph(novelID); migrationErr != nil {
+			log.Printf("legacy import unavailable; continuing bounded ledger repair for novel %d: %v", novelID, migrationErr)
+		}
+		status, err = h.services.StoryMemoryStatus(novelID, before)
+		if err != nil {
+			return err
+		}
+	}
+	chapterLimit := automaticMemoryChapterLimit
+	if manual {
+		chapterLimit = manualMemoryChapterLimit
+	}
+	plan, err := storyMemoryBatchPlan(status, chapterLimit)
 	if err != nil {
 		return err
 	}
-	if !manual && len(plan) < status.PendingCount {
-		return fmt.Errorf("前文有 %d 章记忆待更新（正文约 %d 字符），请先在「故事记忆」中分批更新，本次尚未调用记忆模型", status.PendingCount, status.PendingChars)
+	importStart, err := h.services.ImportedMemoryStart(novelID)
+	if err != nil {
+		return err
 	}
-	processedChars := 0
+	importThrough, err := h.services.ImportedMemoryThrough(novelID)
+	if err != nil {
+		return err
+	}
+	if status.PendingFrom < importStart && importThrough >= importStart {
+		for i, item := range plan {
+			if item.ChapterNumber >= importStart {
+				plan = plan[:i]
+				break
+			}
+		}
+	}
+	if !manual && len(plan) < status.PendingCount {
+		return fmt.Errorf("前文有 %d 章账本待同步（正文约 %d 字符），请先在同步账本弹窗中更新，本次尚未调用记忆模型", status.PendingCount, status.PendingChars)
+	}
 	for _, item := range plan {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -172,20 +254,25 @@ func (h *CompatHandler) syncStoryMemoryBatch(ctx context.Context, userID, novelI
 		if err := h.services.DB.Table("chapters").Select("title, content").Where("novel_id = ? AND chapter_number = ?", novelID, item.ChapterNumber).Take(&chapter).Error; err != nil {
 			return err
 		}
-		processedChars += len([]rune(chapter.Content))
-		if processedChars > bodyLimit {
-			return fmt.Errorf("同步期间正文发生变化，已到本批正文预算，请重新查看范围后继续更新")
-		}
-		if err := h.rollNarrativeLedgerForChapter(ctx, userID, novelID, item.ChapterNumber, chapter.Title, chapter.Content, model); err != nil {
+		if err := h.rollNarrativeLedgerForChapter(ctx, userID, novelID, item.ChapterNumber, chapter.Title, chapter.Content, model, manual && manualRetry); err != nil {
 			return fmt.Errorf("第%d章记忆同步失败：%w", item.ChapterNumber, err)
+		}
+		// A failed ledger interrupts chapter generation before the reader step.
+		// Resume that skipped step after repair; reader failures remain optional
+		// and are recorded in the inspiration pool without invalidating memory.
+		if progress != nil {
+			progress(fmt.Sprintf("正在补充第%d章读者灵感…", item.ChapterNumber))
+		}
+		if err := h.readChapterInspirations(ctx, userID, novelID, item.ChapterNumber); err != nil {
+			log.Printf("memory repaired; inspiration pending for novel %d chapter %d: %v", novelID, item.ChapterNumber, err)
 		}
 	}
 	status, err = h.services.StoryMemoryStatus(novelID, before)
 	if err != nil {
 		return err
 	}
-	if !manual && status.PendingFrom > 0 {
-		return fmt.Errorf("第%d章开始的记忆仍待同步，请重试", status.PendingFrom)
+	if !manual {
+		return requireReadyStoryMemory(status)
 	}
 	return nil
 }

@@ -205,9 +205,15 @@ func (s *DocumentService) SearchByNovel(novelID int64, keyword string) ([]model.
 	if s.schema.ColumnExists(table, "updated_at") {
 		orderBy = "updated_at DESC, id DESC"
 	}
+	wordCountExpr := "0 AS word_count"
+	if s.schema.ColumnExists(table, "word_count") {
+		wordCountExpr = "COALESCE(word_count, 0) AS word_count"
+	} else if s.schema.ColumnExists(table, "content") {
+		wordCountExpr = "CHAR_LENGTH(COALESCE(content, '')) AS word_count"
+	}
 	err := s.db.Raw(`
 		SELECT id, novel_id, folder_id, title, `+contentExpr+`,
-		       COALESCE(sort_order, 0) AS sort_order, COALESCE(word_count, 0) AS word_count,
+		       COALESCE(sort_order, 0) AS sort_order, `+wordCountExpr+`,
 		       created_at, updated_at
 		FROM `+table+`
 		WHERE `+where+`

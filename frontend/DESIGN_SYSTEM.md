@@ -1,5 +1,7 @@
 # 🎨 现代化设计系统
 
+> 历史设计提案：本文部分示例值与当前实现不一致，不作为覆盖现有页面外观的依据。当前代码结构和修改约束见 [FRONTEND_ARCHITECTURE.md](./FRONTEND_ARCHITECTURE.md) 与 [AGENTS.md](./AGENTS.md)。保留各页面的视觉差异。
+
 ## 概述
 
 全新的现代化、简约、专业的设计系统，灵感来源于 Notion、Linear、Vercel 等现代 SaaS 产品。

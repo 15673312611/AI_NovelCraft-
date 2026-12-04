@@ -1,0 +1,244 @@
+{
+  "v000": {
+    "samples": [
+      {
+        "sample": "dense01__r1",
+        "paragraphs": 8,
+        "chars": 146,
+        "source_similarity": 0.6977,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 3.5,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "dense01__r2",
+        "paragraphs": 8,
+        "chars": 149,
+        "source_similarity": 0.7374,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 3.5,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "action02__r1",
+        "paragraphs": 13,
+        "chars": 225,
+        "source_similarity": 0.8409,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "action02__r2",
+        "paragraphs": 13,
+        "chars": 222,
+        "source_similarity": 0.8,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "horror03__r1",
+        "paragraphs": 15,
+        "chars": 228,
+        "source_similarity": 0.6287,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 3.5,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "horror03__r2",
+        "paragraphs": 15,
+        "chars": 226,
+        "source_similarity": 0.6032,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 3.5,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "voice04__r1",
+        "paragraphs": 6,
+        "chars": 109,
+        "source_similarity": 0.8437,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "voice04__r2",
+        "paragraphs": 6,
+        "chars": 112,
+        "source_similarity": 0.8757,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      }
+    ],
+    "mean_chars": 177.125,
+    "mean_source_similarity": 0.7534125
+  },
+  "v001": {
+    "samples": [
+      {
+        "sample": "dense01__r1",
+        "paragraphs": 8,
+        "chars": 190,
+        "source_similarity": 0.6242,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "dense01__r2",
+        "paragraphs": 8,
+        "chars": 193,
+        "source_similarity": 0.6714,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "action02__r1",
+        "paragraphs": 13,
+        "chars": 273,
+        "source_similarity": 0.7482,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "action02__r2",
+        "paragraphs": 13,
+        "chars": 270,
+        "source_similarity": 0.7756,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 3.5,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "horror03__r1",
+        "paragraphs": 15,
+        "chars": 267,
+        "source_similarity": 0.5801,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 3.5,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "horror03__r2",
+        "paragraphs": 15,
+        "chars": 278,
+        "source_similarity": 0.5237,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 3.5,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "voice04__r1",
+        "paragraphs": 6,
+        "chars": 127,
+        "source_similarity": 0.8081,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      },
+      {
+        "sample": "voice04__r2",
+        "paragraphs": 6,
+        "chars": 126,
+        "source_similarity": 0.8508,
+        "literal_checks": true,
+        "self_scores": {
+          "style": 4.0,
+          "naturalness": 4.0,
+          "coherence": 4.5,
+          "character": 4.0,
+          "task": 4.5
+        }
+      }
+    ],
+    "mean_chars": 215.5,
+    "mean_source_similarity": 0.6977625
+  },
+  "limitations": [
+    "会话内探索，非隔离调用，样本来自当前助手，不是部署模型。",
+    "字面检查和语义自评不证明全部事实正确。",
+    "未调用朱雀或evaluate/compare，不更新champion，v001是待实测设计。",
+    "验收集未生成或用于选版，未完成泛化验收。"
+  ]
+}

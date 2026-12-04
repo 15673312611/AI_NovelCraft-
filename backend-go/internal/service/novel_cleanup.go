@@ -8,6 +8,9 @@ import (
 
 var novelRelatedTables = []string{
 	"ledger_compactions",
+	"novel_imported_memories",
+	"legacy_graph_migrations",
+	"novel_inspiration_pools",
 	"ai_conversation",
 	"ai_tasks",
 	"agent_runs",

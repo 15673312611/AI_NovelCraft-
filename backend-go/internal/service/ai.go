@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -24,7 +25,8 @@ import (
 const (
 	defaultEstimatedOutputChars = 1000
 	aiConnectTimeout            = 30 * time.Second
-	aiStreamReadTimeout         = 600 * time.Second
+	aiRequestTimeout            = 900 * time.Second
+	aiStreamReadTimeout         = 900 * time.Second
 )
 
 var (
@@ -78,8 +80,9 @@ func NewAIService(db *gorm.DB, schema *store.SchemaInspector) *AIService {
 	return &AIService{
 		db:     db,
 		schema: schema,
-		client: &http.Client{Timeout: 300 * time.Second},
+		client: &http.Client{Timeout: aiRequestTimeout},
 		streamClient: &http.Client{
+			Timeout: aiRequestTimeout,
 			Transport: &http.Transport{
 				Proxy: http.ProxyFromEnvironment,
 				DialContext: (&net.Dialer{
@@ -107,14 +110,18 @@ func (s *AIService) CallMessages(ctx context.Context, userID int64, messages []A
 }
 
 func (s *AIService) CallMessagesWithConfig(ctx context.Context, userID int64, messages []AIMessage, modelID string, requestConfig *AIRequestConfig, maxTokens *int, temperature *float64, taskDescription string) (AICallResult, error) {
+	return s.CallMessagesWithValidation(ctx, userID, messages, modelID, requestConfig, maxTokens, temperature, taskDescription, nil)
+}
+
+func (s *AIService) CallMessagesWithValidation(ctx context.Context, userID int64, messages []AIMessage, modelID string, requestConfig *AIRequestConfig, maxTokens *int, temperature *float64, taskDescription string, validate func(string) error, commit ...func(*gorm.DB) error) (AICallResult, error) {
 	result := AICallResult{}
-	model, err := s.resolveModelForRequest(modelID, requestConfig)
+	model, err := s.resolveModelForTask(modelID, requestConfig, taskDescription)
 	if err != nil {
 		result.ErrorMessage = err.Error()
 		return result, err
 	}
 	if fallback, ok := s.fallbackModelForTask(taskDescription, model); ok {
-		return s.callMessagesWithFallback(ctx, userID, messages, model, fallback, maxTokens, temperature, taskDescription)
+		return s.callMessagesWithFallback(ctx, userID, messages, model, fallback, maxTokens, temperature, taskDescription, validate, commit...)
 	}
 	result.ModelID = model.ModelID
 	promptText := messagesText(messages)
@@ -132,18 +139,7 @@ func (s *AIService) CallMessagesWithConfig(ctx context.Context, userID int64, me
 		return result, err
 	}
 	url := normalizeChatCompletionsURL(baseURL)
-	body := map[string]any{
-		"model":    model.ModelID,
-		"messages": messages,
-	}
-	if maxTokens != nil && *maxTokens > 0 {
-		body["max_tokens"] = *maxTokens
-	}
-	if temperature != nil {
-		body["temperature"] = *temperature
-	} else if model.Temperature != nil {
-		body["temperature"] = *model.Temperature
-	}
+	body := chatCompletionBody(model, messages, maxTokens, temperature, false)
 	start := time.Now()
 	responseBody, statusCode, err := s.doJSON(ctx, url, apiKey, body)
 	duration := time.Since(start)
@@ -159,13 +155,19 @@ func (s *AIService) CallMessagesWithConfig(ctx context.Context, userID int64, me
 		return result, err
 	}
 	result.Content = content
+	if err := validateAIOutput(ctx, content, validate); err != nil {
+		result.ErrorMessage = err.Error()
+		s.recordModelCall(taskDescription, model.ModelID, false, duration, err)
+		return result, err
+	}
 	result.InputChars = inputChars
 	result.OutputChars = countTextUnits(content)
 	result.Cost = s.CalculateCost(model, result.InputChars, result.OutputChars)
 	result.Success = true
-	if err := s.Consume(userID, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+	if err := s.Consume(userID, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
-		return result, err
+		return result, &AISettlementError{Err: err}
 	}
 	s.recordModelCall(taskDescription, model.ModelID, true, duration, nil)
 	return result, nil
@@ -184,14 +186,21 @@ func (s *AIService) StreamMessages(ctx context.Context, userID int64, messages [
 }
 
 func (s *AIService) StreamMessagesWithConfig(ctx context.Context, userID int64, messages []AIMessage, modelID string, requestConfig *AIRequestConfig, maxTokens *int, temperature *float64, taskDescription string, onContent func(string) error) (AICallResult, error) {
+	return s.StreamMessagesWithValidation(ctx, userID, messages, modelID, requestConfig, maxTokens, temperature, taskDescription, onContent, nil)
+}
+
+// StreamMessagesWithValidation settles credits only after the complete output
+// passes the caller's format and content checks. Rejected attempts release the
+// reservation and never consume either daily or purchased credits.
+func (s *AIService) StreamMessagesWithValidation(ctx context.Context, userID int64, messages []AIMessage, modelID string, requestConfig *AIRequestConfig, maxTokens *int, temperature *float64, taskDescription string, onContent func(string) error, validate func(string) error, commit ...func(*gorm.DB) error) (AICallResult, error) {
 	result := AICallResult{}
-	model, err := s.resolveModelForRequest(modelID, requestConfig)
+	model, err := s.resolveModelForTask(modelID, requestConfig, taskDescription)
 	if err != nil {
 		result.ErrorMessage = err.Error()
 		return result, err
 	}
 	if fallback, ok := s.fallbackModelForTask(taskDescription, model); ok {
-		return s.streamMessagesWithFallback(ctx, userID, messages, model, fallback, maxTokens, temperature, taskDescription, onContent)
+		return s.streamMessagesWithFallback(ctx, userID, messages, model, fallback, maxTokens, temperature, taskDescription, onContent, validate, commit...)
 	}
 	result.ModelID = model.ModelID
 	inputChars := countTextUnits(messagesText(messages))
@@ -212,21 +221,13 @@ func (s *AIService) StreamMessagesWithConfig(ctx context.Context, userID int64, 
 		result.ErrorMessage = err.Error()
 		return result, err
 	}
-	body := map[string]any{
-		"model":    model.ModelID,
-		"messages": messages,
-		"stream":   true,
-	}
-	if maxTokens != nil && *maxTokens > 0 {
-		body["max_tokens"] = *maxTokens
-	}
-	if temperature != nil {
-		body["temperature"] = *temperature
-	} else if model.Temperature != nil {
-		body["temperature"] = *model.Temperature
-	}
+	url := normalizeChatCompletionsURL(baseURL)
+	body := chatCompletionBody(model, messages, maxTokens, temperature, true)
 	start := time.Now()
-	fullContent, err := s.doStream(ctx, normalizeChatCompletionsURL(baseURL), apiKey, body, onContent)
+	fullContent, err := s.doStream(ctx, url, apiKey, body, onContent)
+	if err == nil {
+		err = ctx.Err()
+	}
 	duration := time.Since(start)
 	if err != nil {
 		_ = s.CancelFreeze(userID, estimatedCost)
@@ -235,11 +236,16 @@ func (s *AIService) StreamMessagesWithConfig(ctx context.Context, userID int64, 
 		return result, err
 	}
 	result.Content = fullContent
+	if err := s.validateStreamOutput(ctx, userID, estimatedCost, fullContent, validate); err != nil {
+		result.ErrorMessage = err.Error()
+		s.recordModelCall(taskDescription, model.ModelID, false, duration, err)
+		return result, err
+	}
 	result.InputChars = inputChars
 	result.OutputChars = countTextUnits(fullContent)
 	result.Cost = s.CalculateCost(model, result.InputChars, result.OutputChars)
 	result.Success = true
-	if err := s.ConfirmConsumption(userID, estimatedCost, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+	if err := s.ConfirmConsumption(userID, estimatedCost, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		if cancelErr := s.CancelFreeze(userID, estimatedCost); cancelErr != nil {
@@ -260,7 +266,7 @@ func (s *AIService) fallbackModelForTask(taskDescription string, primary AIModel
 		return AIModelConfig{}, false
 	}
 	fallbackID := strings.TrimSpace(s.SystemConfig(routeKey, ""))
-	if fallbackID == "" && routeKey != "ai_fallback_model" {
+	if fallbackID == "" && routeKey != "ai_fallback_model" && postProcessingRoute(taskDescription) == "" {
 		fallbackID = strings.TrimSpace(s.SystemConfig("ai_fallback_model", ""))
 	}
 	if fallbackID == "" || strings.EqualFold(fallbackID, primary.ModelID) {
@@ -292,9 +298,10 @@ func (s *AIService) fallbackModelForTask(taskDescription string, primary AIModel
 }
 
 func fallbackRouteKey(taskDescription string) string {
+	if route := postProcessingRoute(taskDescription); route != "" {
+		return "ai_route." + route + ".fallback_model"
+	}
 	switch strings.ToLower(strings.TrimSpace(taskDescription)) {
-	case "ledger_consolidate":
-		return ""
 	case "chapter_summary", "chapter-summary":
 		return "ai_route.chapter_summary.fallback_model"
 	case "chapter_memory_extraction", "chapter-memory-extraction":
@@ -303,6 +310,8 @@ func fallbackRouteKey(taskDescription string) string {
 		return "ai_route.core_state_extraction.fallback_model"
 	case "entity_extraction", "entity-extraction":
 		return "ai_route.entity_extraction.fallback_model"
+	case "trace_removal_strong":
+		return "ai_route.trace_removal_strong.fallback_model"
 	default:
 		// Optional global fallback covers user-facing writing and any future AI
 		// task without changing behavior when the setting is empty.
@@ -310,7 +319,7 @@ func fallbackRouteKey(taskDescription string) string {
 	}
 }
 
-func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, messages []AIMessage, primary, fallback AIModelConfig, maxTokens *int, temperature *float64, taskDescription string) (AICallResult, error) {
+func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, messages []AIMessage, primary, fallback AIModelConfig, maxTokens *int, temperature *float64, taskDescription string, validate func(string) error, commit ...func(*gorm.DB) error) (AICallResult, error) {
 	inputChars := countTextUnits(messagesText(messages))
 	if !s.HasEnoughBalance(userID, s.CalculateCost(primary, inputChars, defaultEstimatedOutputChars)) {
 		err := fmt.Errorf("字数点余额不足，预估需要 %.2f 点", s.CalculateCost(primary, inputChars, defaultEstimatedOutputChars))
@@ -321,17 +330,10 @@ func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, 
 		if strings.TrimSpace(apiKey) == "" {
 			return "", 0, 0, errors.New("AI服务未配置，请联系管理员")
 		}
-		body := map[string]any{"model": model.ModelID, "messages": messages}
-		if maxTokens != nil && *maxTokens > 0 {
-			body["max_tokens"] = *maxTokens
-		}
-		if temperature != nil {
-			body["temperature"] = *temperature
-		} else if model.Temperature != nil {
-			body["temperature"] = *model.Temperature
-		}
+		url := normalizeChatCompletionsURL(baseURL)
+		body := chatCompletionBody(model, messages, maxTokens, temperature, false)
 		start := time.Now()
-		responseBody, statusCode, err := s.doJSON(ctx, normalizeChatCompletionsURL(baseURL), apiKey, body)
+		responseBody, statusCode, err := s.doJSON(ctx, url, apiKey, body)
 		duration := time.Since(start)
 		if err != nil {
 			return "", statusCode, duration, err
@@ -345,12 +347,16 @@ func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, 
 
 	content, statusCode, duration, primaryErr := call(primary)
 	if primaryErr == nil {
+		if err := validateAIOutput(ctx, content, validate); err != nil {
+			s.recordModelCallAttempt(taskDescription, primary.ModelID, false, duration, err, "PRIMARY")
+			return AICallResult{Content: content, ModelID: primary.ModelID, ErrorMessage: err.Error()}, err
+		}
 		result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: primary.ModelID, Success: true}
 		result.Cost = s.CalculateCost(primary, result.InputChars, result.OutputChars)
-		if err := s.Consume(userID, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+		if err := s.Consume(userID, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
 			result.Success = false
 			result.ErrorMessage = "扣费失败: " + err.Error()
-			return result, err
+			return result, &AISettlementError{Err: err}
 		}
 		s.recordModelCallAttempt(taskDescription, primary.ModelID, true, duration, nil, "PRIMARY")
 		return result, nil
@@ -370,17 +376,21 @@ func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, 
 		return AICallResult{ModelID: fallback.ModelID, ErrorMessage: callErrorMessage(fallbackStatus, fallbackErr)}, fallbackErr
 	}
 	result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: fallback.ModelID, Success: true}
+	if err := validateAIOutput(ctx, content, validate); err != nil {
+		s.recordModelCallAttempt(taskDescription, fallback.ModelID, false, fallbackDuration, err, "FALLBACK")
+		return AICallResult{Content: content, ModelID: fallback.ModelID, ErrorMessage: err.Error()}, err
+	}
 	result.Cost = s.CalculateCost(fallback, result.InputChars, result.OutputChars)
-	if err := s.Consume(userID, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+	if err := s.Consume(userID, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
-		return result, err
+		return result, &AISettlementError{Err: err}
 	}
 	s.recordModelCallAttempt(taskDescription, fallback.ModelID, true, fallbackDuration, nil, "FALLBACK")
 	return result, nil
 }
 
-func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64, messages []AIMessage, primary, fallback AIModelConfig, maxTokens *int, temperature *float64, taskDescription string, onContent func(string) error) (AICallResult, error) {
+func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64, messages []AIMessage, primary, fallback AIModelConfig, maxTokens *int, temperature *float64, taskDescription string, onContent func(string) error, validate func(string) error, commit ...func(*gorm.DB) error) (AICallResult, error) {
 	inputChars := countTextUnits(messagesText(messages))
 	primaryEstimate := s.CalculateCost(primary, inputChars, defaultEstimatedOutputChars)
 	if !s.HasEnoughBalance(userID, primaryEstimate) {
@@ -395,18 +405,14 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 		if strings.TrimSpace(apiKey) == "" {
 			return "", nil, 0, errors.New("AI服务未配置")
 		}
-		body := map[string]any{"model": model.ModelID, "messages": messages, "stream": true}
-		if maxTokens != nil && *maxTokens > 0 {
-			body["max_tokens"] = *maxTokens
-		}
-		if temperature != nil {
-			body["temperature"] = *temperature
-		} else if model.Temperature != nil {
-			body["temperature"] = *model.Temperature
-		}
+		url := normalizeChatCompletionsURL(baseURL)
+		body := chatCompletionBody(model, messages, maxTokens, temperature, true)
 		chunks := make([]string, 0, 16)
 		start := time.Now()
-		content, err := s.doStream(ctx, normalizeChatCompletionsURL(baseURL), apiKey, body, func(chunk string) error { chunks = append(chunks, chunk); return nil })
+		content, err := s.doStream(ctx, url, apiKey, body, func(chunk string) error { chunks = append(chunks, chunk); return nil })
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err == nil && strings.TrimSpace(content) == "" {
 			err = errors.New("AI服务返回空内容")
 		}
@@ -430,9 +436,17 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 			_ = s.CancelFreeze(userID, primaryEstimate)
 			return AICallResult{ModelID: primary.ModelID, ErrorMessage: err.Error()}, err
 		}
+		if err := ctx.Err(); err != nil {
+			_ = s.CancelFreeze(userID, primaryEstimate)
+			return AICallResult{ModelID: primary.ModelID, ErrorMessage: err.Error()}, err
+		}
+		if err := s.validateStreamOutput(ctx, userID, primaryEstimate, content, validate); err != nil {
+			s.recordModelCallAttempt(taskDescription, primary.ModelID, false, duration, err, "PRIMARY")
+			return AICallResult{Content: content, ModelID: primary.ModelID, ErrorMessage: err.Error()}, err
+		}
 		result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: primary.ModelID, Success: true}
 		result.Cost = s.CalculateCost(primary, result.InputChars, result.OutputChars)
-		if err := s.ConfirmConsumption(userID, primaryEstimate, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+		if err := s.ConfirmConsumption(userID, primaryEstimate, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
 			result.Success = false
 			result.ErrorMessage = "扣费失败: " + err.Error()
 			if cancelErr := s.CancelFreeze(userID, primaryEstimate); cancelErr != nil {
@@ -465,9 +479,17 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 		_ = s.CancelFreeze(userID, fallbackEstimate)
 		return AICallResult{ModelID: fallback.ModelID, ErrorMessage: err.Error()}, err
 	}
+	if err := ctx.Err(); err != nil {
+		_ = s.CancelFreeze(userID, fallbackEstimate)
+		return AICallResult{ModelID: fallback.ModelID, ErrorMessage: err.Error()}, err
+	}
+	if err := s.validateStreamOutput(ctx, userID, fallbackEstimate, content, validate); err != nil {
+		s.recordModelCallAttempt(taskDescription, fallback.ModelID, false, duration, err, "FALLBACK")
+		return AICallResult{Content: content, ModelID: fallback.ModelID, ErrorMessage: err.Error()}, err
+	}
 	result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: fallback.ModelID, Success: true}
 	result.Cost = s.CalculateCost(fallback, result.InputChars, result.OutputChars)
-	if err := s.ConfirmConsumption(userID, fallbackEstimate, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription); err != nil {
+	if err := s.ConfirmConsumption(userID, fallbackEstimate, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		if cancelErr := s.CancelFreeze(userID, fallbackEstimate); cancelErr != nil {
@@ -646,7 +668,7 @@ func (s *AIService) CancelFreeze(userID int64, amount float64) error {
 	`, amount, userID).Error
 }
 
-func (s *AIService) ConfirmConsumption(userID int64, frozenAmount, actualAmount float64, modelID string, inputChars, outputChars int, description string) error {
+func (s *AIService) ConfirmConsumption(userID int64, frozenAmount, actualAmount float64, modelID string, inputChars, outputChars int, description string, commit ...func(*gorm.DB) error) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var credit struct {
 			Balance          float64
@@ -660,11 +682,19 @@ func (s *AIService) ConfirmConsumption(userID int64, frozenAmount, actualAmount 
 				return err
 			}
 		}
-		return s.consumeWithTx(tx, userID, actualAmount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description)
+		if err := s.consumeWithTx(tx, userID, actualAmount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description); err != nil {
+			return err
+		}
+		for _, save := range commit {
+			if err := save(tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
-func (s *AIService) Consume(userID int64, amount float64, modelID string, inputChars, outputChars int, description string) error {
+func (s *AIService) Consume(userID int64, amount float64, modelID string, inputChars, outputChars int, description string, commit ...func(*gorm.DB) error) error {
 	s.ensureCreditAccount(userID)
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var credit struct {
@@ -674,7 +704,15 @@ func (s *AIService) Consume(userID int64, amount float64, modelID string, inputC
 		if err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error; err != nil {
 			return err
 		}
-		return s.consumeWithTx(tx, userID, amount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description)
+		if err := s.consumeWithTx(tx, userID, amount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description); err != nil {
+			return err
+		}
+		for _, save := range commit {
+			if err := save(tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -686,7 +724,9 @@ func (s *AIService) consumeWithTx(tx *gorm.DB, userID int64, amount, packageBala
 			if err := tx.Exec(`UPDATE user_credits SET daily_free_balance = daily_free_balance - ?, total_consumed = total_consumed + ?, updated_at = NOW() WHERE user_id = ?`, deduct, deduct, userID).Error; err != nil {
 				return err
 			}
-			s.recordCreditTransaction(tx, userID, -deduct, dailyBalance, dailyBalance-deduct, modelID, inputChars, outputChars, description, "DAILY_FREE")
+			if err := s.recordCreditTransaction(tx, userID, -deduct, dailyBalance, dailyBalance-deduct, modelID, inputChars, outputChars, description, "DAILY_FREE"); err != nil {
+				return err
+			}
 			remaining -= deduct
 		}
 	}
@@ -695,7 +735,9 @@ func (s *AIService) consumeWithTx(tx *gorm.DB, userID int64, amount, packageBala
 		if err := tx.Exec(`UPDATE user_credits SET balance = GREATEST(0, balance - ?), total_consumed = total_consumed + ?, updated_at = NOW() WHERE user_id = ?`, remaining, actualDeduct, userID).Error; err != nil {
 			return err
 		}
-		s.recordCreditTransaction(tx, userID, -actualDeduct, packageBalance, math.Max(0, packageBalance-actualDeduct), modelID, inputChars, outputChars, description, "PACKAGE")
+		if err := s.recordCreditTransaction(tx, userID, -actualDeduct, packageBalance, math.Max(0, packageBalance-actualDeduct), modelID, inputChars, outputChars, description, "PACKAGE"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -745,14 +787,14 @@ func (s *AIService) dailyFreeColumnsAvailable() bool {
 	return s.schema.ColumnExists("user_credits", "daily_free_balance") && s.schema.ColumnExists("user_credits", "daily_free_last_reset")
 }
 
-func (s *AIService) recordCreditTransaction(tx *gorm.DB, userID int64, amount, before, after float64, modelID string, inputChars, outputChars int, description, source string) {
+func (s *AIService) recordCreditTransaction(tx *gorm.DB, userID int64, amount, before, after float64, modelID string, inputChars, outputChars int, description, source string) error {
 	if !s.schema.TableExists("credit_transactions") {
-		return
+		return nil
 	}
-	_ = tx.Exec(`
+	return tx.Exec(`
 		INSERT INTO credit_transactions (user_id, type, amount, balance_before, balance_after, model_id, input_tokens, output_tokens, description, credit_source, created_at)
 		VALUES (?, 'CONSUME', ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-	`, userID, amount, before, after, modelID, inputChars, outputChars, description, source).Error
+	`, userID, amount, before, after, modelID, inputChars, outputChars, CreditTransactionDescription(description), source).Error
 }
 
 func (s *AIService) recordModelCall(taskType, requestedModel string, success bool, duration time.Duration, err error) {
@@ -760,13 +802,13 @@ func (s *AIService) recordModelCall(taskType, requestedModel string, success boo
 }
 
 func (s *AIService) recordModelCallAttempt(taskType, requestedModel string, success bool, duration time.Duration, err error, attemptType string) {
-	if !s.schema.TableExists("ai_model_call_logs") || strings.TrimSpace(requestedModel) == "" {
+	if success || !s.schema.TableExists("ai_model_call_logs") || strings.TrimSpace(requestedModel) == "" {
 		return
 	}
 	var errorMessage any
 	var errorType any
 	if err != nil {
-		errorMessage = truncateString(err.Error(), 500)
+		errorMessage = SanitizeErrorLog(err.Error(), 500)
 		errorType = "ERROR"
 	}
 	_ = s.db.Table("ai_model_call_logs").Create(map[string]any{
@@ -781,51 +823,104 @@ func (s *AIService) recordModelCallAttempt(taskType, requestedModel string, succ
 	}).Error
 }
 
-func (s *AIService) doJSON(ctx context.Context, url, apiKey string, body map[string]any) ([]byte, int, error) {
-	data, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, body map[string]any, stream bool, readResponse func(*http.Response, bool) (retryTemperature bool, err error)) (int, error) {
 	client := s.client
-	if client == nil {
-		client = &http.Client{Timeout: 300 * time.Second}
+	if stream && s.streamClient != nil {
+		client = s.streamClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
+	if client == nil {
+		client = &http.Client{Timeout: aiRequestTimeout}
+	}
+	send := func(body map[string]any) (*http.Response, error) {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		if stream {
+			req.Header.Set("Accept", "text/event-stream")
+		}
+		return client.Do(req)
+	}
+	// Each rejected optional field can be removed only once per request.
+	body = maps.Clone(body)
+	modelID, _ := body["model"].(string)
+	var optionalReasoningField string
+	// Gemini requests keep their thinking budget even when a gateway rejects it.
+	if !isGeminiModel(modelID) {
+		optionalReasoningField = reasoningField(body)
+	}
+	for {
+		resp, err := send(body)
+		if err != nil {
+			return 0, err
+		}
+		_, hasTemperature := body["temperature"]
+		if (hasTemperature || optionalReasoningField != "") && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+			rejection, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				return 0, err
+			}
+			if ctx.Err() == nil {
+				switch {
+				case hasTemperature && rejectsTemperature(rejection):
+					delete(body, "temperature")
+					continue
+				case optionalReasoningField != "" && rejectsReasoningField(rejection, optionalReasoningField):
+					delete(body, optionalReasoningField)
+					optionalReasoningField = ""
+					continue
+				}
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(rejection))
+		}
+		retryTemperature, err := readResponse(resp, hasTemperature)
+		_ = resp.Body.Close()
+		if !hasTemperature || !retryTemperature || ctx.Err() != nil {
+			return resp.StatusCode, err
+		}
+		delete(body, "temperature")
+	}
+}
+
+func (s *AIService) doJSON(ctx context.Context, url, apiKey string, body map[string]any) ([]byte, int, error) {
+	var responseBody []byte
+	statusCode, err := s.postChatCompletion(ctx, url, apiKey, body, false, func(resp *http.Response, hasTemperature bool) (bool, error) {
+		data, err := io.ReadAll(resp.Body)
+		responseBody = nil
+		if err != nil {
+			return false, err
+		}
+		responseBody = data
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateString(string(data), 500))
+		}
+		return hasTemperature && isTemperatureErrorResponse(data), nil
+	})
+	if statusCode == 0 {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, resp.StatusCode, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return responseBody, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateString(string(responseBody), 500))
-	}
-	return responseBody, resp.StatusCode, nil
+	return responseBody, statusCode, err
 }
 
 func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[string]any, onContent func(string) error) (string, error) {
-	data, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	client := s.streamClient
-	if client == nil {
-		client = s.client
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
+	var content string
+	_, err := s.postChatCompletion(ctx, url, apiKey, body, true, func(resp *http.Response, hasTemperature bool) (bool, error) {
+		var err error
+		content, err = readChatStream(ctx, resp, hasTemperature, onContent)
+		var rejection temperatureRejection
+		return errors.As(err, &rejection), err
+	})
+	return content, err
+}
+
+func readChatStream(ctx context.Context, resp *http.Response, hasTemperature bool, onContent func(string) error) (string, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		responseBody, _ := io.ReadAll(resp.Body)
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateString(string(responseBody), 500))
@@ -837,6 +932,9 @@ func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[s
 		}
 		content, parseErr := parseChatContent(responseBody)
 		if parseErr != nil {
+			if hasTemperature && isTemperatureErrorResponse(responseBody) {
+				return "", temperatureRejection{parseErr}
+			}
 			return "", parseErr
 		}
 		content = sanitizeThinkBlocks(content)
@@ -851,37 +949,147 @@ func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[s
 		return content, nil
 	}
 	var builder strings.Builder
+	var nonSSE strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	// A think block can be split across stream chunks, so per-chunk regex
 	// sanitizing is not enough: the filter keeps state across chunks and
 	// withholds a trailing partial tag until the next chunk arrives.
 	thinkFilter := newStreamThinkFilter()
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
+	var eventType string
+	var dataLines []string
+	sawData := false
+	providerError := func(err error, payload string, explicitErrorEvent bool) error {
+		if hasTemperature && builder.Len() == 0 {
+			data := []byte(payload)
+			if (explicitErrorEvent && rejectsTemperature(data)) || (!explicitErrorEvent && isTemperatureErrorResponse(data)) {
+				return temperatureRejection{err}
+			}
 		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "" || payload == "[DONE]" {
-			continue
+		return err
+	}
+	processEvent := func(evType, payload string) error {
+		payload = strings.TrimSpace(payload)
+		if payload == "" {
+			return nil
+		}
+		var frame map[string]any
+		if json.Unmarshal([]byte(payload), &frame) == nil {
+			if err := aiResponseFailure(frame); err != nil {
+				return providerError(err, payload, strings.EqualFold(evType, "error"))
+			}
+		}
+		if strings.EqualFold(evType, "error") {
+			return providerError(fmt.Errorf("AI服务错误: %s", truncateString(payload, 500)), payload, true)
 		}
 		chunk := parseStreamChunk(payload)
 		if chunk == "" {
-			continue
+			return nil
 		}
 		chunk = thinkFilter.feed(chunk)
 		if chunk == "" {
-			continue
+			return nil
 		}
 		builder.WriteString(chunk)
 		if onContent != nil {
 			if err := onContent(chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	flushEvent := func() error {
+		if len(dataLines) == 0 {
+			eventType = ""
+			return nil
+		}
+		joined := strings.Join(dataLines, "\n")
+		ev := eventType
+		dataLines = nil
+		eventType = ""
+		return processEvent(ev, joined)
+	}
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			if err := flushEvent(); err != nil {
+				return builder.String(), err
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			if err := flushEvent(); err != nil {
+				return builder.String(), err
+			}
+			eventType = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "event:")))
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			if !sawData && nonSSE.Len() < 8192 {
+				nonSSE.WriteString(line)
+				nonSSE.WriteByte('\n')
+			}
+			continue
+		}
+		sawData = true
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			if err := flushEvent(); err != nil {
+				return builder.String(), err
+			}
+			break
+		}
+		if payload == "" {
+			continue
+		}
+		if len(dataLines) == 0 && !strings.EqualFold(eventType, "error") && json.Valid([]byte(payload)) {
+			ev := eventType
+			eventType = ""
+			if err := processEvent(ev, payload); err != nil {
+				return builder.String(), err
+			}
+			continue
+		}
+		dataLines = append(dataLines, payload)
+		if joined := strings.Join(dataLines, "\n"); json.Valid([]byte(joined)) {
+			if err := flushEvent(); err != nil {
 				return builder.String(), err
 			}
 		}
 	}
-	return builder.String(), scanner.Err()
+	if err := flushEvent(); err != nil {
+		return builder.String(), err
+	}
+	if err := scanner.Err(); err != nil {
+		return builder.String(), err
+	}
+	if err := ctx.Err(); err != nil {
+		return builder.String(), err
+	}
+	if tail := thinkFilter.flush(); tail != "" {
+		builder.WriteString(tail)
+		if onContent != nil {
+			if err := onContent(tail); err != nil {
+				return builder.String(), err
+			}
+		}
+	}
+	if !sawData && nonSSE.Len() > 0 {
+		var rawFrame map[string]any
+		payload := strings.TrimSpace(nonSSE.String())
+		if json.Unmarshal([]byte(payload), &rawFrame) == nil {
+			if err := aiResponseFailure(rawFrame); err != nil {
+				return "", providerError(err, payload, false)
+			}
+		}
+	}
+	if strings.TrimSpace(builder.String()) == "" {
+		return "", errors.New("AI服务返回空内容")
+	}
+	return builder.String(), nil
 }
 
 func normalizeChatCompletionsURL(baseURL string) string {
@@ -909,8 +1117,8 @@ func parseChatContent(data []byte) (string, error) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return "", fmt.Errorf("AI服务响应格式错误: %w", err)
 	}
-	if errorObj, ok := payload["error"]; ok {
-		return "", fmt.Errorf("AI服务错误: %v", errorObj)
+	if err := aiResponseFailure(payload); err != nil {
+		return "", err
 	}
 	choices, _ := payload["choices"].([]any)
 	if len(choices) == 0 {
@@ -919,12 +1127,65 @@ func parseChatContent(data []byte) (string, error) {
 	choice, _ := choices[0].(map[string]any)
 	message, _ := choice["message"].(map[string]any)
 	content := streamTextValue(message["content"])
-	return sanitizeThinkBlocks(content), nil
+	content = sanitizeThinkBlocks(content)
+	if strings.TrimSpace(content) == "" {
+		return "", errors.New("AI服务返回空内容")
+	}
+	return content, nil
+}
+
+// Reject explicit provider failures even when they arrive with HTTP 200 or
+// after partial streaming output. Do not require vendor-specific success fields.
+func aiResponseFailure(payload map[string]any) error {
+	if errorObj, ok := payload["error"]; ok && errorObj != nil {
+		return fmt.Errorf("AI服务错误: %v", errorObj)
+	}
+	if frameType, ok := payload["type"].(string); ok && strings.EqualFold(strings.TrimSpace(frameType), "error") {
+		return fmt.Errorf("AI服务错误: %v", payload)
+	}
+	if choices, _ := payload["choices"].([]any); len(choices) > 0 {
+		choice, _ := choices[0].(map[string]any)
+		if err := finishReasonFailure(choice["finish_reason"]); err != nil {
+			return err
+		}
+		for _, key := range []string{"message", "delta"} {
+			message, _ := choice[key].(map[string]any)
+			if refusal, _ := message["refusal"].(string); strings.TrimSpace(refusal) != "" {
+				return errors.New("AI服务拒绝生成本次内容，请调整输入后重试")
+			}
+		}
+	}
+	if candidates, _ := payload["candidates"].([]any); len(candidates) > 0 {
+		if candidate, ok := candidates[0].(map[string]any); ok {
+			if err := finishReasonFailure(candidate["finishReason"]); err != nil {
+				return err
+			}
+			if err := finishReasonFailure(candidate["finish_reason"]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func finishReasonFailure(value any) error {
+	reason, _ := value.(string)
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "length", "max_tokens":
+		return errors.New("AI输出达到长度上限，结果不完整，请调整输出上限后重试")
+	case "content_filter", "safety", "recitation", "prohibited_content", "blocklist":
+		return errors.New("AI输出被服务商安全策略中止，请调整输入后重试")
+	default:
+		return nil
+	}
 }
 
 func parseStreamChunk(payload string) string {
 	var data map[string]any
 	if json.Unmarshal([]byte(payload), &data) != nil {
+		if looksLikeBrokenJSONFragment(payload) {
+			return ""
+		}
 		// A few OpenAI-compatible gateways send plain text in a data line.
 		return payload
 	}
@@ -1055,6 +1316,27 @@ func (f *streamThinkFilter) feed(chunk string) string {
 		data = data[idx+len(thinkOpenTag):]
 		f.inThink = true
 	}
+}
+
+func looksLikeBrokenJSONFragment(payload string) bool {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return true
+	}
+	if trimmed == "{" || trimmed == "}" || trimmed == "[" || trimmed == "]" {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"error"`)
+}
+
+func (f *streamThinkFilter) flush() string {
+	if f.inThink || f.carry == "" {
+		f.carry = ""
+		return ""
+	}
+	tail := f.carry
+	f.carry = ""
+	return tail
 }
 
 // partialTagSuffixLen returns the length of the longest suffix of data that is

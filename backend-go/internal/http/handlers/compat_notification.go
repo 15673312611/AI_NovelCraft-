@@ -33,9 +33,16 @@ func (h *CompatHandler) NotificationList(c *gin.Context) {
 		if box == "unread" && h.services.Schema.TableExists("notification_user_status") {
 			where += " AND (n.publish_time IS NULL OR n.publish_time <= NOW()) AND (n.expire_time IS NULL OR n.expire_time > NOW()) AND s.read_at IS NULL"
 		}
+		popupTypeExpr := "'ONCE' AS popupType"
+		if h.services.Schema.ColumnExists("notifications", "popup_type") {
+			popupTypeExpr = "COALESCE(n.popup_type, 'ONCE') AS popupType"
+		}
 		_ = h.services.DB.Raw(`
-			SELECT n.id, n.title, COALESCE(n.summary, '') AS summary, n.category, n.priority, n.receiver_type AS receiverType,
+			SELECT n.id, n.title, COALESCE(n.summary, '') AS summary, n.category, n.priority,
+			       `+popupTypeExpr+`,
+			       n.receiver_type AS receiverType,
 			       n.publish_time AS publishTime, n.expire_time AS expireTime, n.published_at AS publishedAt,
+			       DATE_FORMAT(n.updated_at, '%Y-%m-%d %H:%i:%s') AS updatedAt,
 			       s.read_at AS readAt, IF(s.read_at IS NULL, 0, 1) AS isRead,
 			       IF((n.publish_time IS NULL OR n.publish_time <= NOW()) AND (n.expire_time IS NULL OR n.expire_time > NOW()), 1, 0) AS isActive
 			FROM notifications n
@@ -75,10 +82,15 @@ func (h *CompatHandler) NotificationGet(c *gin.Context) {
 	id := paramInt64(c, "id")
 	userID := middleware.CurrentUserID(c)
 	row := map[string]any{}
+	popupTypeExpr := "'ONCE' AS popupType"
+	if h.services.Schema.ColumnExists("notifications", "popup_type") {
+		popupTypeExpr = "COALESCE(n.popup_type, 'ONCE') AS popupType"
+	}
 	_ = h.services.DB.Raw(`
 		SELECT id, title, COALESCE(summary, '') AS summary, content, content_format AS contentFormat,
-		       category, priority, receiver_type AS receiverType, action_text AS actionText, action_url AS actionUrl,
+		       category, priority, `+popupTypeExpr+`, receiver_type AS receiverType, action_text AS actionText, action_url AS actionUrl,
 		       publish_time AS publishTime, expire_time AS expireTime, published_at AS publishedAt,
+		       DATE_FORMAT(n.updated_at, '%Y-%m-%d %H:%i:%s') AS updatedAt,
 		       s.read_at AS readAt, IF(s.read_at IS NULL, 0, 1) AS isRead
 		FROM notifications n
 		LEFT JOIN notification_target_users ntu ON ntu.notification_id = n.id AND ntu.user_id = ?

@@ -12,6 +12,7 @@ import {
   LoadingOutlined,
   NodeIndexOutlined,
   BookOutlined,
+  BulbOutlined,
   PlusOutlined,
   SearchOutlined,
   SendOutlined,
@@ -86,6 +87,7 @@ interface AgentPanelProps {
   onNewThread?: () => void
   modelLabel?: string
   onShowGraph?: () => void
+  onShowInspiration?: () => void
   onShowHistory?: () => void
   onSwitchMode?: () => void
   onOpenSkills?: () => void
@@ -205,6 +207,7 @@ const AgentPanel: React.FC<AgentPanelProps> = ({
   onNewThread,
   modelLabel,
   onShowGraph,
+  onShowInspiration,
   onShowHistory,
   onSwitchMode,
   onOpenSkills,
@@ -415,6 +418,10 @@ const AgentPanel: React.FC<AgentPanelProps> = ({
               Agent
             </button>
           </div>
+          {onShowInspiration && <button className="tp-tool-btn" onClick={onShowInspiration} title="灵感池">
+            <BulbOutlined className="tp-tool-icon" />
+            <span>灵感</span>
+          </button>}
           <button className="tp-tool-btn" onClick={onShowGraph} title="叙事账本">
             <BookOutlined className="tp-tool-icon" />
             <span>账本</span>

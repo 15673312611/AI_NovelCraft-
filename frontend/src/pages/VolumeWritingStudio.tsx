@@ -1,196 +1,34 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Card, Button, Form, Input, Typography, Space, 
-  Spin, Divider, Alert, Drawer, List, App, Badge, Modal, Tabs, Empty
-} from 'antd';
-import { 
-  BookOutlined, RobotOutlined, 
-  FileTextOutlined, HistoryOutlined, ArrowLeftOutlined, 
-  CheckOutlined, ThunderboltOutlined, PlusOutlined, SaveOutlined,
-  GlobalOutlined, HeartOutlined, EyeOutlined
-} from '@ant-design/icons';
-import { useParams, useLocation, useNavigate } from 'react-router-dom';
-import api from '@/services/api';
-import novelVolumeService, { NovelVolume, VolumeGuidanceRequest } from '../services/novelVolumeService';
-import { withAIConfig, checkAIConfig, AI_CONFIG_ERROR_MESSAGE } from '../utils/aiRequest';
-import { extractHttpErrorMessage, formatAIErrorMessage } from '../utils/errorHandler';
-import { extractSseEvents } from '../utils/sse';
+import GuidanceResultDrawer from '@/components/volume-writing/GuidanceResultDrawer'
+import ChapterHistoryDrawer from '@/components/volume-writing/ChapterHistoryDrawer'
+import NovelOutlineDrawer from '@/components/volume-writing/NovelOutlineDrawer'
+import VolumeOutlineDrawer from '@/components/volume-writing/VolumeOutlineDrawer'
+import GuidanceRequestDrawer from '@/components/volume-writing/GuidanceRequestDrawer'
+import GuidanceHistoryDrawer from '@/components/volume-writing/GuidanceHistoryDrawer'
+import AIWritingDrawer from '@/components/volume-writing/AIWritingDrawer'
+import TraceRemovalDrawer from '@/components/volume-writing/TraceRemovalDrawer'
+import TemplateSelectionModal from '@/components/volume-writing/TemplateSelectionModal'
+import BatchProgressModal from '@/components/volume-writing/BatchProgressModal'
+import { formatChineseSentences } from '@/features/volume-writing/formatChineseSentences'
+import React, { useState, useEffect, useRef } from 'react'
+import { Card, Button, Form, Input, Typography, Space, Spin, Divider, Alert, App, Badge, Modal } from 'antd'
+import { BookOutlined, RobotOutlined, FileTextOutlined, HistoryOutlined, ArrowLeftOutlined, CheckOutlined, ThunderboltOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons'
+import { useParams, useLocation, useNavigate } from 'react-router-dom'
+import api from '@/services/api'
+import novelVolumeService, { NovelVolume, VolumeGuidanceRequest } from '../services/novelVolumeService'
+import { withAIConfig, checkAIConfig, AI_CONFIG_ERROR_MESSAGE } from '../utils/aiRequest'
+import { extractHttpErrorMessage, formatAIErrorMessage } from '../utils/errorHandler'
+import { extractSseEvents } from '../utils/sse'
 import './VolumeWritingStudio.css';
 
 const { Title, Text, Paragraph } = Typography;
 const { TextArea } = Input;
-
-interface TemplateCardProps {
-  template: any;
-  selectedId: number | null;
-  onSelect: (id: number) => void;
-  icon?: React.ReactNode;
-}
-
-const TemplateCard: React.FC<TemplateCardProps> = ({ template, selectedId, onSelect, icon }) => {
-  const isSelected = selectedId === template.id;
-  
-  return (
-    <div
-      onClick={() => onSelect(template.id)}
-      style={{
-        position: 'relative',
-        borderRadius: '24px',
-        background: isSelected ? 'white' : 'white',
-        cursor: 'pointer',
-        transition: 'all 0.4s cubic-bezier(0.19, 1, 0.22, 1)',
-        border: 'none',
-        // 高级阴影效果
-        boxShadow: isSelected 
-          ? '0 0 0 2px #7c3aed, 0 20px 40px -10px rgba(124, 58, 237, 0.3)' 
-          : '0 0 0 1px #e2e8f0, 0 4px 6px -2px rgba(0,0,0,0.03)',
-        transform: isSelected ? 'scale(1.02)' : 'scale(1)',
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden'
-      }}
-      onMouseEnter={(e) => {
-        if (!isSelected) {
-          e.currentTarget.style.boxShadow = '0 0 0 1px #cbd5e1, 0 12px 24px -8px rgba(0,0,0,0.08)';
-          e.currentTarget.style.transform = 'translateY(-4px)';
-        }
-      }}
-      onMouseLeave={(e) => {
-        if (!isSelected) {
-          e.currentTarget.style.boxShadow = '0 0 0 1px #e2e8f0, 0 4px 6px -2px rgba(0,0,0,0.03)';
-          e.currentTarget.style.transform = 'scale(1)';
-        }
-      }}
-    >
-      {/* 顶部装饰条 */}
-      {isSelected && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: '6px',
-          background: 'linear-gradient(90deg, #8b5cf6, #ec4899)'
-        }} />
-      )}
-
-      <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
-          <div style={{ 
-            width: '64px', 
-            height: '64px', 
-            borderRadius: '20px', 
-            background: isSelected ? 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)' : '#f8fafc',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '32px',
-            boxShadow: isSelected ? 'inset 0 0 0 1px rgba(139, 92, 246, 0.1)' : 'none',
-            border: isSelected ? 'none' : '1px solid #f1f5f9',
-            transition: 'all 0.3s ease'
-          }}>
-            {icon || (template.type === 'official' ? '🏆' : '✨')}
-          </div>
-          
-          <div style={{
-            width: '28px',
-            height: '28px',
-            borderRadius: '50%',
-            background: isSelected ? '#7c3aed' : 'transparent',
-            border: isSelected ? 'none' : '2px solid #e2e8f0',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'white',
-            transition: 'all 0.3s ease',
-            boxShadow: isSelected ? '0 4px 10px rgba(124, 58, 237, 0.4)' : 'none'
-          }}>
-            {isSelected && <CheckOutlined style={{ fontSize: '14px', fontWeight: 'bold' }} />}
-          </div>
-        </div>
-        
-        <div style={{ marginBottom: '12px' }}>
-          <div style={{ 
-            fontWeight: 800, 
-            fontSize: '18px', 
-            color: '#0f172a', 
-            marginBottom: '8px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            letterSpacing: '-0.02em'
-          }}>
-            {template.name}
-            {template.type === 'official' && (
-              <span style={{ 
-                fontSize: '10px', 
-                color: '#fff', 
-                background: 'linear-gradient(135deg, #f59e0b, #d97706)',
-                padding: '2px 8px', 
-                borderRadius: '12px',
-                fontWeight: 700,
-                letterSpacing: '0.05em',
-                textTransform: 'uppercase',
-                boxShadow: '0 2px 4px rgba(245, 158, 11, 0.3)'
-              }}>
-                Official
-              </span>
-            )}
-          </div>
-          <div style={{ 
-            fontSize: '14px', 
-            color: '#64748b', 
-            lineHeight: '1.6',
-            display: '-webkit-box',
-            WebkitLineClamp: 3,
-            WebkitBoxOrient: 'vertical',
-            overflow: 'hidden',
-            minHeight: '66px' // 保证高度一致
-          }}>
-            {template.description || '这个模板暂时没有详细描述，但它一定很棒！'}
-          </div>
-        </div>
-
-        <div style={{ 
-          marginTop: 'auto', 
-          paddingTop: '16px', 
-          borderTop: '1px solid #f1f5f9',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          color: '#94a3b8',
-          fontSize: '13px',
-          fontWeight: 500
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <div style={{ 
-              padding: '4px 8px', 
-              background: '#f8fafc', 
-              borderRadius: '6px', 
-              color: '#64748b',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px'
-            }}>
-              <EyeOutlined /> {template.usageCount || 0}
-            </div>
-          </div>
-          {isSelected && (
-            <span style={{ color: '#7c3aed', fontWeight: 600 }}>当前选择</span>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-};
 
 const VolumeWritingStudio: React.FC = () => {
   const { message } = App.useApp();
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const templateIdFromUrl = searchParams.get('templateId');
-  
+
   const [currentVolume, setCurrentVolume] = useState<NovelVolume | null>(null);
   const [pageLoading, setPageLoading] = useState(true); // 整个页面加载状态
   const [pageLoadError, setPageLoadError] = useState<string | null>(null); // 页面加载错误
@@ -218,7 +56,7 @@ const VolumeWritingStudio: React.FC = () => {
     const [aiDrawerVisible, setAiDrawerVisible] = useState(false); // AI写作弹窗
     const [chapterPlotInput, setChapterPlotInput] = useState<string>(''); // 本章剧情输入
     const [selectedModel, setSelectedModel] = useState<string>(''); // 选择的AI模型（空表示使用后端默认）
-  
+
   // 抽屉状态
   const [guidanceDrawerVisible, setGuidanceDrawerVisible] = useState(false);
   const [historyDrawerVisible, setHistoryDrawerVisible] = useState(false);
@@ -231,16 +69,16 @@ const VolumeWritingStudio: React.FC = () => {
   const [editingVolumeOutline, setEditingVolumeOutline] = useState<string>('');
   const [outlineLoading, setOutlineLoading] = useState(false);
   const [guidanceForm] = Form.useForm();
-  
+
   // 卷切换相关状态
   const [allVolumes, setAllVolumes] = useState<NovelVolume[]>([]);
   const [novelInfo, setNovelInfo] = useState<any>(null);
-  
+
   // 章节列表相关状态
   const [chapterList, setChapterList] = useState<any[]>([]);
   const [chapterListLoading, setChapterListLoading] = useState(false);
   const [chapterDirHovered, setChapterDirHovered] = useState(false); // 章节目录悬停状态
-  
+
   // 自动保存相关状态
   const autoSaveTimerRef = useRef<number | null>(null);
   const [lastSavedContent, setLastSavedContent] = useState<string>('');
@@ -272,22 +110,7 @@ const VolumeWritingStudio: React.FC = () => {
   // 2) 若后面紧跟后引号（"或'或常见引号），则在引号后换行
   // 3) 若出现句末标点 + 末引号 + 开引号（" "），则在两个引号之间插入一个空行（段落）
   // 4) 规范：在句末标点与末引号之间保留一个空格（如："……？ "）
-  const formatChineseSentences = (input: string): string => {
-    if (!input) return '';
-    let text = input.replace(/\r\n?/g, '\n');
-    // 优先处理：标点簇 + 末引号 + 开引号 -> 保留末引号在本行，之后空一行再开始下一段
-    text = text.replace(/([。？！]+)\s*(["'])\s*([""'])/g, '$1 $2\n\n$3');
-    // 其次：标点簇 + 末引号（后面不是开引号）-> 在末引号后换行
-    text = text.replace(/([。？！]+)\s*(["'])(?!\s*[""'])\s*/g, '$1 $2\n');
-    // 再者：标点簇后直接换行（后面没有末引号）
-    text = text.replace(/([。？！]+)(?!\s*[""'])\s*/g, '$1\n');
-    // 行级清理：去除每行首部的空白（含全角空格），以及行尾空白
-    text = text
-      .split('\n')
-      .map(line => line.replace(/^[\t \u3000]+/g, '').replace(/\s+$/g, ''))
-      .join('\n');
-    return text;
-  };
+
 
   useEffect(() => {
     // 页面初始化
@@ -313,11 +136,11 @@ const VolumeWritingStudio: React.FC = () => {
       // 加载公开模板
       const publicResponse = await api.get('/prompt-templates/public');
       setPublicTemplates(publicResponse.data || []);
-      
+
       // 加载收藏模板
       const favoriteResponse = await api.get('/prompt-templates/favorites');
       setFavoriteTemplates(favoriteResponse.data || []);
-      
+
       // 加载自定义模板
       const customResponse = await api.get('/prompt-templates/custom');
       setCustomTemplates(customResponse.data || []);
@@ -368,7 +191,7 @@ const VolumeWritingStudio: React.FC = () => {
       novelId,
       contentPreview: currentContent?.substring(0, 30)
     });
-    
+
     // 清除之前的定时器
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
@@ -384,7 +207,7 @@ const VolumeWritingStudio: React.FC = () => {
       setIsSaving(false);
       return;
     }
-    
+
     console.log('⏰ 设置1秒后自动保存定时器...');
 
     // 标记为"编辑中"（不显示保存状态）
@@ -431,15 +254,15 @@ const VolumeWritingStudio: React.FC = () => {
             isCreatingChapterRef.current = false;
           }
         }
-        
+
         setLastSavedContent(currentContent);
-        
+
         // 更新最后保存时间（年月日 时分秒）
         const now = new Date();
         const timeStr = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')} ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
         setLastSaveTime(timeStr);
         console.log('✅ 保存时间已更新:', timeStr);
-        
+
         setIsSaving(false);
       } catch (e: any) {
         console.error('❌ 自动保存失败:', e);
@@ -564,10 +387,10 @@ const VolumeWritingStudio: React.FC = () => {
           setChapterNumber(volumeStart);
         }
       }
-      
+
       // 5. 页面加载完成
       setPageLoading(false);
-      
+
     } catch (error: any) {
       console.error('页面初始化失败:', error);
       setPageLoadError(error.message || '页面加载失败');
@@ -578,7 +401,7 @@ const VolumeWritingStudio: React.FC = () => {
   // 加载所有卷列表
   const loadAllVolumes = async () => {
     if (!novelId) return;
-    
+
     try {
       const volumes = await novelVolumeService.getVolumesByNovelId(novelId);
       // 按卷号排序
@@ -592,7 +415,7 @@ const VolumeWritingStudio: React.FC = () => {
   // 加载小说信息
   const loadNovelInfo = async () => {
     if (!novelId) return;
-    
+
     try {
       const response = await api.get(`/novels/${novelId}`);
       setNovelInfo(response.data);
@@ -604,27 +427,27 @@ const VolumeWritingStudio: React.FC = () => {
   // 加载章节列表
   const loadChapterList = async () => {
     if (!currentVolume || !novelId) return [];
-    
+
     setChapterListLoading(true);
     try {
       // 获取当前卷范围内的所有章节
       const response = await api.get(`/chapters/novel/${novelId}?summary=true`);
       const chapters = response.data || response || [];
-      
+
       // 筛选出当前卷的章节
       const volumeChapters = chapters.filter((ch: any) => {
         const chNum = ch.chapterNumber || 0;
         return chNum >= currentVolume.chapterStart && chNum <= currentVolume.chapterEnd;
       });
-      
+
       // 按章节号排序
       const sortedChapters = volumeChapters.sort((a: any, b: any) => {
         return (a.chapterNumber || 0) - (b.chapterNumber || 0);
       });
-      
+
       setChapterList(sortedChapters);
       return sortedChapters;
-      
+
     } catch (error) {
       console.error('加载章节列表失败:', error);
       return [];
@@ -644,15 +467,15 @@ const VolumeWritingStudio: React.FC = () => {
     try {
       console.log('开始加载小说大纲, novelId:', novelId);
       const response = await api.get(`/novels/${novelId}`);
-      
+
       // 处理数据：api.get 可能直接返回数据，也可能在 response.data 中
       const data = response.data || response;
-      
+
       console.log('=== 响应数据 ===', data);
       console.log('=== outline字段 ===', data?.outline);
       console.log('outline类型:', typeof data?.outline);
       console.log('outline长度:', data?.outline?.length);
-      
+
       if (data && data.outline && typeof data.outline === 'string' && data.outline.trim().length > 0) {
         console.log('✅ 大纲加载成功，长度:', data.outline.length);
         setEditingOutline(data.outline);
@@ -880,10 +703,10 @@ const VolumeWritingStudio: React.FC = () => {
     setOutlineLoading(true);
     const originalOutline = editingVolumeOutline; // 保存原始内容
     setEditingVolumeOutline(''); // 清空原内容，准备接收流式输出
-    
+
     try {
       message.loading({ content: 'AI正在优化卷大纲...', key: 'optimizing-volume', duration: 0 });
-      
+
       const token = localStorage.getItem('token');
       const requestBody = withAIConfig({
         currentOutline: originalOutline,
@@ -895,7 +718,7 @@ const VolumeWritingStudio: React.FC = () => {
           description: currentVolume.description
         }
       });
-      
+
       const response = await fetch(`/api/volumes/${currentVolume.id}/optimize-outline-stream`, {
         method: 'POST',
         headers: {
@@ -939,7 +762,7 @@ const VolumeWritingStudio: React.FC = () => {
           } else if (eventName === 'done') {
             message.destroy('optimizing-volume');
             message.success('卷大纲优化完成');
-            
+
             // 更新currentVolume的contentOutline
             if (currentVolume) {
               setCurrentVolume({
@@ -1000,9 +823,9 @@ const VolumeWritingStudio: React.FC = () => {
       }
 
       await response.json();
-      
+
       message.destroy('summarizing');
-      
+
       // 显示结果
       message.success('章节处理完成！');
 
@@ -1011,13 +834,13 @@ const VolumeWritingStudio: React.FC = () => {
 
       // 清空当前编辑器，准备下一章
       const nextChapterNumber = (chapterNumber || 0) + 1;
-      
+
       setCurrentContent('');
       setChapterTitle('');
       setChapterId(null);
       setLastSavedContent('');
       setLastSaveTime('');
-      
+
       // 立即创建新章节的数据库记录（避免页面消失）
       try {
         const newChapterPayload = {
@@ -1026,29 +849,29 @@ const VolumeWritingStudio: React.FC = () => {
           chapterNumber: nextChapterNumber,
           novelId: novelId ? parseInt(novelId) : undefined
         };
-        
+
         console.log('🔄 正在创建新章节到数据库:', newChapterPayload);
-        
+
         const response = await api.post('/chapters', newChapterPayload);
         const newChapter = response?.data || response;
-        
+
         console.log('📝 创建章节API响应:', newChapter);
-        
+
         if (newChapter?.id) {
           console.log('✅ 新章节已创建到数据库:', {
             id: newChapter.id,
             title: newChapter.title,
             chapterNumber: newChapter.chapterNumber
           });
-          
+
           // 设置新章节的状态
           setChapterNumber(nextChapterNumber);
           setChapterId(String(newChapter.id));
-          
+
           // 重新加载章节列表，确保新章节显示在列表中
           console.log('🔄 重新加载章节列表...');
           await loadChapterList();
-          
+
           message.success(`✅ 第${nextChapterNumber}章已创建，可以开始写作了！`);
         } else {
           console.error('❌ 创建章节失败：API响应格式异常', response);
@@ -1060,7 +883,7 @@ const VolumeWritingStudio: React.FC = () => {
           message: createError?.message,
           response: createError?.response?.data
         });
-        
+
         // 如果创建失败，回退到原来的逻辑
         setTimeout(() => {
           setChapterNumber(nextChapterNumber);
@@ -1079,20 +902,20 @@ const VolumeWritingStudio: React.FC = () => {
   // 检查是否需要切换到下一卷
   const checkAndSwitchToNextVolume = async () => {
     if (!currentVolume || !allVolumes.length) return;
-    
+
     // 找到下一卷
     const sortedVolumes = [...allVolumes].sort((a, b) => a.volumeNumber - b.volumeNumber);
     const currentIndex = sortedVolumes.findIndex(v => v.id === currentVolume.id);
-    
+
     if (currentIndex >= 0 && currentIndex < sortedVolumes.length - 1) {
       const nextVolume = sortedVolumes[currentIndex + 1];
-      
+
       // 提示用户
       message.success({
         content: `当前卷已完成!自动进入第${nextVolume.volumeNumber}卷`,
         duration: 3
       });
-      
+
       // 跳转到下一卷（使用新的写作工作室）
       setTimeout(() => {
         navigate(`/novels/${novelId}/writing-studio`, {
@@ -1157,7 +980,7 @@ const VolumeWritingStudio: React.FC = () => {
 
     let successCount = 0;
     let failedChapters: number[] = [];
-    
+
     // 保存起始章节号（重要：不要用chapterNumber，它会被handleCreateNewChapter改变）
     const startChapterNumber = chapterNumber || 0;
 
@@ -1192,21 +1015,21 @@ const VolumeWritingStudio: React.FC = () => {
           // 步骤4: 如果不是最后一章，点击"新建章节"按钮
           if (i < 9 && !batchCancelled) {
             console.log(`步骤3: 点击"新建章节"按钮，准备第${currentChapterNum + 1}章...`);
-            
+
             // 重要：在点击新建章节按钮之前，从ref读取当前章节号（最可靠）
             const currentChapterBeforeCreate = chapterNumberRef.current;
             console.log(`当前章节号(ref): ${currentChapterBeforeCreate}, 期望新章节号: ${(currentChapterBeforeCreate || 0) + 1}`);
-            
+
             // 找到"新建章节"按钮并点击
             await simulateClickNewChapterButton();
-            
+
             // 等待概括和页面切换完成（传入期望的新章节号）
             const expectedNewChapterNumber = (currentChapterBeforeCreate || 0) + 1;
             console.log(`步骤4: 等待第${currentChapterNum}章概括完成并切换到第${expectedNewChapterNumber}章...`);
             await waitForNewChapterReady(expectedNewChapterNumber);
-            
+
             console.log(`第${currentChapterNum}章概括完成，已切换到第${expectedNewChapterNumber}章页面`);
-            
+
             // 重置流式完成标志，准备下一章写作
             streamingCompleteRef.current = false;
             console.log('✅ 已重置流式完成标志，准备开始下一章');
@@ -1215,7 +1038,7 @@ const VolumeWritingStudio: React.FC = () => {
         } catch (chapterError: any) {
           console.error(`第${currentChapterNum}章生成失败:`, chapterError);
           failedChapters.push(currentChapterNum);
-          
+
           // 询问用户是否继续
           const shouldContinue = await new Promise<boolean>((resolve) => {
             Modal.confirm({
@@ -1269,7 +1092,7 @@ const VolumeWritingStudio: React.FC = () => {
         if (aiBtn) {
           console.log('点击AI写作按钮');
           aiBtn.click();
-          
+
           // 等待一下确保AI写作已经开始（loading变为true）
           setTimeout(() => {
             console.log('AI写作已触发');
@@ -1298,18 +1121,18 @@ const VolumeWritingStudio: React.FC = () => {
           }, 2000);
           return; // 重要：立即返回，不再继续检查
         }
-        
+
         // 如果被取消，直接返回
         if (batchCancelled) {
           console.log('批量写作被取消');
           resolve();
           return;
         }
-        
+
         // 继续等待（不设置超时，AI生成本来就慢）
         setTimeout(checkComplete, 500);
       };
-      
+
       // 延迟开始检查，给AI写作一点时间启动
       setTimeout(checkComplete, 500);
     });
@@ -1320,25 +1143,25 @@ const VolumeWritingStudio: React.FC = () => {
     return new Promise<void>((resolve, reject) => {
       const startTime = Date.now();
       const timeout = 2 * 60 * 1000; // 2分钟超时（等待自动保存完成）
-      
+
       const tryClick = () => {
         const elapsed = Date.now() - startTime;
-        
+
         try {
           // 找到"新建章节"按钮
           const buttons = Array.from(document.querySelectorAll('button'));
           const newChapterBtn = buttons.find(btn => btn.textContent?.includes('新建章节')) as HTMLButtonElement;
-          
+
           if (!newChapterBtn) {
             reject(new Error('找不到"新建章节"按钮'));
             return;
           }
-          
+
           // 检查按钮是否可用（disabled={loading || !chapterId || !currentContent}）
           if (!newChapterBtn.disabled) {
             console.log('找到"新建章节"按钮，按钮可用，准备点击');
             newChapterBtn.click();
-            
+
             // 等待一下确保点击已处理
             setTimeout(() => {
               console.log('"新建章节"按钮已点击');
@@ -1352,7 +1175,7 @@ const VolumeWritingStudio: React.FC = () => {
               hasContent: !!currentContent,
               elapsed 
             });
-            
+
             if (elapsed > timeout) {
               reject(new Error('等待"新建章节"按钮可用超时（可能自动保存失败）'));
             } else {
@@ -1363,7 +1186,7 @@ const VolumeWritingStudio: React.FC = () => {
           reject(error);
         }
       };
-      
+
       // 延迟开始，给页面一点时间渲染
       setTimeout(tryClick, 500);
     });
@@ -1377,24 +1200,24 @@ const VolumeWritingStudio: React.FC = () => {
       const checkReady = () => {
         const currentChapterNum = chapterNumberRef.current;
         console.log(`检查新章节状态: loading=${loading}, 当前章节号(ref)=${currentChapterNum}, 期望章节号=${expectedChapterNumber}`);
-        
+
         // 检查条件：loading结束 且 章节号已变为期望值
         if (!loading && currentChapterNum === expectedChapterNumber) {
           console.log(`✅ 新章节页面已准备好，章节号已更新为: ${currentChapterNum}`);
           resolve();
           return;
         }
-        
+
         if (batchCancelled) {
           console.log('批量写作被取消');
           resolve();
           return;
         }
-        
+
         // 继续等待（不设置超时，概括也需要时间）
         setTimeout(checkReady, 500);
       };
-      
+
       // 延迟开始检查，确保概括过程已经开始
       setTimeout(checkReady, 1000);
     });
@@ -1414,10 +1237,10 @@ const VolumeWritingStudio: React.FC = () => {
     if (!chapterNumber || chapterList.length === 0) {
       return false;
     }
-    
+
     // 找到章节列表中最大的章节号
     const maxChapterNumber = Math.max(...chapterList.map(ch => ch.chapterNumber || 0));
-    
+
     // 当前章节号必须是最大的
     return chapterNumber === maxChapterNumber;
   };
@@ -1440,17 +1263,17 @@ const VolumeWritingStudio: React.FC = () => {
   // 请求AI指导
   const handleRequestGuidance = async (values: any) => {
     if (!currentVolume) return;
-    
+
     setGuidanceLoading(true);
     try {
       const request: VolumeGuidanceRequest = {
         currentContent: currentContent,
         userInput: values.userInput
       };
-      
+
       const guidance = await novelVolumeService.generateNextStepGuidance(currentVolume.id, request);
       setAiGuidance(guidance);
-      
+
       // 添加到历史记录
       const historyItem = {
         timestamp: new Date().toLocaleString(),
@@ -1459,7 +1282,7 @@ const VolumeWritingStudio: React.FC = () => {
         contentSnapshot: currentContent.substring(Math.max(0, currentContent.length - 200))
       };
       setGuidanceHistory(prev => [historyItem, ...prev]);
-      
+
       setGuidanceDrawerVisible(false);
       guidanceForm.resetFields();
       message.success('AI指导生成成功！');
@@ -1473,18 +1296,18 @@ const VolumeWritingStudio: React.FC = () => {
   // 加载历史章节
   const loadHistoricalChapters = async () => {
     if (!novelId) return;
-    
+
     try {
       setChaptersLoading(true);
       // 获取小说的所有章节
       const response = await api.get(`/chapters/novel/${novelId}?summary=true`);
       const chapters = response.data || response || [];
-      
+
       // 按章节号排序
       const sortedChapters = chapters.sort((a: any, b: any) => {
         return (a.chapterNumber || 0) - (b.chapterNumber || 0);
       });
-      
+
       setHistoricalChapters(sortedChapters);
     } catch (error) {
       console.error('加载历史章节失败:', error);
@@ -1493,6 +1316,116 @@ const VolumeWritingStudio: React.FC = () => {
       setChaptersLoading(false);
     }
   };
+
+  const handleRemoveVolumeWritingAITrace = async () => {
+                try {
+                  if (!checkAIConfig()) {
+                    message.error(AI_CONFIG_ERROR_MESSAGE);
+                    return;
+                  }
+
+                  setIsRemovingAITrace(true);
+                  setProcessedContent('');
+
+                  const token = localStorage.getItem('token');
+                  const requestBody = withAIConfig({
+                    content: currentContent
+                  });
+
+                  const response = await fetch('/api/ai/remove-trace-stream', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Accept': 'text/event-stream',
+                      'Cache-Control': 'no-cache',
+                      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+                    },
+                    body: JSON.stringify(requestBody)
+                  });
+
+                  if (!response.ok) {
+                    const errorMessage = await extractHttpErrorMessage(response, `HTTP error! status: ${response.status}`);
+                    throw new Error(errorMessage);
+                  }
+
+                  const reader = response.body?.getReader();
+                  const decoder = new TextDecoder();
+
+                  if (!reader) {
+                    throw new Error('无法获取响应流');
+                  }
+
+                  let buffer = '';
+                  let accumulated = '';
+                  let currentEvent = '';
+                  const progressRegex = /(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/i;
+
+                  console.log('开始读取AI消痕流式响应...');
+
+                  while (true) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                      console.log('AI消痕流读取完成');
+                      setIsRemovingAITrace(false);
+                      message.success('AI消痕完成！');
+                      break;
+                    }
+
+                    const chunk = decoder.decode(value, { stream: true });
+                    buffer += chunk;
+
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() || '';
+
+                    for (const line of lines) {
+                      const trimmedLine = line.trim();
+                      if (trimmedLine.startsWith('event:')) {
+                        currentEvent = trimmedLine.slice(6).trim();
+                        continue;
+                      }
+
+                      if (trimmedLine.startsWith('data:')) {
+                        const data = trimmedLine.startsWith('data: ') ? trimmedLine.slice(6) : trimmedLine.slice(5);
+
+                        if (currentEvent === 'start' || currentEvent === 'done' || currentEvent === 'error') {
+                          currentEvent = '';
+                          continue;
+                        }
+
+                        if (data === '[DONE]' || data.trim() === '[DONE]') {
+                          continue;
+                        }
+
+                        if (data.trim()) {
+                          try {
+                            const parsed = JSON.parse(data);
+                            if (parsed && typeof parsed === 'object') {
+                              const piece = parsed.content || parsed.delta || parsed.text || '';
+                              if (piece && !progressRegex.test(String(piece))) {
+                                accumulated += String(piece);
+                                const sanitized = accumulated.replace(/(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/gi, '');
+                                setProcessedContent(sanitized);
+                              }
+                            }
+                          } catch (err) {
+                            if (!progressRegex.test(data)) {
+                              accumulated += data;
+                              const sanitized = accumulated.replace(/(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/gi, '');
+                              setProcessedContent(sanitized);
+                            }
+                          }
+                        }
+                        currentEvent = '';
+                      }
+                    }
+                  }
+                } catch (e: any) {
+                  console.error('AI消痕失败:', e);
+                  setIsRemovingAITrace(false);
+                  message.error(formatAIErrorMessage(e));
+                }
+              }
 
   return (
     <div className="volume-writing-studio" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
@@ -1847,7 +1780,7 @@ const VolumeWritingStudio: React.FC = () => {
                     </div>
                   </div>
                 ))}
-                
+
                 {/* 当前创作中的章节(如果不在列表中) */}
                 {chapterNumber && !chapterList.find(ch => ch.chapterNumber === chapterNumber) && (
                   <div
@@ -1952,7 +1885,7 @@ const VolumeWritingStudio: React.FC = () => {
                   />
                   <span style={{ fontSize: '13px', color: '#1e40af', fontWeight: 700 }}>章</span>
                 </div>
-                
+
                 {/* 章节标题 - 优化样式 */}
                   <Input
                   style={{ 
@@ -1979,7 +1912,7 @@ const VolumeWritingStudio: React.FC = () => {
                     e.currentTarget.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.04)';
                   }}
                 />
-                
+
                 {/* AI写作按钮 - 超级醒目设计 */}
                 <Button 
                   type="primary" 
@@ -2072,7 +2005,7 @@ const VolumeWritingStudio: React.FC = () => {
                     🚀 批量生成 10 章
                   </span>
                 </Button>
-                
+
                 {/* 自动保存状态提示 - 优化设计 */}
                 {isSaving && (
                   <div style={{
@@ -2093,7 +2026,7 @@ const VolumeWritingStudio: React.FC = () => {
                     <span>保存中...</span>
               </div>
                 )}
-                
+
                 {!isSaving && lastSavedContent && currentContent === lastSavedContent && (
                   <div style={{
                     display: 'flex',
@@ -2113,7 +2046,7 @@ const VolumeWritingStudio: React.FC = () => {
                     <span>已保存</span>
               </div>
                 )}
-                
+
                 {/* 字数统计 - 精美显示 */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginLeft: '16px' }}>
                   <div style={{ 
@@ -2153,9 +2086,9 @@ const VolumeWritingStudio: React.FC = () => {
                   </div>
                 </div>
               </div>
-              
+
             </div>
-              
+
             {/* 编辑器主体 - 升级设计 */}
             <div style={{ 
               flex: 1, 
@@ -2195,7 +2128,7 @@ const VolumeWritingStudio: React.FC = () => {
                   }}>📝</span>
                   <span>格式工具</span>
                 </div>
-                
+
                 <Button 
                   size="middle" 
                   type={currentContent.includes('　　') ? 'primary' : 'default'}
@@ -2205,13 +2138,13 @@ const VolumeWritingStudio: React.FC = () => {
                       const start = textarea.selectionStart;
                       const end = textarea.selectionEnd;
                       const selectedText = currentContent.substring(start, end);
-                      
+
                       if (selectedText) {
                         // 为选中文本添加段落缩进
                         const indentedText = selectedText.split('\n').map(line => 
                           line.trim() ? '　　' + line.replace(/^　　/, '') : line
                         ).join('\n');
-                        
+
                         const newContent = currentContent.substring(0, start) + indentedText + currentContent.substring(end);
                         setCurrentContent(newContent);
                       } else {
@@ -2237,7 +2170,7 @@ const VolumeWritingStudio: React.FC = () => {
                 >
                   段落缩进
                 </Button>
-                
+
                 <Button 
                   size="middle" 
                   onClick={() => {
@@ -2246,7 +2179,7 @@ const VolumeWritingStudio: React.FC = () => {
                       const start = textarea.selectionStart;
                       const end = textarea.selectionEnd;
                       const selectedText = currentContent.substring(start, end);
-                      
+
                       if (selectedText) {
                         const dialogText = `"${selectedText}"`;
                         const newContent = currentContent.substring(0, start) + dialogText + currentContent.substring(end);
@@ -2275,7 +2208,7 @@ const VolumeWritingStudio: React.FC = () => {
                 >
                   对话引号
                 </Button>
-                
+
                 <Button 
                   size="middle" 
                   onClick={() => {
@@ -2300,7 +2233,7 @@ const VolumeWritingStudio: React.FC = () => {
                 >
                   新段落
                 </Button>
-                
+
                 <Button 
                   size="middle" 
                   onClick={() => {
@@ -2375,7 +2308,7 @@ const VolumeWritingStudio: React.FC = () => {
                 >
                   🧹 AI消痕
                 </Button>
-                
+
                 <div style={{ 
                   marginLeft: 'auto', 
                   fontSize: '13px', 
@@ -2661,7 +2594,7 @@ const VolumeWritingStudio: React.FC = () => {
 
                         while (true) {
                           const { done, value } = await reader.read();
-                          
+
                           if (done) {
                             console.log('✅ 流读取完成（SSE连接关闭）');
                             setLoading(false);
@@ -2736,7 +2669,7 @@ const VolumeWritingStudio: React.FC = () => {
 
                         // 内容已在流式过程中实时更新，无需再次同步
                         console.log('流式完成，最终内容长度:', currentContent.length);
-                        
+
                         // 处理完成后的记忆库更新（改为仅更新评分展示，不再写回本地/传参与后端）
                         // 前端不再显示一致性评分，完全由后端管理
 
@@ -2781,93 +2714,26 @@ const VolumeWritingStudio: React.FC = () => {
         />
 
       {/* AI指导建议抽屉 */}
-      <Drawer
-        title="✨ AI创作建议"
-        placement="right"
-        width={500}
-        open={guidanceDrawerVisible}
-        onClose={() => setGuidanceDrawerVisible(false)}
-        styles={{
-          body: { padding: '24px' }
-        }}
-      >
-        <Spin spinning={guidanceLoading}>
-          {aiGuidance && (
-            <Space direction="vertical" style={{ width: '100%' }} size="large">
-              {/* AI建议内容保留原有逻辑 */}
-            </Space>
-          )}
-        </Spin>
-      </Drawer>
+      <GuidanceResultDrawer
+        guidanceDrawerVisible={guidanceDrawerVisible}
+        setGuidanceDrawerVisible={setGuidanceDrawerVisible}
+        guidanceLoading={guidanceLoading}
+        aiGuidance={aiGuidance}
+      />
 
       {/* 历史章节查看抽屉 */}
-      <Drawer
-        title={`📚 《${currentVolume?.title || ''}》历史章节`}
-        placement="left"
-        width={480}
-        open={historyDrawerVisible}
-        onClose={() => setHistoryDrawerVisible(false)}
-        styles={{
-          body: { padding: '20px' }
-        }}
-      >
-        <Spin spinning={chaptersLoading}>
-          {!chaptersLoading && historicalChapters.length === 0 && (
-            <div style={{ textAlign: 'center', padding: '40px 0' }}>
-              <Text type="secondary">暂无历史章节</Text>
-            </div>
-          )}
-          {!chaptersLoading && historicalChapters.length > 0 && (
-            <List
-              dataSource={historicalChapters}
-              renderItem={(chapter: any) => (
-                <List.Item 
-                  key={chapter.id}
-                  style={{ cursor: 'pointer', borderRadius: '8px', transition: 'all 0.2s' }}
-                  onClick={() => {
-                    setChapterNumber(chapter.chapterNumber);
-                    setChapterTitle(chapter.title || '');
-                    setCurrentContent(chapter.content || '');
-                    setChapterId(String(chapter.id));
-                    setHistoryDrawerVisible(false);
-                    message.success(`已加载第${chapter.chapterNumber}章`);
-                  }}
-                >
-                  <List.Item.Meta
-                    title={
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Badge count={chapter.chapterNumber} style={{ backgroundColor: '#52c41a' }} />
-                        <Text strong>{chapter.title || '未命名章节'}</Text>
-                      </div>
-                    }
-                    description={
-                      <div>
-                        <Text type="secondary" style={{ fontSize: '12px' }}>
-                          {new Date(chapter.createdAt).toLocaleDateString()}
-                        </Text>
-                        {chapter.content && (
-                          <div style={{
-                            marginTop: '8px',
-                            padding: '8px',
-                            background: '#f5f5f5',
-                            borderRadius: '4px',
-                            maxHeight: '60px',
-                            overflow: 'hidden'
-                          }}>
-                            <Text ellipsis style={{ fontSize: '12px', color: '#666' }}>
-                              {chapter.content.substring(0, 200)}...
-                            </Text>
-                          </div>
-                        )}
-                      </div>
-                    }
-                  />
-                </List.Item>
-              )}
-            />
-          )}
-        </Spin>
-      </Drawer>
+      <ChapterHistoryDrawer
+        currentVolume={currentVolume}
+        historyDrawerVisible={historyDrawerVisible}
+        setHistoryDrawerVisible={setHistoryDrawerVisible}
+        chaptersLoading={chaptersLoading}
+        historicalChapters={historicalChapters}
+        setChapterNumber={setChapterNumber}
+        setChapterTitle={setChapterTitle}
+        setCurrentContent={setCurrentContent}
+        setChapterId={setChapterId}
+        message={message}
+      />
 
       {/* 隐藏的发布章节按钮（保留兼容性）*/}
       <button 
@@ -2910,7 +2776,7 @@ const VolumeWritingStudio: React.FC = () => {
                         if (!checkAIConfig()) {
                           message.warning('未配置AI');
                         }
-                        
+
                         // 传递AI配置到后端
                         await api.post(`/chapters/${id}/publish`, withAIConfig({}));
                       } finally {
@@ -2952,1002 +2818,97 @@ const VolumeWritingStudio: React.FC = () => {
       />
 
       {/* 小说大纲查看/编辑抽屉 */}
-      <Drawer
-        title="小说大纲"
-        placement="right"
-        open={outlineDrawerVisible}
-        onClose={() => setOutlineDrawerVisible(false)}
-        width={700}
-        extra={
-                        <Space>
-            <Button 
-              icon={<RobotOutlined />}
-              onClick={handleAIOptimizeNovelOutline}
-              loading={outlineLoading}
-            >
-              AI优化
-                          </Button>
-            <Button 
-              type="primary"
-              onClick={handleSaveNovelOutline}
-              loading={outlineLoading}
-            >
-              保存
-                          </Button>
-                        </Space>
-        }
-      >
-        <div style={{ marginBottom: '16px' }}>
-                              <Alert
-            message="在这里查看和编辑小说的总体大纲"
-                                type="info"
-            showIcon
-            style={{ marginBottom: '16px' }}
-          />
-          <TextArea
-            value={editingOutline}
-            onChange={(e) => setEditingOutline(e.target.value)}
-            placeholder="输入或粘贴小说大纲..."
-            rows={20}
-            style={{
-              fontSize: '14px',
-              lineHeight: '1.8',
-              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei"'
-            }}
-                                  />
-                                </div>
-      </Drawer>
+      <NovelOutlineDrawer
+        outlineDrawerVisible={outlineDrawerVisible}
+        setOutlineDrawerVisible={setOutlineDrawerVisible}
+        handleAIOptimizeNovelOutline={handleAIOptimizeNovelOutline}
+        outlineLoading={outlineLoading}
+        handleSaveNovelOutline={handleSaveNovelOutline}
+        editingOutline={editingOutline}
+        setEditingOutline={setEditingOutline}
+      />
 
       {/* 卷大纲查看/编辑抽屉 */}
-      <Drawer
-        title={`第${currentVolume?.volumeNumber || ''}卷大纲`}
-        placement="right"
-        open={volumeOutlineDrawerVisible}
-        onClose={() => setVolumeOutlineDrawerVisible(false)}
-        width={700}
-        extra={
-          <Space>
-                                      <Button 
-              icon={<RobotOutlined />}
-              onClick={handleAIOptimizeVolumeOutline}
-              loading={outlineLoading}
-            >
-              AI优化
-                                      </Button>
-            <Button 
-              type="primary"
-              onClick={handleSaveVolumeOutline}
-              loading={outlineLoading}
-            >
-              保存
-            </Button>
-                                        </Space>
-                                      }
-      >
-        <div style={{ marginBottom: '16px' }}>
-                              <Alert
-            message="在这里查看和编辑当前卷的详细大纲"
-                                type="info"
-                                showIcon
-            style={{ marginBottom: '16px' }}
-          />
-          <TextArea
-            value={editingVolumeOutline}
-            onChange={(e) => setEditingVolumeOutline(e.target.value)}
-            placeholder="输入或粘贴卷大纲..."
-            rows={20}
-            style={{
-              fontSize: '14px',
-              lineHeight: '1.8',
-              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei"'
-            }}
-          />
-        </div>
-      </Drawer>
+      <VolumeOutlineDrawer
+        currentVolume={currentVolume}
+        volumeOutlineDrawerVisible={volumeOutlineDrawerVisible}
+        setVolumeOutlineDrawerVisible={setVolumeOutlineDrawerVisible}
+        handleAIOptimizeVolumeOutline={handleAIOptimizeVolumeOutline}
+        outlineLoading={outlineLoading}
+        handleSaveVolumeOutline={handleSaveVolumeOutline}
+        editingVolumeOutline={editingVolumeOutline}
+        setEditingVolumeOutline={setEditingVolumeOutline}
+      />
 
       {/* AI指导请求抽屉 */}
-      <Drawer
-        title="请求AI写作指导"
-        open={guidanceDrawerVisible}
-        onClose={() => setGuidanceDrawerVisible(false)}
-        width={500}
-        extra={
-          <Button 
-            type="primary" 
-            loading={guidanceLoading}
-            onClick={() => guidanceForm.submit()}
-          >
-            获取指导
-          </Button>
-        }
-      >
-        <Alert
-          message="AI将分析您当前的写作内容，并提供个性化的指导建议"
-          type="info"
-          style={{ marginBottom: 16 }}
-          showIcon
-        />
-        
-        <Form
-          form={guidanceForm}
-          layout="vertical"
-          onFinish={handleRequestGuidance}
-        >
-          <Form.Item
-            name="userInput"
-            label="您的问题或需求"
-            rules={[{ required: true, message: '请描述您的需求' }]}
-          >
-            <TextArea
-              rows={4}
-              placeholder="例如：我觉得这段对话有些平淡，如何让它更有张力？"
-              showCount
-              maxLength={500}
-            />
-          </Form.Item>
-        </Form>
-
-        <Divider />
-
-        <div>
-          <Title level={5}>当前写作状态</Title>
-          <Text type="secondary">已写字数：{wordCount}</Text>
-          <br />
-          <Text type="secondary">
-            最新内容预览：{currentContent.substring(Math.max(0, currentContent.length - 100))}...
-          </Text>
-        </div>
-      </Drawer>
+      <GuidanceRequestDrawer
+        guidanceDrawerVisible={guidanceDrawerVisible}
+        setGuidanceDrawerVisible={setGuidanceDrawerVisible}
+        guidanceLoading={guidanceLoading}
+        guidanceForm={guidanceForm}
+        handleRequestGuidance={handleRequestGuidance}
+        wordCount={wordCount}
+        currentContent={currentContent}
+      />
 
       {/* 指导历史抽屉 */}
-      <Drawer
-        title="AI指导历史"
-        open={historyDrawerVisible}
-        onClose={() => setHistoryDrawerVisible(false)}
-        width={600}
-      >
-        {guidanceHistory.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '40px 0' }}>
-            <Text type="secondary">暂无指导历史</Text>
-          </div>
-        ) : (
-          <List
-            dataSource={guidanceHistory}
-            renderItem={(item: any) => (
-              <List.Item>
-                <Card size="small" style={{ width: '100%' }}>
-                  <div style={{ marginBottom: 8 }}>
-                    <Text type="secondary">{item.timestamp}</Text>
-                  </div>
-                  <div style={{ marginBottom: 8 }}>
-                    <Text strong>问题：</Text>{item.userInput}
-                  </div>
-                  <div style={{ marginBottom: 8 }}>
-                    <Text strong>AI建议：</Text>
-                    {item.guidance.nextFocus && (
-                      <Paragraph>{item.guidance.nextFocus}</Paragraph>
-                    )}
-                  </div>
-                  <div>
-                    <Text type="secondary" style={{ fontSize: '12px' }}>
-                      内容快照：{item.contentSnapshot}...
-                    </Text>
-                  </div>
-                </Card>
-              </List.Item>
-            )}
-          />
-        )}
-      </Drawer>
+      <GuidanceHistoryDrawer
+        historyDrawerVisible={historyDrawerVisible}
+        setHistoryDrawerVisible={setHistoryDrawerVisible}
+        guidanceHistory={guidanceHistory}
+      />
 
       {/* AI写作抽屉 */}
-      <Drawer
-        title={<span style={{ fontSize: '16px', fontWeight: 600 }}>✨ AI智能写作</span>}
-        placement="right"
-        width={480}
-        open={aiDrawerVisible}
-        onClose={() => setAiDrawerVisible(false)}
-        styles={{
-          body: { padding: '24px' }
-        }}
-      >
-        <div style={{ marginBottom: '20px' }}>
-          <Text style={{ fontSize: '13px', color: '#64748b', display: 'block', marginBottom: '8px' }}>
-            本章剧情（可选）
-          </Text>
-          <TextArea
-            placeholder="描述本章的核心剧情、冲突点、情感基调等...&#10;&#10;例如：&#10;- 主角发现宝藏线索&#10;- 与反派首次正面交锋&#10;- 揭示重要世界观设定"
-            value={chapterPlotInput}
-            onChange={(e) => setChapterPlotInput(e.target.value)}
-            rows={12}
-            style={{
-              fontSize: '14px',
-              lineHeight: '1.8',
-              borderRadius: '8px'
-            }}
-          />
-            </div>
-
-        {/* 模型选择 */}
-        <div style={{ marginBottom: '20px' }}>
-          <Text style={{ fontSize: '13px', color: '#64748b', display: 'block', marginBottom: '8px' }}>
-            AI模型（可选，留空使用默认）
-          </Text>
-          <Input
-            placeholder="例如: 需要当前选择厂商的模型"
-            value={selectedModel}
-            onChange={(e) => setSelectedModel(e.target.value)}
-            allowClear
-            size="large"
-            style={{
-              fontSize: '14px',
-              borderRadius: '8px'
-            }}
-          />
-        </div>
-
-        {/* 提示词模板选择 */}
-        <div style={{ marginBottom: '20px' }}>
-          <Text style={{ fontSize: '13px', color: '#64748b', display: 'block', marginBottom: '8px' }}>
-            提示词模板（可选，留空使用默认）
-          </Text>
-          <Button 
-            size="large"
-            block
-            onClick={() => setTemplateModalVisible(true)}
-            style={{
-              textAlign: 'left',
-              height: '52px',
-              fontSize: '14px',
-              borderRadius: '12px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              border: '1px solid #e2e8f0',
-              background: 'white',
-              padding: '0 16px',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
-              transition: 'all 0.3s ease'
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.borderColor = '#8b5cf6';
-              e.currentTarget.style.boxShadow = '0 4px 12px rgba(139, 92, 246, 0.1)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.borderColor = '#e2e8f0';
-              e.currentTarget.style.boxShadow = '0 2px 4px rgba(0,0,0,0.02)';
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{ 
-                width: '32px', 
-                height: '32px', 
-                borderRadius: '8px', 
-                background: '#f3e8ff', 
-                display: 'flex', 
-                alignItems: 'center', 
-                justifyContent: 'center',
-                color: '#7c3aed'
-              }}>
-                <RobotOutlined />
-              </div>
-              <span style={{ color: selectedTemplateId ? '#1e293b' : '#64748b', fontWeight: 500 }}>
-                {selectedTemplateId ? (
-                  <>
-                    {(() => {
-                      const allTemplates = [...publicTemplates, ...favoriteTemplates, ...customTemplates];
-                      const selected = allTemplates.find((t: any) => t.id === selectedTemplateId);
-                      return selected ? selected.name : '已选择模板';
-                    })()}
-                  </>
-                ) : '选择提示词模板...'}
-              </span>
-            </div>
-            <div style={{ 
-              color: '#8b5cf6', 
-              fontSize: '12px', 
-              background: '#f5f3ff', 
-              padding: '4px 10px', 
-              borderRadius: '20px', 
-              fontWeight: 600 
-            }}>
-              更换
-            </div>
-          </Button>
-          
-          {templateIdFromUrl && (
-            <Alert
-              type="info"
-              message="已从提示词库绑定模板"
-              description="您从提示词库选择的模板已自动应用于当前创作"
-              showIcon
-              style={{ marginTop: '12px', fontSize: '13px' }}
-            />
-          )}
-        </div>
-
-                    <Button 
-          type="primary" 
-          icon={<RobotOutlined />} 
-          size="large"
-          block
-          loading={loading}
-          disabled={!chapterNumber}
-                      onClick={() => {
-            setAiDrawerVisible(false);
-            // 触发主AI写作按钮的点击
-            const aiBtn = document.querySelector('[data-ai-write-trigger]') as HTMLButtonElement;
-            aiBtn?.click();
-          }}
-          style={{
-            borderRadius: '10px',
-            height: '48px',
-            background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-            border: 'none',
-            boxShadow: '0 4px 15px rgba(102, 126, 234, 0.4)',
-            fontWeight: 600,
-            fontSize: '15px'
-          }}
-        >
-          开始生成
-                    </Button>
-      </Drawer>
+      <AIWritingDrawer
+        aiDrawerVisible={aiDrawerVisible}
+        setAiDrawerVisible={setAiDrawerVisible}
+        chapterPlotInput={chapterPlotInput}
+        setChapterPlotInput={setChapterPlotInput}
+        selectedModel={selectedModel}
+        setSelectedModel={setSelectedModel}
+        setTemplateModalVisible={setTemplateModalVisible}
+        selectedTemplateId={selectedTemplateId}
+        publicTemplates={publicTemplates}
+        favoriteTemplates={favoriteTemplates}
+        customTemplates={customTemplates}
+        templateIdFromUrl={templateIdFromUrl}
+        loading={loading}
+        chapterNumber={chapterNumber}
+      />
 
       {/* AI消痕抽屉 */}
       {/* AI消痕抽屉 - 极简高级版 */}
-      <Drawer
-        open={aiTraceDrawerVisible}
-        onClose={() => setAiTraceDrawerVisible(false)}
-        width={500}
-        placement="right"
-        closable={false}
-        mask={false}
-        headerStyle={{ display: 'none' }}
-        bodyStyle={{ padding: 0, overflow: 'hidden' }}
-        style={{ 
-          boxShadow: '-5px 0 30px rgba(0,0,0,0.08)',
-          borderLeft: '1px solid rgba(0,0,0,0.03)'
-        }}
-      >
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          height: '100%',
-          background: '#ffffff',
-          position: 'relative'
-        }}>
-          {/* 极简 Header - 绿色系 */}
-          <div style={{
-            padding: '24px 28px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexShrink: 0,
-            background: 'rgba(255,255,255,0.8)',
-            backdropFilter: 'blur(10px)',
-            zIndex: 10
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <div style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: '#f0fdf4', // 极淡绿
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontSize: '18px'
-              }}>
-                🍃
-              </div>
-              <div>
-                <div style={{ fontSize: '16px', fontWeight: 600, color: '#064e3b', letterSpacing: '-0.3px' }}>
-                  AI 智能消痕
-                </div>
-                <div style={{ fontSize: '12px', color: '#10b981', marginTop: '2px' }}>
-                  让文字更自然流畅
-                </div>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setAiTraceDrawerVisible(false)}
-              style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '50%',
-                border: 'none',
-                background: 'transparent',
-                color: '#9ca3af',
-                fontSize: '18px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'all 0.2s'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = '#f3f4f6';
-                e.currentTarget.style.color = '#111827';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = '#9ca3af';
-              }}
-            >
-              ×
-            </button>
-          </div>
-
-          {/* 内容区域 */}
-          <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: '0 28px 28px 28px',
-            position: 'relative'
-          }}>
-            {isRemovingAITrace ? (
-              <div style={{
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '24px',
-                opacity: 0.8
-              }}>
-                <div style={{ position: 'relative', width: '60px', height: '60px' }}>
-                  <div style={{
-                    position: 'absolute',
-                    inset: 0,
-                    borderRadius: '50%',
-                    border: '2px solid #e5e7eb',
-                  }} />
-                  <div style={{
-                    position: 'absolute',
-                    inset: 0,
-                    borderRadius: '50%',
-                    borderTop: '2px solid #10b981',
-                    animation: 'spin 1s linear infinite'
-                  }} />
-                </div>
-                
-                <div style={{ textAlign: 'center' }}>
-                  <div style={{ fontSize: '14px', fontWeight: 500, color: '#111827', marginBottom: '6px' }}>
-                    正在润色...
-                  </div>
-                  <div style={{ color: '#9ca3af', fontSize: '12px' }}>
-                    逐句优化，去除生硬感
-                  </div>
-                </div>
-              </div>
-            ) : processedContent ? (
-              <div style={{ animation: 'fadeInUp 0.4s ease-out' }}>
-                <div style={{ 
-                  display: 'flex', 
-                  justifyContent: 'space-between', 
-                  alignItems: 'center',
-                  marginBottom: '16px',
-                  paddingBottom: '16px',
-                  borderBottom: '1px dashed #e5e7eb'
-                }}>
-                  <div style={{ fontSize: '12px', color: '#6b7280', fontWeight: 500 }}>
-                    处理结果预览
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#10b981', background: '#ecfdf5', padding: '2px 8px', borderRadius: '10px' }}>
-                    {processedContent.length} 字
-                  </div>
-                </div>
-
-                <div style={{
-                  fontSize: '15px',
-                  lineHeight: '1.8',
-                  color: '#374151',
-                  whiteSpace: 'pre-wrap',
-                  fontFamily: '"Chinese Quote", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
-                }}>
-                  {processedContent}
-                </div>
-                
-                <div style={{ height: '80px' }} />
-              </div>
-            ) : (
-              <div style={{
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}>
-                <div style={{ 
-                  width: '80px', 
-                  height: '80px', 
-                  background: '#f9fafb',
-                  borderRadius: '50%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginBottom: '24px'
-                }}>
-                  <span style={{ fontSize: '32px', opacity: 0.3 }}>🧹</span>
-                </div>
-                <div style={{ fontSize: '15px', fontWeight: 500, color: '#374151', marginBottom: '8px' }}>
-                  准备消痕
-                </div>
-                <div style={{ fontSize: '13px', color: '#9ca3af', textAlign: 'center', maxWidth: '260px', lineHeight: '1.5' }}>
-                  点击下方按钮，AI 将为您去除文字的机器味，使其更自然。
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 底部悬浮操作栏 */}
-          <div style={{
-            position: 'absolute',
-            bottom: 0,
-            left: 0,
-            right: 0,
-            padding: '20px 28px',
-            background: 'rgba(255,255,255,0.9)',
-            backdropFilter: 'blur(10px)',
-            borderTop: '1px solid rgba(0,0,0,0.03)',
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '12px'
-          }}>
-            {!isRemovingAITrace && !processedContent && (
-               <button
-               onClick={async () => {
-                try {
-                  if (!checkAIConfig()) {
-                    message.error(AI_CONFIG_ERROR_MESSAGE);
-                    return;
-                  }
-                  
-                  setIsRemovingAITrace(true);
-                  setProcessedContent('');
-                  
-                  const token = localStorage.getItem('token');
-                  const requestBody = withAIConfig({
-                    content: currentContent
-                  });
-                  
-                  const response = await fetch('/api/ai/remove-trace-stream', {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'Accept': 'text/event-stream',
-                      'Cache-Control': 'no-cache',
-                      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-                    },
-                    body: JSON.stringify(requestBody)
-                  });
-
-                  if (!response.ok) {
-                    const errorMessage = await extractHttpErrorMessage(response, `HTTP error! status: ${response.status}`);
-                    throw new Error(errorMessage);
-                  }
-
-                  const reader = response.body?.getReader();
-                  const decoder = new TextDecoder();
-
-                  if (!reader) {
-                    throw new Error('无法获取响应流');
-                  }
-
-                  let buffer = '';
-                  let accumulated = '';
-                  let currentEvent = '';
-                  const progressRegex = /(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/i;
-
-                  console.log('开始读取AI消痕流式响应...');
-
-                  while (true) {
-                    const { done, value } = await reader.read();
-                    
-                    if (done) {
-                      console.log('AI消痕流读取完成');
-                      setIsRemovingAITrace(false);
-                      message.success('AI消痕完成！');
-                      break;
-                    }
-
-                    const chunk = decoder.decode(value, { stream: true });
-                    buffer += chunk;
-
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop() || '';
-
-                    for (const line of lines) {
-                      const trimmedLine = line.trim();
-                      if (trimmedLine.startsWith('event:')) {
-                        currentEvent = trimmedLine.slice(6).trim();
-                        continue;
-                      }
-                      
-                      if (trimmedLine.startsWith('data:')) {
-                        const data = trimmedLine.startsWith('data: ') ? trimmedLine.slice(6) : trimmedLine.slice(5);
-                        
-                        if (currentEvent === 'start' || currentEvent === 'done' || currentEvent === 'error') {
-                          currentEvent = '';
-                          continue;
-                        }
-                        
-                        if (data === '[DONE]' || data.trim() === '[DONE]') {
-                          continue;
-                        }
-
-                        if (data.trim()) {
-                          try {
-                            const parsed = JSON.parse(data);
-                            if (parsed && typeof parsed === 'object') {
-                              const piece = parsed.content || parsed.delta || parsed.text || '';
-                              if (piece && !progressRegex.test(String(piece))) {
-                                accumulated += String(piece);
-                                const sanitized = accumulated.replace(/(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/gi, '');
-                                setProcessedContent(sanitized);
-                              }
-                            }
-                          } catch (err) {
-                            if (!progressRegex.test(data)) {
-                              accumulated += data;
-                              const sanitized = accumulated.replace(/(正在AI消痕处理中\.?\.?\.?|处理中\.?\.?\.?|processing|progress|开始处理)/gi, '');
-                              setProcessedContent(sanitized);
-                            }
-                          }
-                        }
-                        currentEvent = '';
-                      }
-                    }
-                  }
-                } catch (e: any) {
-                  console.error('AI消痕失败:', e);
-                  setIsRemovingAITrace(false);
-                  message.error(formatAIErrorMessage(e));
-                }
-              }}
-               style={{
-                 height: '40px',
-                 padding: '0 24px',
-                 borderRadius: '20px',
-                 border: 'none',
-                 background: '#10b981', // 绿色主色调
-                 color: '#ffffff',
-                 fontSize: '13px',
-                 fontWeight: 500,
-                 cursor: 'pointer',
-                 transition: 'all 0.2s',
-                 boxShadow: '0 4px 12px rgba(16, 185, 129, 0.2)'
-               }}
-               onMouseEnter={(e) => {
-                 e.currentTarget.style.transform = 'translateY(-1px)';
-                 e.currentTarget.style.boxShadow = '0 6px 16px rgba(16, 185, 129, 0.3)';
-               }}
-               onMouseLeave={(e) => {
-                 e.currentTarget.style.transform = 'translateY(0)';
-                 e.currentTarget.style.boxShadow = '0 4px 12px rgba(16, 185, 129, 0.2)';
-               }}
-             >
-               开始消痕
-             </button>
-            )}
-
-            {processedContent && (
-              <>
-                <button
-                  onClick={() => setAiTraceDrawerVisible(false)}
-                  style={{
-                    height: '40px',
-                    padding: '0 20px',
-                    borderRadius: '20px',
-                    border: '1px solid #e5e7eb',
-                    background: '#ffffff',
-                    color: '#6b7280',
-                    fontSize: '13px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    transition: 'all 0.2s'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = '#f9fafb';
-                    e.currentTarget.style.color = '#374151';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = '#ffffff';
-                    e.currentTarget.style.color = '#6b7280';
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  onClick={() => {
-                    setCurrentContent(processedContent);
-                    setAiTraceDrawerVisible(false);
-                    message.success('已替换到正文');
-                  }}
-                  style={{
-                    height: '40px',
-                    padding: '0 24px',
-                    borderRadius: '20px',
-                    border: 'none',
-                    background: '#10b981',
-                    color: '#ffffff',
-                    fontSize: '13px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    transition: 'all 0.2s',
-                    boxShadow: '0 4px 12px rgba(16, 185, 129, 0.2)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.transform = 'translateY(-1px)';
-                    e.currentTarget.style.boxShadow = '0 6px 16px rgba(16, 185, 129, 0.3)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.transform = 'translateY(0)';
-                    e.currentTarget.style.boxShadow = '0 4px 12px rgba(16, 185, 129, 0.2)';
-                  }}
-                >
-                  <span>✓</span> 应用
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      </Drawer>
+      <TraceRemovalDrawer
+        aiTraceDrawerVisible={aiTraceDrawerVisible}
+        setAiTraceDrawerVisible={setAiTraceDrawerVisible}
+        isRemovingAITrace={isRemovingAITrace}
+        processedContent={processedContent}
+        setCurrentContent={setCurrentContent}
+        message={message}
+        handleRemoveVolumeWritingAITrace={handleRemoveVolumeWritingAITrace}
+      />
 
       {/* 提示词模板选择弹窗 */}
-      <Modal
-        title={null}
-        open={templateModalVisible}
-        onCancel={() => setTemplateModalVisible(false)}
-        width={1080}
-        centered
-        closeIcon={
-          <div style={{
-            background: 'white',
-            borderRadius: '50%',
-            width: '32px',
-            height: '32px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-            cursor: 'pointer',
-            marginTop: '12px',
-            marginRight: '12px'
-          }}>
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M1 1L11 11M1 11L11 1" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </div>
-        }
-        bodyStyle={{ 
-          maxHeight: '85vh', 
-          height: '80vh',
-          overflowY: 'hidden',
-          padding: '0',
-          borderRadius: '24px',
-          background: '#f8fafc',
-          display: 'flex',
-          flexDirection: 'column'
-        }}
-        footer={null}
-        style={{ top: '20px' }}
-      >
-        {/* Modal Header */}
-        <div style={{
-          padding: '32px 40px 24px 40px',
-          background: 'white',
-          borderBottom: '1px solid #f1f5f9',
-          flexShrink: 0
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h2 style={{ 
-                margin: 0, 
-                fontSize: '28px', 
-                fontWeight: 800, 
-                background: 'linear-gradient(135deg, #1e293b 0%, #334155 100%)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent'
-              }}>
-                选择提示词模板
-              </h2>
-              <p style={{ margin: '8px 0 0', color: '#64748b', fontSize: '15px' }}>
-                选择一个预设模板来优化您的 AI 写作体验，或者创建您自己的专属模板。
-              </p>
-            </div>
-            
-            <div style={{ display: 'flex', gap: '12px' }}>
-              <Button 
-                onClick={() => {
-                  setSelectedTemplateId(null);
-                  setTemplateModalVisible(false);
-                  message.success('已切换到默认提示词');
-                }}
-                style={{ height: '44px', borderRadius: '12px', padding: '0 20px', border: '1px solid #e2e8f0' }}
-              >
-                使用默认
-              </Button>
-              <Button 
-                type="primary" 
-                onClick={() => setTemplateModalVisible(false)}
-                style={{ 
-                  height: '44px', 
-                  borderRadius: '12px', 
-                  padding: '0 32px',
-                  background: 'linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%)',
-                  border: 'none',
-                  boxShadow: '0 4px 12px rgba(124, 58, 237, 0.3)',
-                  fontWeight: 600
-                }}
-              >
-                确认选择
-              </Button>
-            </div>
-          </div>
-
-          <div style={{ marginTop: '24px' }}>
-            <Tabs 
-              activeKey={templateModalTab} 
-              onChange={setTemplateModalTab}
-              type="card"
-              tabBarStyle={{ margin: 0, border: 'none' }}
-              items={[
-                {
-                  key: 'public',
-                  label: (
-                    <span style={{ fontSize: '15px', padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <GlobalOutlined /> 公开模板
-                    </span>
-                  ),
-                },
-                {
-                  key: 'favorites',
-                  label: (
-                    <span style={{ fontSize: '15px', padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <HeartOutlined /> 我的收藏
-                    </span>
-                  ),
-                },
-                {
-                  key: 'custom',
-                  label: (
-                    <span style={{ fontSize: '15px', padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <FileTextOutlined /> 自定义模板
-                    </span>
-                  ),
-                }
-              ]}
-            />
-          </div>
-        </div>
-
-        {/* Modal Content - Scrollable Area */}
-        <div style={{ 
-          flex: 1, 
-          overflowY: 'auto', 
-          padding: '32px 40px',
-          background: 'linear-gradient(to bottom, #f8fafc, #fff)'
-        }}>
-          {templateModalTab === 'public' && (
-            publicTemplates.length === 0 ? (
-              <Empty description="暂无公开模板" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '24px' }}>
-                {publicTemplates.map((template: any) => (
-                  <TemplateCard
-                    key={template.id}
-                    template={template}
-                    selectedId={selectedTemplateId}
-                    onSelect={(id) => {
-                      setSelectedTemplateId(id);
-                      message.success(`已选择: ${template.name}`);
-                    }}
-                  />
-                ))}
-              </div>
-            )
-          )}
-          
-          {templateModalTab === 'favorites' && (
-             favoriteTemplates.length === 0 ? (
-              <Empty description="还没有收藏任何模板" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '24px' }}>
-                {favoriteTemplates.map((template: any) => (
-                  <TemplateCard
-                    key={template.id}
-                    template={template}
-                    selectedId={selectedTemplateId}
-                    onSelect={(id) => {
-                      setSelectedTemplateId(id);
-                      message.success(`已选择: ${template.name}`);
-                    }}
-                  />
-                ))}
-              </div>
-            )
-          )}
-          
-          {templateModalTab === 'custom' && (
-             customTemplates.length === 0 ? (
-              <Empty description="还没有创建自定义模板" image={Empty.PRESENTED_IMAGE_SIMPLE}>
-                <Button type="primary" onClick={() => {
-                  navigate('/prompt-library');
-                }} style={{ borderRadius: '8px', background: '#7c3aed', height: '40px', padding: '0 24px' }}>
-                  立即创建
-                </Button>
-              </Empty>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '24px' }}>
-                {customTemplates.map((template: any) => (
-                  <TemplateCard
-                    key={template.id}
-                    template={template}
-                    selectedId={selectedTemplateId}
-                    onSelect={(id) => {
-                      setSelectedTemplateId(id);
-                      message.success(`已选择: ${template.name}`);
-                    }}
-                    icon={<FileTextOutlined style={{ color: '#7c3aed' }} />}
-                  />
-                ))}
-              </div>
-            )
-          )}
-        </div>
-      </Modal>
+      <TemplateSelectionModal
+        templateModalVisible={templateModalVisible}
+        setTemplateModalVisible={setTemplateModalVisible}
+        setSelectedTemplateId={setSelectedTemplateId}
+        message={message}
+        templateModalTab={templateModalTab}
+        setTemplateModalTab={setTemplateModalTab}
+        publicTemplates={publicTemplates}
+        selectedTemplateId={selectedTemplateId}
+        favoriteTemplates={favoriteTemplates}
+        customTemplates={customTemplates}
+        navigate={navigate}
+      />
 
       {/* 批量写作进度弹窗 */}
-      <Modal
-        title="批量生成进度"
-        open={batchModalVisible}
-        footer={[
-          <Button key="cancel" danger onClick={cancelBatchWriting}>
-            取消生成
-          </Button>
-        ]}
-        closable={false}
-        maskClosable={false}
-        width={500}
-      >
-        <div style={{ textAlign: 'center', padding: '20px 0' }}>
-          <div style={{ marginBottom: '20px' }}>
-            <RobotOutlined style={{ fontSize: '48px', color: '#10b981' }} />
-          </div>
-          <div style={{ marginBottom: '16px', fontSize: '16px', fontWeight: 600 }}>
-            正在生成第 {batchProgress.current} / {batchProgress.total} 章
-          </div>
-          <div style={{ marginBottom: '20px' }}>
-            <div style={{
-              width: '100%',
-              height: '8px',
-              backgroundColor: '#f0f0f0',
-              borderRadius: '4px',
-              overflow: 'hidden'
-            }}>
-              <div style={{
-                width: `${(batchProgress.current / batchProgress.total) * 100}%`,
-                height: '100%',
-                backgroundColor: '#10b981',
-                transition: 'width 0.3s ease'
-              }} />
-            </div>
-          </div>
-          <div style={{ fontSize: '14px', color: '#666' }}>
-            {batchProgress.current === 0 ? '准备开始...' : 
-             batchProgress.current === batchProgress.total ? '即将完成...' :
-             `正在生成第${batchProgress.current}章内容...`}
-          </div>
-          <div style={{ marginTop: '16px', fontSize: '12px', color: '#999' }}>
-            💡 此过程可能需要几分钟时间，请耐心等待
-          </div>
-        </div>
-      </Modal>
+      <BatchProgressModal
+        batchModalVisible={batchModalVisible}
+        cancelBatchWriting={cancelBatchWriting}
+        batchProgress={batchProgress}
+      />
     </div>
   );
 };

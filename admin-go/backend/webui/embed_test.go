@@ -1,3 +1,5 @@
+//go:build embedded_admin_frontend
+
 package webui
 
 import (

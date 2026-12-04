@@ -71,7 +71,7 @@ const EmailConfigPage = () => {
         smtpSsl: config.smtpSsl !== false,
         smtpUsername: config.smtpUsername,
         smtpPassword: config.smtpPassword,
-        fromName: config.fromName || 'AI小说创作系统',
+        fromName: config.fromName || '妙笔写作',
         codeExpireMinutes: config.codeExpireMinutes || '5'
       })
     } catch (error) {
@@ -310,7 +310,7 @@ const EmailConfigPage = () => {
             <Row gutter={20}>
               <Col xs={24} md={12}>
                 <Form.Item name="fromName" label="发件人名称">
-                  <Input size="large" placeholder="AI小说创作系统" />
+                  <Input size="large" placeholder="妙笔写作" />
                 </Form.Item>
               </Col>
               <Col xs={24} md={12}>

@@ -106,23 +106,68 @@ func cleanMarkdownTitle(value string) string {
 }
 
 func (h *CompatHandler) buildNextVolumeBlueprintMessages(novel, outline map[string]any, existing []map[string]any, payload map[string]any, nextVolumeNumber, nextChapterStart, chapterCount int) []service.AIMessage {
+	// Both next-volume entry points can tighten the handoff without changing
+	// the stored plan. Use the requested successor start for every context read,
+	// not the old planned endpoint. Never mutate the preview's source rows.
+	lastVolume := map[string]any{}
+	handoff := ""
+	forceCloseID := pickCompatInt64(firstNonNil(payload, "forceCloseVolumeId", "force_close_volume_id", "currentVolumeId", "current_volume_id"), 0)
+	earlyEnded := boolFromAny(payload["forceCloseCurrentVolume"]) && len(existing) > 0 &&
+		(forceCloseID <= 0 || forceCloseID == pickCompatInt64(firstNonNil(existing[len(existing)-1], "id"), 0))
+	if len(existing) > 0 {
+		existing = append([]map[string]any(nil), existing...)
+		lastVolume = copyMap(existing[len(existing)-1])
+		plannedEnd := pickCompatInt(firstNonNil(lastVolume, "chapter_end", "chapterEnd"), 0)
+		if nextChapterStart > 1 {
+			lastVolume["chapter_end"] = nextChapterStart - 1
+			handoff = fmt.Sprintf("上一卷交接截止第%d章，下一卷从第%d章开始。", nextChapterStart-1, nextChapterStart)
+			if plannedEnd >= nextChapterStart {
+				earlyEnded = true
+				handoff += fmt.Sprintf("本次提前结束上一卷（原计划到第%d章）；原蓝图中交接点之后的事件、高潮和结局尚未自动发生。只承接正文实际进展，未兑现计划可重新安排，不能复制旧卷剧情或补演已完成事件。", plannedEnd)
+			}
+		}
+		if earlyEnded && handoff != "" && plannedEnd < nextChapterStart {
+			handoff += "本次按提前结束本卷处理；只承接实际写作进展，旧卷未执行的蓝图计划不作为下一卷剧情依据。"
+		}
+		existing[len(existing)-1] = lastVolume
+	}
 	fullOutlineContent := firstNonBlankString(asString(outline["plot_structure"]), asString(outline["basic_idea"]), asString(novel["outline"]))
 	summaries := make([]string, 0, len(existing))
-	for _, volume := range existing {
+	for index, volume := range existing {
+		blueprint := pickText(volume, "content_outline", "contentOutline", "outline")
+		if index < len(existing)-1 {
+			// Historical blueprints can still contain an abandoned ending even
+			// after their stored chapter boundary was shortened. Carry forward
+			// written progress instead of reintroducing those future plans.
+			blueprint = "（历史卷仅承接实际写作记录，原蓝图中的未执行计划不作为后续剧情依据。）"
+			if h != nil && h.services != nil && h.services.DB != nil && h.services.Schema != nil {
+				if progress := formatNextVolumeChapterProgress(h.nextVolumeWrittenChapterRows(pickCompatInt64(novel["id"], 0), volume)); strings.TrimSpace(progress) != "" {
+					blueprint += "\n【实际写作进展】\n" + progress
+				}
+			}
+		} else if earlyEnded {
+			blueprint = fmt.Sprintf("（本卷实际结束于第%d章。原蓝图中此后的未执行计划不作为下一卷剧情依据；请只按实际写作结果和交接上下文继续。）", nextChapterStart-1)
+		}
 		summaries = append(summaries, fmt.Sprintf("第%v卷：%s\n章节：%v-%v\n主题：%s\n蓝图：%s",
 			firstNonNil(volume, "volume_number", "volumeNumber"),
 			pickText(volume, "title", "卷名"),
 			firstNonNil(volume, "chapter_start", "chapterStart"),
 			firstNonNil(volume, "chapter_end", "chapterEnd"),
 			pickText(volume, "theme", "主题"),
-			pickText(volume, "content_outline", "contentOutline", "outline"),
+			blueprint,
 		))
 	}
-	lastVolume := map[string]any{}
-	if len(existing) > 0 {
-		lastVolume = existing[len(existing)-1]
-	}
 	continuationContext := h.nextVolumeContinuationContext(pickCompatInt64(novel["id"], 0), lastVolume)
+	if imported := h.importedContinuationContext(pickCompatInt64(novel["id"], 0), nextChapterStart); strings.TrimSpace(imported) != "" {
+		base := strings.TrimSpace(continuationContext)
+		if strings.Contains(base, "未检测到已写正文或抽取状态") {
+			base = ""
+		}
+		continuationContext = strings.TrimSpace(base + "\n\n" + imported)
+	}
+	if handoff != "" {
+		continuationContext = handoff + "\n\n" + continuationContext
+	}
 	userRequirement := firstPayloadText(payload, "userRequirement", "requirement", "nextVolumeIdea", "idea", "instructions")
 	systemPrompt := managedPromptContent(h.services, "volume.next_blueprint.v1")
 	if strings.TrimSpace(systemPrompt) == "" {
@@ -133,9 +178,10 @@ func (h *CompatHandler) buildNextVolumeBlueprintMessages(novel, outline map[stri
 
 【本次调用的硬性输出边界】
 1. 你现在只负责生成第%d卷，最终文档必须是“第%d卷蓝图”，不能输出第一卷、当前卷或上一卷蓝图。
-2. 【已有卷蓝图】和【上一卷实际写作结果】只用于承接事实，绝不能原样复述、复制或把上一卷的章节范围和事件当作本次输出。
+2. 已写正文及从正文提取的有效状态才是既成事实。旧卷蓝图和章纲是规划参考，不能把未写计划、原定卷末高潮当成已经发生；章纲与正文冲突时以正文为准。
 3. 输出的章节范围必须是第%d-%d章；如果输入资料与此冲突，以这个范围为准。
-4. 输出必须直接从第%d卷蓝图 Markdown 标题开始，完整输出下一卷内容，不要输出分析过程、解释、JSON 或代码块。`,
+4. 输出必须直接从第%d卷蓝图 Markdown 标题开始，完整输出下一卷内容，不要输出分析过程、解释、JSON 或代码块。
+5. 从上一卷实际交接现场继续推进，已解决冲突、已获得物品和已完成成长不得重新走一遍。提前结束只改变分卷边界，不重置人物、时间或剧情；未完成线索可延续，但须推进到新结果。`,
 		nextVolumeNumber, nextVolumeNumber, nextChapterStart, nextChapterStart+chapterCount-1, nextVolumeNumber)
 	context := fmt.Sprintf(`【本次任务】
 生成下一卷蓝图。请严格承接提供的既成事实。
@@ -165,6 +211,9 @@ func (h *CompatHandler) buildNextVolumeBlueprintMessages(novel, outline map[stri
 	if currentDraft := strings.TrimSpace(firstPayloadText(payload, "currentBlueprint", "current_blueprint")); currentDraft != "" {
 		context += "\n\n【当前预览蓝图】\n" + currentDraft + "\n\n本次为基于当前预览蓝图的重新生成：保留未被调整要求影响的内容，并输出完整的新蓝图。"
 	}
+	if hint := volumeEndingHint(novel, outline, nextVolumeNumber, nextChapterStart+chapterCount-1); hint != "" {
+		context += "\n\n" + hint
+	}
 	return []service.AIMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: context},
@@ -183,7 +232,7 @@ func (h *CompatHandler) buildNextVolumeBlueprintPrompt(novel, outline map[string
 }
 
 func nextVolumeBlueprintFallbackSystemPrompt() string {
-	return `你是资深长篇网文卷纲策划。请只生成下一卷蓝图，并严格承接上一卷的既成事实。已写正文、完整章纲、人物状态、关系、未完成任务和未回收伏笔属于既成事实，优先级高于旧卷蓝图。
+	return `你是资深长篇网文卷纲策划。请只生成下一卷蓝图，并严格承接上一卷的既成事实。已写正文及从正文提取的人物状态、关系、未完成任务和未回收伏笔属于既成事实，优先级高于旧卷蓝图。完整章纲只作规划参考，不能将尚未写出的事件认定为已发生。
 
 不要使用看点预测。输出必须与第一卷蓝图一致：只输出完整 Markdown，不输出 JSON、代码块或解释。必须包含：
 # 第N卷蓝图：卷名
@@ -225,7 +274,12 @@ func (h *CompatHandler) nextVolumeContinuationContext(novelID int64, lastVolume 
 		end := pickCompatInt(firstNonNil(lastVolume, "chapter_end", "chapterEnd"), 0)
 		ledger := renderNarrativeLedgerForOutline(h.services.DB, h.services.Schema, novelID, end+1)
 		snapshot := nextVolumeContinuationSnapshot{chapters: h.nextVolumeWrittenChapterRows(novelID, lastVolume), chapterOutlines: h.nextVolumeWrittenChapterOutlineRows(novelID, lastVolume)}
-		return formatNextVolumeContinuationSnapshot(snapshot) + "\n\n【有效故事记忆】\n" + ledger + "\n\n【相关长期事实】\n" + h.storyRecallBlock(novelID, end+1, asString(lastVolume["content_outline"])+ledger)
+		recalled := strings.TrimSpace(h.storyRecallBlockExcluding(novelID, end+1, asString(lastVolume["content_outline"])+ledger, ledger))
+		out := formatNextVolumeContinuationSnapshot(snapshot) + "\n\n【有效故事记忆】\n" + ledger
+		if recalled != "" {
+			out += "\n\n【相关长期事实】\n" + recalled
+		}
+		return out
 	}
 	snapshot := nextVolumeContinuationSnapshot{
 		chapters:        h.nextVolumeWrittenChapterRows(novelID, lastVolume),
@@ -240,6 +294,86 @@ func (h *CompatHandler) nextVolumeContinuationContext(novelID int64, lastVolume 
 		snapshot.foreshadowingRows = h.graphRows("novel_foreshadowing", novelID, "priority DESC, planted_chapter DESC, id DESC")
 	}
 	return formatNextVolumeContinuationSnapshot(snapshot)
+}
+
+// importedContinuationContext is the bridge between imported prose and the
+// first generated chapter. Imported chapters can end in an earlier planned
+// volume (for example, prose through chapter 200 with a new volume starting
+// at chapter 201), so querying only the target volume would miss the actual
+// handoff scene. Keep this path import-only; ordinary novels continue using
+// their existing volume and ledger snapshots.
+func (h *CompatHandler) importedContinuationContext(novelID int64, nextChapter int) string {
+	if h == nil || h.services == nil || h.services.DB == nil || h.services.Schema == nil || novelID <= 0 || nextChapter <= 1 {
+		return ""
+	}
+	if !h.services.Schema.TableExists("chapters") {
+		return ""
+	}
+	through, err := h.services.ImportedMemoryThrough(novelID)
+	if err != nil || through <= 0 || nextChapter <= through {
+		return ""
+	}
+
+	summaryExpr := "'' AS summary"
+	if h.services.Schema.ColumnExists("chapters", "summary") {
+		summaryExpr = "COALESCE(summary, '') AS summary"
+	}
+	rows := make([]map[string]any, 0, 5)
+	if err := h.services.DB.Raw(`
+		SELECT chapter_number, COALESCE(title, '') AS title, `+summaryExpr+`, COALESCE(content, '') AS content
+		FROM chapters
+		WHERE novel_id = ? AND chapter_number <= ? AND TRIM(COALESCE(content, '')) <> ''
+		ORDER BY chapter_number DESC, id DESC
+		LIMIT 5
+	`, novelID, through).Scan(&rows).Error; err != nil || len(rows) == 0 {
+		return ""
+	}
+	for left, right := 0, len(rows)-1; left < right; left, right = left+1, right-1 {
+		rows[left], rows[right] = rows[right], rows[left]
+	}
+
+	var builder strings.Builder
+	builder.WriteString(fmt.Sprintf("【导入正文结尾最近章节（既成事实，第%d章已导入，下一章从第%d章开始）】\n", through, through+1))
+	for _, row := range rows {
+		number := pickCompatInt(firstNonNil(row, "chapter_number", "chapterNumber"), 0)
+		if number <= 0 {
+			continue
+		}
+		title := strings.TrimSpace(firstPayloadText(row, "title"))
+		summary := strings.TrimSpace(firstPayloadText(row, "summary"))
+		content := importedContinuationExcerpt(firstPayloadText(row, "content"), 6500)
+		builder.WriteString(fmt.Sprintf("\n第%d章", number))
+		if title != "" {
+			builder.WriteString("《" + title + "》")
+		}
+		if summary != "" {
+			builder.WriteString("\n摘要：" + truncateRunes(summary, 900))
+		}
+		if content != "" {
+			builder.WriteString("\n正文片段：\n" + content)
+		}
+		builder.WriteString("\n")
+	}
+	if ledger := renderNarrativeLedgerForOutline(h.services.DB, h.services.Schema, novelID, through+1); strings.TrimSpace(ledger) != "" {
+		builder.WriteString("\n【导入结尾有效账本】\n")
+		builder.WriteString(ledger)
+	}
+	builder.WriteString("\n【导入续写硬约束】\n以上正文和账本是已经发生的事实，优先级高于全书大纲、未来卷蓝图和人物卡。只能从第")
+	builder.WriteString(fmt.Sprintf("%d章继续，不得重演导入结尾前已解决的冲突，不得把未来计划当成当前现场。", through+1))
+	return strings.TrimSpace(builder.String())
+}
+
+func importedContinuationExcerpt(content string, limit int) string {
+	content = strings.TrimSpace(content)
+	if limit <= 0 || len([]rune(content)) <= limit {
+		return content
+	}
+	runes := []rune(content)
+	// Keep the opening setup and the chapter ending, where the continuation
+	// handoff most often lives.
+	head := limit / 3
+	tail := limit - head
+	return string(runes[:head]) + "\n……（正文中段省略）……\n" + string(runes[len(runes)-tail:])
 }
 
 func (h *CompatHandler) nextVolumeWrittenChapterRows(novelID int64, lastVolume map[string]any) []map[string]any {
@@ -321,35 +455,30 @@ func (h *CompatHandler) nextVolumeWrittenChapterOutlineRows(novelID int64, lastV
 	if volumeID <= 0 {
 		return rows
 	}
-	if h.services.Schema.ColumnExists("volume_chapter_outlines", "global_chapter_number") {
-		_ = h.services.DB.Raw(`
-			SELECT vco.*
-			FROM volume_chapter_outlines vco
-			JOIN chapters c ON c.novel_id = ?
-			  AND c.chapter_number = vco.global_chapter_number
-			  AND CHAR_LENGTH(TRIM(COALESCE(c.content, ''))) > 0
-			WHERE vco.volume_id = ? AND vco.novel_id = ?
-			ORDER BY vco.global_chapter_number DESC, vco.id DESC
-			LIMIT 30
-		`, novelID, volumeID, novelID).Scan(&rows).Error
-	} else {
-		start := pickCompatInt(firstNonNil(lastVolume, "chapter_start", "chapterStart"), 1)
-		end := pickCompatInt(firstNonNil(lastVolume, "chapter_end", "chapterEnd"), 0)
-		lastWritten := 0
-		_ = h.services.DB.Raw(`
-			SELECT COALESCE(MAX(chapter_number), 0) FROM chapters
-			WHERE novel_id = ? AND chapter_number >= ? AND chapter_number <= ?
-			  AND CHAR_LENGTH(TRIM(COALESCE(content, ''))) > 0
-		`, novelID, start, end).Scan(&lastWritten).Error
-		if lastWritten >= start {
-			_ = h.services.DB.Raw(`
-				SELECT * FROM volume_chapter_outlines
-				WHERE volume_id = ? AND novel_id = ? AND chapter_in_volume <= ?
-				ORDER BY chapter_in_volume DESC, id DESC
-				LIMIT 30
-			`, volumeID, novelID, lastWritten-start+1).Scan(&rows).Error
-		}
+	start := pickCompatInt(firstNonNil(lastVolume, "chapter_start", "chapterStart"), 1)
+	end := pickCompatInt(firstNonNil(lastVolume, "chapter_end", "chapterEnd"), 0)
+	if start <= 0 || end < start {
+		return rows
 	}
+	chapterExpr := fmt.Sprintf("(vco.chapter_in_volume + %d - 1)", start)
+	if h.services.Schema.ColumnExists("volume_chapter_outlines", "global_chapter_number") {
+		chapterExpr = "vco.global_chapter_number"
+	}
+	statusFilter := ""
+	if h.services.Schema.ColumnExists("volume_chapter_outlines", "status") {
+		statusFilter = " AND COALESCE(vco.status, '') <> 'ABANDONED'"
+	}
+	// Match each outline to actual prose within the handoff range. A later
+	// written chapter must not make an unwritten gap or an abandoned plan fact.
+	_ = h.services.DB.Raw(`
+		SELECT vco.* FROM volume_chapter_outlines vco
+		WHERE vco.volume_id = ? AND vco.novel_id = ?
+		  AND `+chapterExpr+` BETWEEN ? AND ?`+statusFilter+`
+		  AND EXISTS (SELECT 1 FROM chapters c
+		    WHERE c.novel_id = vco.novel_id AND c.chapter_number = `+chapterExpr+`
+		      AND CHAR_LENGTH(TRIM(COALESCE(c.content, ''))) > 0)
+		ORDER BY `+chapterExpr+` DESC, vco.id DESC LIMIT 30
+	`, volumeID, novelID, start, end).Scan(&rows).Error
 	for left, right := 0, len(rows)-1; left < right; left, right = left+1, right-1 {
 		rows[left], rows[right] = rows[right], rows[left]
 	}
@@ -367,7 +496,9 @@ func formatNextVolumeContinuationSnapshot(snapshot nextVolumeContinuationSnapsho
 	}
 
 	appendSection("【上一卷实际章节进展】", formatNextVolumeChapterProgress(snapshot.chapters))
-	appendSection("【上一卷最新三十章章纲（完整）】", formatNextVolumeChapterOutlines(snapshot.chapterOutlines))
+	if outlines := formatNextVolumeChapterOutlines(snapshot.chapterOutlines); outlines != "" {
+		appendSection("【上一卷最新三十章章纲（完整）】", "以下是已写章节对应的规划参考，具体事件是否发生以实际正文为准。\n"+outlines)
+	}
 	appendSection("【上一卷结尾正文】", formatNextVolumeRecentChapterExcerpts(snapshot.chapters))
 	appendSection("【人物当前状态】", formatNextVolumeCharacterStates(snapshot.characterStates))
 	appendSection("【人物关系现状】", formatNextVolumeRelationships(snapshot.relationships))
@@ -1247,6 +1378,22 @@ func adjustConfirmedVolumePlanCount(plans []map[string]any, volumeCount int) []m
 }
 
 func (h *CompatHandler) buildConfirmedOutlineVolumePrompt(novel, outline, payload map[string]any, volumeCount int, volumeTemplateID int64) string {
+	prompt := h.buildConfirmedOutlineVolumeBasePrompt(novel, outline, payload, volumeCount, volumeTemplateID)
+	if h.useCurrentVolumeBlueprintMode(payload, outline) || pickCompatInt64(firstNonNil(payload, "replaceVolumeId", "replace_volume_id"), 0) > 0 {
+		number := pickCompatInt(firstNonNil(payload, "currentVolumeNumber", "current_volume_number"), 1)
+		start := pickCompatInt(firstNonNil(payload, "currentVolumeChapterStart", "current_volume_chapter_start"), 1)
+		count := currentVolumeChapterCount(novel, outline, payload, novelChapterTarget(novel, outline))
+		end := pickCompatInt(firstNonNil(payload, "currentVolumeChapterEnd", "current_volume_chapter_end"), start+count-1)
+		if hint := volumeEndingHint(novel, outline, number, end); hint != "" {
+			prompt += "\n\n" + hint
+		}
+	} else {
+		prompt += "\n\n本次全书规划的最后一卷必须给出全书大结局，完成主线和主要人物的收尾，不再为下一卷留下必须续写的悬念。"
+	}
+	return prompt
+}
+
+func (h *CompatHandler) buildConfirmedOutlineVolumeBasePrompt(novel, outline, payload map[string]any, volumeCount int, volumeTemplateID int64) string {
 	outlineContent := firstNonBlankString(asString(outline["plot_structure"]), asString(outline["basic_idea"]), asString(novel["outline"]))
 	currentOnly := h.useCurrentVolumeBlueprintMode(payload, outline) || pickCompatInt64(firstNonNil(payload, "replaceVolumeId", "replace_volume_id"), 0) > 0
 	currentVolumeNumber := pickCompatInt(firstNonNil(payload, "currentVolumeNumber", "current_volume_number"), 1)

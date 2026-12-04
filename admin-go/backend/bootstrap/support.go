@@ -20,6 +20,9 @@ const (
 )
 
 func EnsureAdminSupportTables(db *gorm.DB) error {
+	if err := db.Exec(applicationErrorLogDDL).Error; err != nil {
+		return err
+	}
 	ddls := []string{
 		`CREATE TABLE IF NOT EXISTS roles (
 			id BIGINT NOT NULL PRIMARY KEY,
@@ -124,8 +127,7 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 			invitee_bonus_credits DECIMAL(12,4) NOT NULL DEFAULT 0,
 			order_no VARCHAR(64) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			UNIQUE KEY uk_invite_rewards_order (order_no, reward_type, inviter_id),
-			UNIQUE KEY uk_invite_rewards_register (invitee_id, reward_type),
+			UNIQUE KEY uk_invite_rewards_event (invitee_id, reward_type, order_no),
 			KEY idx_invite_rewards_inviter (inviter_id, created_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE IF NOT EXISTS credit_packages (
@@ -222,6 +224,7 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 			content_format VARCHAR(16) NOT NULL DEFAULT 'HTML',
 			category VARCHAR(32) NOT NULL DEFAULT 'SYSTEM',
 			priority TINYINT NOT NULL DEFAULT 0,
+			popup_type VARCHAR(20) NOT NULL DEFAULT 'ONCE',
 			receiver_type VARCHAR(16) NOT NULL DEFAULT 'ALL',
 			status VARCHAR(16) NOT NULL DEFAULT 'DRAFT',
 			action_text VARCHAR(32) NULL,
@@ -279,6 +282,10 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 		`ALTER TABLE credit_redeem_codes ADD COLUMN max_uses_per_user INT NOT NULL DEFAULT 1 AFTER max_total_uses`); err != nil {
 		return err
 	}
+	if err := ensureColumn(db, "notifications", "popup_type",
+		`ALTER TABLE notifications ADD COLUMN popup_type VARCHAR(20) NOT NULL DEFAULT 'ONCE' AFTER priority`); err != nil {
+		return err
+	}
 	if err := db.Exec(`ALTER TABLE credit_redeem_codes MODIFY COLUMN max_total_uses INT NULL DEFAULT NULL AFTER used_count`).Error; err != nil {
 		return err
 	}
@@ -304,6 +311,37 @@ func EnsureAdminSupportTables(db *gorm.DB) error {
 		return err
 	}
 
+	if err := ensureIndex(db, "invite_rewards", "uk_invite_rewards_event", `ALTER TABLE invite_rewards ADD UNIQUE KEY uk_invite_rewards_event (invitee_id, reward_type, order_no)`); err != nil {
+		return err
+	}
+	for _, index := range []string{"uk_invite_rewards_order", "uk_invite_rewards_register"} {
+		if db.Migrator().HasIndex("invite_rewards", index) {
+			if err := db.Migrator().DropIndex("invite_rewards", index); err != nil {
+				return err
+			}
+		}
+	}
+	for column, definition := range map[string]string{
+		"reward_asset":   "VARCHAR(16) NOT NULL DEFAULT 'CREDITS'",
+		"cash_amount":    "DECIMAL(14,2) NOT NULL DEFAULT 0",
+		"basis_credits":  "DECIMAL(12,4) NOT NULL DEFAULT 0",
+		"reward_percent": "DECIMAL(7,4) NOT NULL DEFAULT 0",
+	} {
+		if err := ensureColumn(db, "invite_rewards", column, "ALTER TABLE invite_rewards ADD COLUMN "+column+" "+definition); err != nil {
+			return err
+		}
+	}
+	for key, value := range map[string]string{
+		"invite_enabled": "true", "invite_reward_mode": "BOTH",
+		"invite_register_inviter_credits": "100000", "invite_register_invitee_credits": "0",
+		"invite_recharge_rebate_percent": "10", "invite_recharge_invitee_bonus_percent": "0",
+		"invite_block_same_ip": "true", "invite_block_same_device": "true",
+		"invite_require_invitee_verified": "true", "invite_max_bind_per_ip_per_day": "2",
+	} {
+		if err := db.Exec(`INSERT IGNORE INTO system_ai_config (config_key, config_value) VALUES (?, ?)`, key, value).Error; err != nil {
+			return err
+		}
+	}
 	backfills := []string{
 		`INSERT IGNORE INTO roles (id, name, description, permissions, created_at) VALUES
 			(1, 'USER', '普通用户', JSON_ARRAY('read', 'write', 'create_novel'), NOW()),

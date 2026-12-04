@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"reflect"
 	"sort"
 	"strings"
@@ -164,9 +165,10 @@ func ledgerEvidenceExcerpt(content, excerpt string) string {
 
 func decodeLedgerDelta(raw string) (LedgerDelta, error) {
 	var delta LedgerDelta
-	payload, err := normalizeLedgerExtractionMetadata(extractJSONPayload(raw))
+	extracted := extractJSONPayload(raw)
+	payload, err := normalizeLedgerExtractionMetadata(extracted)
 	if err != nil {
-		return delta, fmt.Errorf("记忆增量格式错误：%w", err)
+		return delta, fmt.Errorf("记忆增量格式错误：%s", service.FormatJSONSyntaxError(extracted, err))
 	}
 	var wire struct {
 		SchemaVersion  int               `json:"schemaVersion"`
@@ -178,7 +180,7 @@ func decodeLedgerDelta(raw string) (LedgerDelta, error) {
 	decoder := json.NewDecoder(strings.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
-		return delta, fmt.Errorf("记忆增量格式错误：%w", err)
+		return delta, fmt.Errorf("记忆增量格式错误：%s", service.FormatJSONSyntaxError(payload, err))
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
@@ -189,12 +191,24 @@ func decodeLedgerDelta(raw string) (LedgerDelta, error) {
 	if wire.Changes != nil {
 		delta.Changes = make([]LedgerChange, 0, len(wire.Changes))
 	}
+	var firstDecodeErr error
 	for i, rawChange := range wire.Changes {
 		change, err := decodeLedgerChange(rawChange)
 		if err != nil {
-			return LedgerDelta{}, fmt.Errorf("记忆增量第%d项格式错误：%w", i+1, err)
+			itemErr := fmt.Errorf("记忆增量第%d项格式错误：%w", i+1, err)
+			if len(wire.Changes) == 1 {
+				return LedgerDelta{}, itemErr
+			}
+			if firstDecodeErr == nil {
+				firstDecodeErr = itemErr
+			}
+			log.Printf("skip malformed ledger delta item %d/%d: %v", i+1, len(wire.Changes), err)
+			continue
 		}
 		delta.Changes = append(delta.Changes, change)
+	}
+	if len(wire.Changes) > 0 && len(delta.Changes) == 0 && firstDecodeErr != nil {
+		return LedgerDelta{}, firstDecodeErr
 	}
 	if delta.SchemaVersion != 2 || delta.Changes == nil || strings.TrimSpace(delta.ChapterSummary) == "" {
 		return delta, fmt.Errorf("记忆增量须包含 schemaVersion:2、changes 数组和本章摘要")
@@ -202,9 +216,9 @@ func decodeLedgerDelta(raw string) (LedgerDelta, error) {
 	return delta, nil
 }
 
-// Models sometimes attach explanatory metadata to otherwise valid operations.
-// Remove only explicitly recognized annotations, never unknown story fields or
-// invalid operations. The ordinary strict decoder and reducer still run next.
+// Models sometimes attach explanatory or computed metadata to otherwise valid
+// operations. Remove only explicitly recognized annotations inside changes,
+// keeping top-level schema validation intact.
 func normalizeLedgerExtractionMetadata(raw string) (string, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
@@ -216,31 +230,45 @@ func normalizeLedgerExtractionMetadata(raw string) (string, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return "", fmt.Errorf("记忆增量包含额外内容")
 	}
-	var clean func(any)
-	clean = func(value any) {
+	var clean func(any, bool)
+	clean = func(value any, insideChanges bool) {
 		switch value := value.(type) {
 		case map[string]any:
 			delete(value, "cue")
-			for _, nested := range value {
-				clean(nested)
+			if insideChanges {
+				for _, key := range []string{"reason", "note", "comment", "explanation", "lastAppearedChapter", "lastChangedChapter", "sourceChapter", "sourceHash"} {
+					delete(value, key)
+				}
+			}
+			for key, nested := range value {
+				clean(nested, insideChanges || key == "changes")
 			}
 		case []any:
 			for _, nested := range value {
-				clean(nested)
+				clean(nested, insideChanges)
 			}
 		}
 	}
-	clean(value)
+	clean(value, false)
 	encoded, err := json.Marshal(value)
 	return string(encoded), err
 }
 
 // Accept only unambiguous string or {text:string} aliases from older/custom
-// prompts. Unknown keys and mixed payloads remain invalid.
+// prompts, as well as compare-before-write fields placed inside fact. Unknown
+// keys and mixed payloads remain invalid.
 func decodeLedgerChange(raw json.RawMessage) (LedgerChange, error) {
 	type canonicalChange LedgerChange
+	type factWire struct {
+		StoryFact
+		PreviousValue  *string `json:"previousValue,omitempty"`
+		PreviousHash   string  `json:"previousHash,omitempty"`
+		ClearCondition bool    `json:"clearCondition,omitempty"`
+	}
 	var wire struct {
 		canonicalChange
+		Fact        *factWire       `json:"fact,omitempty"`
+		ID          *string         `json:"id"`
 		Milestone   json.RawMessage `json:"milestone"`
 		Anchor      json.RawMessage `json:"anchor"`
 		Perspective *string         `json:"perspective"`
@@ -251,6 +279,52 @@ func decodeLedgerChange(raw json.RawMessage) (LedgerChange, error) {
 		return LedgerChange{}, err
 	}
 	change := LedgerChange(wire.canonicalChange)
+	if wire.Fact != nil {
+		fact := wire.Fact.StoryFact
+		change.Fact = &fact
+		if change.PreviousValue == nil && wire.Fact.PreviousValue != nil {
+			change.PreviousValue = wire.Fact.PreviousValue
+		}
+		if change.PreviousHash == "" && strings.TrimSpace(wire.Fact.PreviousHash) != "" {
+			change.PreviousHash = strings.TrimSpace(wire.Fact.PreviousHash)
+		}
+		if wire.Fact.ClearCondition {
+			change.ClearCondition = true
+		}
+	}
+	// A few models put the target ID next to type. It has one unambiguous
+	// meaning only for an existing object payload; conflicting IDs still fail.
+	if wire.ID != nil {
+		var target *string
+		switch change.Type {
+		case "character":
+			if change.Character != nil {
+				target = &change.Character.ID
+			}
+		case "fact":
+			if change.Fact != nil {
+				target = &change.Fact.ID
+			}
+		case "crisis":
+			if change.Crisis != nil {
+				target = &change.Crisis.ID
+			}
+		case "seed":
+			if change.Seed != nil {
+				target = &change.Seed.ID
+			}
+		}
+		if target == nil {
+			return LedgerChange{}, fmt.Errorf("id 须放在 character/fact/crisis/seed 载荷内")
+		}
+		id := strings.TrimSpace(*wire.ID)
+		if *target != "" && id != "" && *target != id {
+			return LedgerChange{}, fmt.Errorf("外层 id 与载荷 id 不一致")
+		}
+		if *target == "" {
+			*target = id
+		}
+	}
 	// Some models place the fact's observer alongside scene/certainty. This
 	// is an unambiguous alias only for fact operations; preserve its scope.
 	if wire.Perspective != nil {
@@ -326,16 +400,46 @@ func resolveLedgerCharacter(ledger NarrativeLedger, patch LedgerCharacterChange)
 			}
 		}
 	}
+	entityNames := []string{}
+	for name, entity := range ledger.Entities {
+		if (patch.ID != "" && entity.ID == patch.ID) || (patch.Name != "" &&
+			(patch.Name == name || patch.Name == entity.Name || containsLedgerString(entity.Aliases, patch.Name))) {
+			entityNames = append(entityNames, name)
+		}
+		for _, alias := range patch.Aliases {
+			if alias == name || alias == entity.Name || containsLedgerString(entity.Aliases, alias) {
+				entityNames = append(entityNames, name)
+			}
+		}
+	}
+	entityNames = ledgerStrings(entityNames)
+	if len(entityNames) > 1 {
+		return "", CharacterLedger{}, false, fmt.Errorf("人物名或别名指向多个登记实体，不能自动合并")
+	}
 	names = ledgerStrings(names)
 	if len(names) > 1 {
 		return "", CharacterLedger{}, false, fmt.Errorf("人物名或别名指向多个旧人物，不能自动合并")
 	}
 	if len(names) == 1 {
 		char := ledger.Characters[names[0]]
+		if len(entityNames) == 1 && entityNames[0] != names[0] {
+			return "", CharacterLedger{}, false, fmt.Errorf("人物 ID 与登记实体姓名/别名不一致")
+		}
 		if patch.ID != "" && patch.ID != char.ID {
 			return "", char, false, fmt.Errorf("人物 ID 与姓名/别名不一致")
 		}
 		return names[0], char, true, nil
+	}
+	if len(entityNames) == 1 {
+		name := entityNames[0]
+		entity := ledger.Entities[name]
+		if patch.ID != "" && patch.ID != entity.ID {
+			return "", CharacterLedger{}, false, fmt.Errorf("人物 ID 与登记实体不一致")
+		}
+		if patch.Name != "" && patch.Name != entity.Name && !containsLedgerString(entity.Aliases, patch.Name) {
+			return "", CharacterLedger{}, false, fmt.Errorf("人物姓名与登记实体不一致")
+		}
+		return name, CharacterLedger{ID: entity.ID, Aliases: append([]string(nil), entity.Aliases...), LifeState: "UNKNOWN", RoleType: "ACTIVE"}, false, nil
 	}
 	if patch.ID != "" {
 		return "", CharacterLedger{}, false, fmt.Errorf("未知人物 ID %s；新人物须省略 ID 并提供姓名", patch.ID)
@@ -356,13 +460,22 @@ func containsLedgerString(values []string, value string) bool {
 }
 
 func applyLedgerCharacter(ledger *NarrativeLedger, change LedgerChange, chapter int, content string) error {
-	p := change.Character
-	name, char, exists, err := resolveLedgerCharacter(*ledger, *p)
+	p := *change.Character
+	if p.RoleType != nil {
+		v := strings.ToUpper(strings.TrimSpace(*p.RoleType))
+		p.RoleType = &v
+	}
+	if p.Status != nil {
+		v := strings.ToUpper(strings.TrimSpace(*p.Status))
+		p.Status = &v
+	}
+	if p.LifeState != nil {
+		v := strings.ToUpper(strings.TrimSpace(*p.LifeState))
+		p.LifeState = &v
+	}
+	name, char, exists, err := resolveLedgerCharacter(*ledger, p)
 	if err != nil {
 		return err
-	}
-	if !exists && !characterMatches(content, name, CharacterLedger{Aliases: p.Aliases}) {
-		return fmt.Errorf("新人物 %s 未在正文出现", name)
 	}
 	prior := char
 	if change.Scene == "DREAM" || change.Scene == "FLASHBACK" {
@@ -500,19 +613,21 @@ func applyLedgerCrisis(ledger *NarrativeLedger, change LedgerChange, chapter int
 	}
 	c := ledger.Crises[index]
 	if p.Status != nil {
-		if !enumLedgerValue(*p.Status, "OPEN", "RESOLVED") {
+		status := strings.ToUpper(strings.TrimSpace(*p.Status))
+		if !enumLedgerValue(status, "OPEN", "RESOLVED") {
 			return fmt.Errorf("危机状态无效")
 		}
-		if c.Status == "RESOLVED" && *p.Status == "OPEN" && change.Action != "reopen" {
+		if c.Status == "RESOLVED" && status == "OPEN" && change.Action != "reopen" {
 			return fmt.Errorf("已解决危机不能无理由重启")
 		}
-		c.Status = *p.Status
+		c.Status = status
 	}
 	if p.Urgency != nil {
-		if !enumLedgerValue(*p.Urgency, "HIGH", "MEDIUM", "LOW") {
+		urgency := strings.ToUpper(strings.TrimSpace(*p.Urgency))
+		if !enumLedgerValue(urgency, "HIGH", "MEDIUM", "LOW") {
 			return fmt.Errorf("危机紧迫度无效")
 		}
-		c.Urgency = *p.Urgency
+		c.Urgency = urgency
 	}
 	if p.Description != nil {
 		c.Description = *p.Description
@@ -556,13 +671,14 @@ func applyLedgerSeed(ledger *NarrativeLedger, change LedgerChange, chapter int) 
 	}
 	s := ledger.SeedBank[index]
 	if p.Status != nil {
-		if !enumLedgerValue(*p.Status, "PENDING", "ACTIVATED", "RESOLVED", "ABANDONED") {
+		status := strings.ToUpper(strings.TrimSpace(*p.Status))
+		if !enumLedgerValue(status, "PENDING", "ACTIVATED", "RESOLVED", "ABANDONED") {
 			return fmt.Errorf("伏笔状态无效")
 		}
-		if enumLedgerValue(s.Status, "RESOLVED", "ABANDONED") && !enumLedgerValue(*p.Status, "RESOLVED", "ABANDONED") && change.Action != "reopen" {
+		if enumLedgerValue(s.Status, "RESOLVED", "ABANDONED") && !enumLedgerValue(status, "RESOLVED", "ABANDONED") && change.Action != "reopen" {
 			return fmt.Errorf("已回收/放弃的伏笔不能无理由恢复")
 		}
-		s.Status = *p.Status
+		s.Status = status
 	}
 	if p.Clue != nil {
 		s.Clue = *p.Clue
@@ -655,17 +771,40 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 	if err := applyLedgerEntities(&ledger, delta.Entities); err != nil {
 		return NarrativeLedger{}, err
 	}
-	// The validated log belongs to the result, not to the caller's slice.
-	changes := make([]LedgerChange, len(delta.Changes))
-	copy(changes, delta.Changes)
+	// The result records only the changes that reached the ledger. Individual
+	// invalid items are isolated and skipped so one noisy item cannot block the
+	// entire chapter; if every item in a non-empty batch fails, the batch fails.
+	changes := make([]LedgerChange, 0, len(delta.Changes))
+	var firstItemErr error
+	skippedItems := 0
 	for i, change := range delta.Changes {
-		fail := func(err error) (NarrativeLedger, error) {
-			return NarrativeLedger{}, fmt.Errorf("第%d项 %s 变化被拒绝：%w", i+1, change.Type, err)
+		var beforeItem *NarrativeLedger
+		snapshot := func() {
+			if beforeItem == nil {
+				cloned := cloneNarrativeLedger(ledger)
+				beforeItem = &cloned
+			}
 		}
+		skipOrFail := func(err error) {
+			if beforeItem != nil {
+				ledger = *beforeItem
+			}
+			wrapped := fmt.Errorf("第%d项 %s 变化被拒绝：%w", i+1, change.Type, err)
+			if firstItemErr == nil {
+				firstItemErr = wrapped
+			}
+			skippedItems++
+			log.Printf("skip invalid ledger delta item %d/%d (chapter %d): %v", i+1, len(delta.Changes), chapter, err)
+		}
+		change.Type = strings.ToLower(strings.TrimSpace(change.Type))
+		change.Scene = strings.ToUpper(strings.TrimSpace(change.Scene))
+		change.Certainty = strings.ToLower(strings.TrimSpace(change.Certainty))
+		change.Action = strings.ToLower(strings.TrimSpace(change.Action))
 		quote := ledgerEvidenceExcerpt(content, change.Evidence)
 		change.Evidence = quote
 		if !enumLedgerValue(change.Scene, "PRESENT", "MENTIONED", "FLASHBACK", "DREAM") || !enumLedgerValue(change.Certainty, "explicit", "claim", "inferred") {
-			return fail(fmt.Errorf("缺少有效 scene/certainty"))
+			skipOrFail(fmt.Errorf("缺少有效 scene/certainty"))
+			continue
 		}
 		payloads := 0
 		for _, exists := range []bool{change.Character != nil, change.Protagonist != nil, change.Fact != nil, change.Crisis != nil, change.Seed != nil, strings.TrimSpace(change.Text) != ""} {
@@ -674,13 +813,17 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 			}
 		}
 		if payloads != 1 {
-			return fail(fmt.Errorf("每项变化须恰有一个对应数据对象"))
+			skipOrFail(fmt.Errorf("每项变化须恰有一个对应数据对象"))
+			continue
 		}
-		if (change.PreviousValue != nil || change.PreviousHash != "" || change.ClearCondition) && change.Type != "fact" {
-			return fail(fmt.Errorf("previousValue 只适用于 fact 替换"))
+		if change.Type != "fact" {
+			change.PreviousValue = nil
+			change.PreviousHash = ""
+			change.ClearCondition = false
 		}
 		if change.Type != "fact" && (change.Certainty != "explicit" || change.Scene == "DREAM") {
-			return fail(fmt.Errorf("说法、推测或梦境只能记录为有范围的 fact，不能改变世界状态"))
+			skipOrFail(fmt.Errorf("说法、推测或梦境只能记录为有范围的 fact，不能改变世界状态"))
+			continue
 		}
 		var err error
 		switch {
@@ -690,32 +833,58 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 			if change.Action != "" || change.Scene != "PRESENT" {
 				err = fmt.Errorf("主角状态只能由当前明确事件改变")
 			} else {
+				snapshot()
 				err = applyLedgerProtagonist(&ledger, *change.Protagonist)
 			}
 		case change.Type == "crisis" && change.Crisis != nil:
 			if change.Scene == "FLASHBACK" {
 				err = fmt.Errorf("回忆不能改变当前危机")
 			} else {
+				snapshot()
 				err = applyLedgerCrisis(&ledger, change, chapter)
 			}
 		case change.Type == "seed" && change.Seed != nil:
 			if change.Scene == "FLASHBACK" {
 				err = fmt.Errorf("回忆不能改变当前伏笔，应记录有范围的 fact")
 			} else {
+				snapshot()
 				err = applyLedgerSeed(&ledger, change, chapter)
 			}
 		case change.Type == "fact" && change.Fact != nil:
 			fact := *change.Fact
+			if strings.TrimSpace(fact.Entity) == "主角" && ledger.Protagonist.Name != "" && ledger.Protagonist.Name != "主角" {
+				fact.Entity = ledger.Protagonist.Name
+			}
+			fact.MemoryType = strings.ToUpper(strings.TrimSpace(fact.MemoryType))
+			fact.Persistence = strings.ToUpper(strings.TrimSpace(fact.Persistence))
+			if fact.Relation != nil {
+				rel := *fact.Relation
+				rel.Type = strings.ToUpper(strings.TrimSpace(rel.Type))
+				fact.Relation = &rel
+			}
 			var identified *StoryFact
 			if fact.ID != "" {
 				found := false
 				for _, prior := range ledger.Facts {
 					if prior.ID == fact.ID {
-						if fact.Entity != "" && ledgerEntityName(ledger, fact.Entity) != prior.Entity {
-							return fail(fmt.Errorf("fact ID cannot change entity"))
-						}
-						if factSlot(fact) != "" && factSlot(fact) != factSlot(prior) {
-							return fail(fmt.Errorf("fact ID cannot change slot"))
+						resolvedEntity := ledgerEntityName(ledger, fact.Entity)
+						entityMismatch := fact.Entity != "" && resolvedEntity != prior.Entity
+						slotMismatch := factSlot(fact) != "" && factSlot(fact) != factSlot(prior)
+						if entityMismatch || slotMismatch {
+							// The model mis-copied a nearby fact ID while describing a
+							// distinct entity/slot. Detach the wrong ID so prior stays
+							// untouched and this fact is keyed by its own entity+slot.
+							if strings.TrimSpace(fact.Entity) != "" && factSlot(fact) != "" {
+								fact.ID = ""
+								found = true
+								break
+							}
+							if entityMismatch {
+								err = fmt.Errorf("fact ID cannot change entity")
+							} else {
+								err = fmt.Errorf("fact ID cannot change slot")
+							}
+							break
 						}
 						fact.Entity, fact.Kind, fact.Slot = prior.Entity, prior.Kind, prior.Slot
 						copy := prior
@@ -724,8 +893,17 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 						break
 					}
 				}
+				if err != nil {
+					break
+				}
 				if !found {
-					return fail(fmt.Errorf("unknown fact ID; new facts omit id"))
+					if strings.TrimSpace(fact.Entity) != "" && factSlot(fact) != "" {
+						// Unknown/invented fact ID: treat as a normal fact keyed by entity+slot.
+						fact.ID = ""
+					} else {
+						err = fmt.Errorf("unknown fact ID; new facts omit id")
+						break
+					}
 				}
 			}
 			if fact.Slot != "" {
@@ -742,8 +920,9 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 				err = fmt.Errorf("fact.memoryType 须为 STATE/EVENT/CONSTRAINT/ANCHOR")
 				break
 			}
-			if err := validateLedgerFactAnnotations(fact); err != nil {
-				return fail(err)
+			if vErr := validateLedgerFactAnnotations(fact); vErr != nil {
+				err = vErr
+				break
 			}
 			if (fact.Certainty != "explicit" || enumLedgerValue(change.Scene, "DREAM", "FLASHBACK")) && strings.TrimSpace(fact.Perspective) == "" {
 				err = fmt.Errorf("说法/推测/回忆/梦境须标明 perspective（说话人或观察者）")
@@ -755,7 +934,8 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 				fact.Certainty = "claim"
 			}
 			if identified != nil && storyFactKey(*identified) != storyFactKey(fact) {
-				return fail(fmt.Errorf("fact ID cannot change certainty/perspective scope"))
+				err = fmt.Errorf("fact ID cannot change certainty/perspective scope")
+				break
 			}
 			if change.PreviousValue != nil {
 				candidate := fact
@@ -775,8 +955,10 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 					}
 				}
 				if !found {
-					err = fmt.Errorf("fact 的 previousValue 与有效旧状态不符，请核对同一属性及说法来源，不能用另一条记忆覆盖")
-					break
+					// The model may have copied an abbreviated index value or
+					// remembered a stale value. Keep the old fact and apply the
+					// rest of the chapter so this one item cannot block writing.
+					continue
 				}
 			}
 			if change.PreviousHash != "" {
@@ -788,7 +970,7 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 					}
 				}
 				if !found {
-					return fail(fmt.Errorf("previousHash does not match the current fact revision"))
+					continue
 				}
 			}
 			fact.SourceChapter, fact.SourceHash, fact.Evidence = chapter, service.ContentHash(content), quote
@@ -833,9 +1015,13 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 			err = fmt.Errorf("未知类型或数据对象与 type 不一致")
 		}
 		if err != nil {
-			return fail(err)
+			skipOrFail(err)
+			continue
 		}
-		changes[i].Evidence = quote
+		changes = append(changes, change)
+	}
+	if len(delta.Changes) > 0 && len(changes) == 0 && skippedItems > 0 {
+		return NarrativeLedger{}, firstItemErr
 	}
 	if err := canonicalizeLedgerFacts(&ledger); err != nil {
 		return NarrativeLedger{}, fmt.Errorf("人物事实无法合并：%w", err)
@@ -864,18 +1050,24 @@ func applyLedgerDelta(previous NarrativeLedger, delta LedgerDelta, chapter int, 
 // New defaults use v2; customized legacy prompts can still return v1. No
 // missing character, crisis, seed or hidden card in that output implies deletion.
 func reduceNarrativeLedgerResult(previous NarrativeLedger, raw string, chapter int, title, content string) (NarrativeLedger, error) {
+	return reduceNarrativeLedgerResultWithIDMap(previous, raw, chapter, title, content, nil)
+}
+
+func reduceNarrativeLedgerResultWithIDMap(previous NarrativeLedger, raw string, chapter int, title, content string, shortIDMap map[string]string) (NarrativeLedger, error) {
 	var header struct {
 		SchemaVersion int             `json:"schemaVersion"`
 		Changes       json.RawMessage `json:"changes"`
 	}
-	if err := json.Unmarshal([]byte(extractJSONPayload(raw)), &header); err != nil {
-		return NarrativeLedger{}, fmt.Errorf("记忆提取返回了非法 JSON：%w", err)
+	payload := extractJSONPayload(raw)
+	if err := json.Unmarshal([]byte(payload), &header); err != nil {
+		return NarrativeLedger{}, fmt.Errorf("记忆提取返回了非法 JSON：%s", service.FormatJSONSyntaxError(payload, err))
 	}
 	if header.SchemaVersion != 0 || header.Changes != nil {
 		delta, err := decodeLedgerDelta(raw)
 		if err != nil {
 			return NarrativeLedger{}, err
 		}
+		resolveLedgerShortIDs(&delta, shortIDMap)
 		return applyLedgerDelta(previous, delta, chapter, content)
 	}
 	current, err := decodeStoryLedger(raw)
@@ -886,7 +1078,7 @@ func reduceNarrativeLedgerResult(previous NarrativeLedger, raw string, chapter i
 	legacyPayload := strings.TrimSpace(extractJSONPayload(raw))
 	if err != nil && strings.Contains(err.Error(), "记忆提取缺少主角信息") && legacyPayload != "" && legacyPayload != "{}" && strings.HasPrefix(legacyPayload, "{") {
 		var candidate NarrativeLedger
-		if jsonErr := json.Unmarshal([]byte(legacyPayload), &candidate); jsonErr == nil {
+		if jsonErr := json.Unmarshal([]byte(legacyPayload), &candidate); jsonErr == nil && strings.TrimSpace(previous.Protagonist.Name) != "" {
 			candidate.Protagonist = previous.Protagonist
 			if candidate.Characters == nil {
 				candidate.Characters = map[string]CharacterLedger{}

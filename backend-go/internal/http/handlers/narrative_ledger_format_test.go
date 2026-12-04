@@ -163,3 +163,49 @@ func TestLedgerExtractionRepairsUnknownMilestoneWithRuntimeContract(t *testing.T
 		t.Fatalf("first-chapter milestone repair failed: %+v, %d, %v", ledger, calls, err)
 	}
 }
+
+func TestLedgerExtractionRepairsUnescapedChineseQuotesInJSON(t *testing.T) {
+	prose := `苏棠低声说："好了，玉佩先交给你。"`
+	raw := `{"schemaVersion":2,"chapterSummary":"苏棠说"好了"，将玉佩交给主角。","changes":[{"type":"fact","scene":"PRESENT","certainty":"explicit","evidence":"苏棠低声说："好了，玉佩先交给你。"","fact":{"entity":"玉佩","kind":"持有者","value":"主角"}}]}`
+	ledger, err := reduceNarrativeLedgerResult(NarrativeLedger{}, raw, 1, "交接", prose)
+	if err != nil {
+		t.Fatalf("expected unescaped inner quotes to be repaired cleanly, got: %v", err)
+	}
+	if len(ledger.Facts) != 1 || ledger.Facts[0].Value != "主角" {
+		t.Fatalf("unexpected ledger facts: %+v", ledger.Facts)
+	}
+}
+
+func TestLedgerAcceptsPreviousValueInsideFactAndDetachesMismatchedFactID(t *testing.T) {
+	previous := normalizeLedger(NarrativeLedger{
+		Protagonist: ProtagonistLedger{Name: "林川"},
+		Facts: []StoryFact{
+			{ID: "f_zhao_loc", Entity: "赵四", Kind: "位置", Value: "柴房", Certainty: "explicit", SourceChapter: 1},
+			{ID: "f_jade", Entity: "玉佩", Kind: "持有者", Value: "林川", Certainty: "explicit", SourceChapter: 1},
+		},
+	})
+	// Reproduces both logged errors:
+	// 1. "previousValue" placed inside "fact" instead of outer "change"
+	// 2. "fact.id" mis-copied from another entity's fact ("f_zhao_loc" used for "王二")
+	raw := `{"schemaVersion":2,"chapterSummary":"王二在隔离棚受惊，玉佩转交苏棠。","changes":[
+		{"type":"fact","scene":"PRESENT","certainty":"explicit","evidence":"玉佩交给苏棠。","fact":{"id":"f_jade","entity":"玉佩","kind":"持有者","previousValue":"林川","value":"苏棠"}},
+		{"type":"fact","scene":"PRESENT","certainty":"explicit","evidence":"王二躲在隔离棚后。","fact":{"id":"f_zhao_loc","entity":"王二","kind":"位置","value":"隔离棚后","note":"模型多写的说明"}}
+	]}`
+	after, err := reduceNarrativeLedgerResult(previous, raw, 2, "夜探", "玉佩交给苏棠。王二躲在隔离棚后。")
+	if err != nil {
+		t.Fatalf("expected nested previousValue and mismatched fact ID to succeed: %v", err)
+	}
+	factsByEntity := map[string]StoryFact{}
+	for _, f := range after.Facts {
+		factsByEntity[f.Entity] = f
+	}
+	if factsByEntity["赵四"].Value != "柴房" {
+		t.Fatalf("unrelated prior fact was overwritten: %+v", factsByEntity["赵四"])
+	}
+	if factsByEntity["玉佩"].Value != "苏棠" {
+		t.Fatalf("fact with nested previousValue did not update: %+v", factsByEntity["玉佩"])
+	}
+	if factsByEntity["王二"].Value != "隔离棚后" || factsByEntity["王二"].ID == "f_zhao_loc" {
+		t.Fatalf("mismatched fact ID did not detach cleanly: %+v", factsByEntity["王二"])
+	}
+}

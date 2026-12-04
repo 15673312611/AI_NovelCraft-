@@ -43,3 +43,22 @@ func TestAllowedSystemSettingKeysRejectsArbitraryConfigWrites(t *testing.T) {
 		t.Fatal("payment key should not be writable through AI system settings")
 	}
 }
+
+func TestPostProcessingModelSettings(t *testing.T) {
+	for _, route := range []string{"narrative_ledger_roll", "ledger_consolidate", "inspiration_read", "inspiration_consolidate"} {
+		for _, field := range []string{"primary_model", "fallback_model", "model"} {
+			key := "ai_route." + route + "." + field
+			if !isAllowedSystemSettingKey(key) {
+				t.Errorf("cannot save post-processing setting %q", key)
+			}
+		}
+		if got := legacyRouteKey("ai_route." + route + ".primary_model"); got != "ai_route."+route+".model" {
+			t.Errorf("primary compatibility key for %s: %q", route, got)
+		}
+	}
+	for _, route := range []string{"chapter_memory_extraction", "core_state_extraction", "entity_extraction"} {
+		if isAllowedSystemSettingKey("ai_route." + route + ".primary_model") {
+			t.Errorf("obsolete route %s is still writable", route)
+		}
+	}
+}

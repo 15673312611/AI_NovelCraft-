@@ -172,3 +172,89 @@ func TestLedgerCustomLegacyTemplatePreservesStructureAndFactMetadata(t *testing.
 		t.Fatal("claimed alias silently became confirmed entity identity")
 	}
 }
+
+func TestLedgerExtractionIndexPrunesColdRecordsAndMapsShortIDs(t *testing.T) {
+	ledger := normalizeLedger(NarrativeLedger{
+		SchemaVersion: 2, Complete: true, SourceChapter: 100,
+		Protagonist: ProtagonistLedger{Name: "林川", PublicIdentity: "散修", HiddenCards: []string{"神磨"}},
+		Characters: map[string]CharacterLedger{
+			"苏棠": {ID: "char_sutang_real", RoleType: "CORE", LifeState: "ALIVE", Status: "ACTIVE", Location: "渡口", LastAppearedChapter: 99},
+			"张伯": {ID: "char_zhang_real", RoleType: "PASSING", LifeState: "DEAD", Status: "EXITED", LastAppearedChapter: 5},
+			"路人": {ID: "char_passer_real", RoleType: "PASSING", LifeState: "ALIVE", Status: "DORMANT", LastAppearedChapter: 10},
+		},
+		Facts: []StoryFact{
+			{ID: "fact_jade_real", Entity: "玉佩", Kind: "持有者", Value: "林川", Certainty: "explicit", MemoryType: "STATE", Persistence: "PERSISTENT", SourceChapter: 10},
+			{ID: "fact_old_dup", Entity: "林川", Kind: "旧伤", Value: "微伤", Certainty: "explicit", MemoryType: "STATE", Persistence: "PERSISTENT", SourceChapter: 3},
+		},
+		Crises: []CrisisLedger{
+			{ID: "crisis_open_real", Description: "黑衣人追杀", Status: "OPEN", Urgency: "HIGH", IntroducedChapter: 90},
+			{ID: "crisis_closed_real", Description: "很久以前的饥荒", Status: "RESOLVED", Urgency: "LOW", IntroducedChapter: 2},
+		},
+	})
+	for i := 1; i <= 150; i++ {
+		ledger.Facts = append(ledger.Facts, StoryFact{
+			ID: fmt.Sprintf("fact_evt_%d", i), Entity: "路人", Kind: fmt.Sprintf("经过:%d", i), Value: fmt.Sprintf("路人在驿站%d喝茶", i),
+			Certainty: "explicit", MemoryType: "EVENT", Persistence: "EPISODIC", SourceChapter: i % 80,
+		})
+	}
+	rawRecords := ledgerReadRecords(ledger, service.DefaultLedgerPolicy())
+	compaction := ledgerCompactionView{
+		Superseded:      []ledgerSupersededRecord{{ID: "fact_old_dup", ReplacedByID: "fact_jade_real"}},
+		SourceRevisions: map[string]string{},
+	}
+	for _, r := range rawRecords {
+		compaction.SourceRevisions[r.ID] = r.revision()
+	}
+
+	prose := "苏棠提到已故的张伯，林川把玉佩交给苏棠，并彻底击退了黑衣人追杀。"
+	index, shortToReal := buildLedgerExtractionIndex(ledger, prose, &compaction)
+
+	// 150 unrelated cold events, closed crisis, dormant passerby, and superseded fact should be pruned!
+	if len(index.Entries) > 15 {
+		t.Fatalf("cold records were not pruned from extraction index: got %d entries", len(index.Entries))
+	}
+
+	// Find short IDs for 苏棠, 张伯, fact_jade_real, and crisis_open_real.
+	var suShort, zhangShort, jadeShort, crisisShort string
+	for shortID, realID := range shortToReal {
+		switch realID {
+		case "char_sutang_real":
+			suShort = shortID
+		case "char_zhang_real":
+			zhangShort = shortID
+		case "fact_jade_real":
+			jadeShort = shortID
+		case "crisis_open_real":
+			crisisShort = shortID
+		}
+	}
+	if suShort == "" || zhangShort == "" || jadeShort == "" || crisisShort == "" {
+		t.Fatalf("missing expected short IDs: su=%q zhang=%q jade=%q crisis=%q", suShort, zhangShort, jadeShort, crisisShort)
+	}
+
+	// Model responds using short IDs (including a /location suffix slip on character ID).
+	raw := fmt.Sprintf(`{"schemaVersion":2,"chapterSummary":"玉佩转交苏棠，追杀危机解除。","changes":[
+		{"type":"character","scene":"PRESENT","certainty":"explicit","character":{"id":"%s/location","location":"城南"}},
+		{"type":"fact","scene":"PRESENT","certainty":"explicit","fact":{"id":"%s","entity":"玉佩","kind":"持有者","value":"苏棠"}},
+		{"type":"crisis","scene":"PRESENT","certainty":"explicit","crisis":{"id":"%s","status":"RESOLVED"}}
+	]}`, suShort, jadeShort, crisisShort)
+	updated, err := reduceNarrativeLedgerResultWithIDMap(ledger, raw, 101, "反击", prose, shortToReal)
+	if err != nil {
+		t.Fatalf("short ID round-trip failed: %v", err)
+	}
+	if updated.Characters["苏棠"].Location != "城南" || updated.Characters["苏棠"].ID != "char_sutang_real" {
+		t.Fatalf("character short ID did not update canonical character: %+v", updated.Characters["苏棠"])
+	}
+	foundJade := false
+	for _, f := range updated.Facts {
+		if f.ID == "fact_jade_real" && f.Value == "苏棠" {
+			foundJade = true
+		}
+	}
+	if !foundJade {
+		t.Fatalf("fact short ID did not update canonical fact")
+	}
+	if updated.Crises[0].Status != "RESOLVED" || updated.Crises[0].ID != "crisis_open_real" {
+		t.Fatalf("crisis short ID did not resolve canonical crisis: %+v", updated.Crises[0])
+	}
+}

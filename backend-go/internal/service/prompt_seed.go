@@ -2,6 +2,7 @@ package service
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
 	"strings"
 
@@ -28,6 +29,12 @@ var nextVolumeBlueprintPromptV1 string
 
 //go:embed prompts/narrative_ledger_roll_v1.txt
 var narrativeLedgerRollPromptV1 string
+
+//go:embed prompts/narrative_ledger_roll_v2.txt
+var narrativeLedgerRollPromptV2 string
+
+func DefaultNarrativeLedgerRollPromptV1() string { return narrativeLedgerRollPromptV1 }
+func DefaultNarrativeLedgerRollPromptV2() string { return narrativeLedgerRollPromptV2 }
 
 //go:embed prompts/volume_chapter_outline_batch_principles_v1.txt
 var volumeBatchPrinciplesPromptV1 string
@@ -118,6 +125,12 @@ func (s *Services) EnsureManagedPromptSeeds() {
 		var exists int64
 		_ = s.DB.Raw(`SELECT COUNT(*) FROM prompt_templates WHERE prompt_key = ?`, seed.Key).Scan(&exists).Error
 		if exists > 0 {
+			if err := s.upgradeInitialTraceRemovalPrompt(seed); err != nil {
+				log.Printf("trace removal prompt upgrade failed for %s: %v", seed.Key, err)
+			}
+			if err := s.upgradeInitialInspirationPrompt(seed); err != nil {
+				log.Printf("inspiration prompt upgrade failed for %s: %v", seed.Key, err)
+			}
 			continue
 		}
 		record := map[string]any{
@@ -136,7 +149,7 @@ func (s *Services) EnsureManagedPromptSeeds() {
 			"created_time": gorm.Expr("NOW()"),
 			"updated_time": gorm.Expr("NOW()"),
 		}
-		if seed.Category == "chapter_outline" || seed.Category == "remove" || seed.Category == "review" {
+		if seed.Category == "chapter_outline" || seed.Category == "remove" || seed.Category == "review" || strings.HasPrefix(seed.Category, "remove_strong") || strings.HasPrefix(seed.Category, "inspiration_") {
 			var defaults int64
 			if err := s.DB.Table("prompt_templates").Where("category = ? AND type = 'official' AND is_active = 1 AND is_default = 1", seed.Category).Count(&defaults).Error; err != nil {
 				log.Printf("task template default lookup failed: %v", err)
@@ -170,9 +183,6 @@ func (s *Services) EnsureGeneratorSeeds() {
 		if res.Error != nil {
 			log.Printf("generator prompt sync failed for %s: %v", seed.Name, res.Error)
 			continue
-		}
-		if res.RowsAffected > 0 {
-			log.Printf("generator prompt synced: %s (%d row)", seed.Name, res.RowsAffected)
 		}
 	}
 	for _, seed := range generatorSeeds() {
@@ -412,6 +422,32 @@ func (s *Services) EnsureNarrativeLedgerSchema() {
 	}
 }
 
+// EnsureOutlineStorageSchema upgrades long-form outlines that can exceed the
+// 64 KB TEXT limit. Checking the live type avoids an ALTER TABLE on every boot.
+func (s *Services) EnsureOutlineStorageSchema() error {
+	if s == nil || s.DB == nil || s.Schema == nil || !s.Schema.TableExists("novel_outlines") {
+		return nil
+	}
+
+	var dataType string
+	err := s.DB.Raw(`
+		SELECT DATA_TYPE
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+		LIMIT 1
+	`, "novel_outlines", "plot_structure").Scan(&dataType).Error
+	if err != nil {
+		return fmt.Errorf("inspect novel_outlines.plot_structure: %w", err)
+	}
+	if dataType == "" || strings.EqualFold(dataType, "longtext") {
+		return nil
+	}
+	if err := s.DB.Exec("ALTER TABLE novel_outlines MODIFY COLUMN plot_structure LONGTEXT NULL").Error; err != nil {
+		return fmt.Errorf("upgrade novel_outlines.plot_structure to LONGTEXT: %w", err)
+	}
+	return nil
+}
+
 func (s *Services) ensurePromptTemplateMetadata() error {
 	if !s.Schema.ColumnExists("prompt_templates", "prompt_key") {
 		if err := s.DB.Exec(`ALTER TABLE prompt_templates ADD COLUMN prompt_key VARCHAR(128) NULL COMMENT '业务绑定键' AFTER description`).Error; err != nil {
@@ -441,7 +477,7 @@ func (s *Services) ensurePromptTemplateMetadata() error {
 	return nil
 }
 
-func managedPromptSeeds() []managedPromptSeed {
+func baseManagedPromptSeeds() []managedPromptSeed {
 	return []managedPromptSeed{
 		{
 			Key: "volume.chapter_outline.next_batch.json.v2", Name: "【官方】当前卷下一批章纲（基础设定）", Category: "chapter_outline", SortOrder: 140,
@@ -457,6 +493,16 @@ func managedPromptSeeds() []managedPromptSeed {
 			Key: "editing.trace_removal.system", Name: "【官方】小说消痕", Category: "remove", SortOrder: 10,
 			Description: "保留人物、事实与剧情，减少模板化表达，增强具体动作与自然语感。",
 			Content:     `你是小说文字编辑。对待处理文本进行去 AI 味改写，保持人名、称谓、视角、事件顺序、人物关系、关键线索和信息量不变。减少空泛总结、重复比喻、机械排比与情绪标签，使用具体感官、动作和有角色辨识度的对白。保持原文风格与段落节奏，不添加剧情、不删关键细节、不改变人物动机。只输出完整改写后的正文，不要标题、解释、点评或 Markdown 代码块。`,
+		},
+		{
+			Key: "editing.trace_removal.strong.v1", Name: "【官方】强力消痕", Category: "remove_strong", SortOrder: 10,
+			Description: "v5普通白话转述：重组叙述句法，清理空套话，保留事实、设定与口吻。每批12段只返回正文；段数异常时自动逐段重试，随后对照审校。",
+			Content:     traceRemovalStrongPromptV1,
+		},
+		{
+			Key: "editing.trace_removal.review.v1", Name: "【官方】强力消痕·全文校对", Category: "remove_strong_review", SortOrder: 11,
+			Description: "v5对照审校：核对人名、设定、数字、动作与对白，清理残留空套话和重复；保留初稿通顺白话，仅返回修改段落i/out，不统一压缩或强制造句长落差。",
+			Content:     traceRemovalReviewPromptV1,
 		},
 		{
 			Key: "editing.manuscript_review.system", Name: "【官方】小说审稿", Category: "review", SortOrder: 10,
@@ -500,6 +546,15 @@ func managedPromptSeeds() []managedPromptSeed {
 			Content:     narrativeLedgerRollPromptV1,
 		},
 		{
+			Key:         "narrative.ledger.roll.v2",
+			Name:        "【叙事账本】有证据的单章变化提取",
+			Category:    "narrative_ledger",
+			Description: "只提交本章变化，由程序继承未变化状态并生成完整归档与写作快照。",
+			Variables:   "previous_ledger_json,chapter_number,chapter_title,chapter_content",
+			SortOrder:   159,
+			Content:     narrativeLedgerRollPromptV2,
+		},
+		{
 			Key:         "volume.chapter_outline.batch_principles.v1",
 			Name:        "【卷内细纲】批次规划原则（草蛇灰线与接力棒机制）",
 			Category:    "volume",
@@ -522,7 +577,7 @@ func managedPromptSeeds() []managedPromptSeed {
 			Name:        "【官方】导入小说大纲推断",
 			Category:    "import",
 			Description: "根据已导入正文抽样推断整本书大纲、主线、人物关系与后续续写方向。",
-			Variables:   "novel_title,novel_description,chapter_count,imported_word_count,chapter_samples",
+			Variables:   "novel_title,novel_description,chapter_count,imported_word_count,chapter_samples,target_total_chapters,planned_volume_count,words_per_chapter,total_word_target",
 			SortOrder:   100,
 			Content: `你是资深长篇小说拆书编辑。请根据用户导入的原小说章节抽样，反推出可用于后续续写的“全书大纲”。
 
@@ -535,6 +590,13 @@ func managedPromptSeeds() []managedPromptSeed {
 【导入规模】
 已导入章节数：{{chapter_count}}
 已导入字数：{{imported_word_count}}
+
+【用户创作计划】
+目标总章数：{{target_total_chapters}}章（包含已导入章节）
+计划卷数：{{planned_volume_count}}卷
+单章预计字数：{{words_per_chapter}}字
+全书预计字数：{{total_word_target}}字
+后续阶段按此计划铺开，不得把已导入章数当作全书体量，不得套用默认章数。
 
 【章节抽样】
 {{chapter_samples}}

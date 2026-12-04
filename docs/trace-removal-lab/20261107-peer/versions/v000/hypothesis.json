@@ -1,0 +1,23 @@
+{
+  "parent": null,
+  "problem": "旧版以压缩和改少为主要约束，与同行广泛白话转述不一致。",
+  "changes": [],
+  "expected": "建立本项目当前提示词探索基线。",
+  "risks": [
+    "凝练表达保留过多",
+    "过度压缩丢设定词"
+  ],
+  "regression_cases": [
+    "dense01",
+    "action02",
+    "horror03",
+    "voice04"
+  ],
+  "preserved_constraints": [
+    "H01",
+    "H02",
+    "H03",
+    "H04",
+    "H05"
+  ]
+}

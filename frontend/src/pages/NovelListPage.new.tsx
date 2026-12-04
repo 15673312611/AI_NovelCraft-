@@ -6,7 +6,7 @@ import { useDispatch, useSelector } from 'react-redux'
 import { AppDispatch, RootState } from '@/store'
 import { fetchNovels, deleteNovel, updateNovel } from '@/store/slices/novelSlice'
 import GraphDataModal from '@/components/graph/GraphDataModal'
-import novelVolumeService, { NovelVolume } from '@/services/novelVolumeService'
+import { getNovelWritingEntry } from '@/services/novelWritingEntry'
 import './NovelListPage.modern.css'
 
 const sortOptions = [
@@ -176,62 +176,7 @@ const NovelListPage: React.FC = () => {
    */
   const handleStartWriting = async (novel: any) => {
     try {
-      const novelId = novel.id
-      const creationStage = novel.creationStage || 'OUTLINE_PENDING'
-
-      console.log(`[handleStartWriting] 小说ID: ${novelId}, 创作阶段: ${creationStage}`)
-
-      // 1. 如果小说刚创建，还没有生成大纲 → 跳转到卷管理页面（会引导生成大纲）
-      if (creationStage === 'OUTLINE_PENDING') {
-        message.info('请先生成小说大纲')
-        navigate(`/novels/${novelId}/volumes`)
-        return
-      }
-
-      // 2. 如果已生成大纲，但还没有生成卷 → 跳转到卷管理页面（会引导生成卷）
-      if (creationStage === 'OUTLINE_CONFIRMED') {
-        message.info('请先生成卷规划')
-        navigate(`/novels/${novelId}/volumes`)
-        return
-      }
-
-      // 3. 如果已生成卷，检查卷的详细大纲状态
-      if (creationStage === 'VOLUMES_GENERATED' ||
-          creationStage === 'DETAILED_OUTLINE_GENERATED' ||
-          creationStage === 'WRITING_IN_PROGRESS' ||
-          creationStage === 'WRITING_COMPLETED') {
-
-        // 获取该小说的卷列表
-        const volumes: NovelVolume[] = await novelVolumeService.getVolumesByNovelId(String(novelId))
-
-        if (!volumes || volumes.length === 0) {
-          message.warning('未找到卷信息，请先生成卷规划')
-          navigate(`/novels/${novelId}/volumes`)
-          return
-        }
-
-        // 查找正在进行中的卷，或者直接使用第一个卷（因为卷已经从大纲拆分出来，包含了必要的信息）
-        const byInProgress = volumes.find(v => v.status === 'IN_PROGRESS')
-        const target = byInProgress || volumes[0] || null
-
-        if (target && target.id) {
-          // 找到可以写作的卷，跳转到写作工作室
-          console.log(`[handleStartWriting] 跳转到写作工作室，卷ID: ${target.id}`)
-          navigate(`/novels/${novelId}/writing-studio`, {
-            state: { initialVolumeId: target.id, sessionData: null }
-          })
-          return
-        }
-
-        // 如果没有找到卷，跳转到卷管理页面
-        message.warning('未找到可用的卷')
-        navigate(`/novels/${novelId}/volumes`)
-        return
-      }
-
-      // 默认情况：跳转到卷管理页面
-      navigate(`/novels/${novelId}/volumes`)
-
+      navigate(await getNovelWritingEntry(novel))
     } catch (error: any) {
       console.error('[handleStartWriting] 错误:', error)
       message.error(error?.message || '跳转失败，请重试')
@@ -242,7 +187,7 @@ const NovelListPage: React.FC = () => {
 
   const getNovelStatus = (novel: any) => {
     if (novel.creationStage === 'WRITING_COMPLETED') return { label: '已完结', className: 'completed' }
-    if (novel.creationStage === 'OUTLINE_PENDING' || novel.creationStage === 'OUTLINE_CONFIRMED') {
+    if (Number(novel.wordCount || 0) <= 0 && (!novel.creationStage || novel.creationStage === 'OUTLINE_PENDING' || novel.creationStage === 'OUTLINE_CONFIRMED')) {
       return { label: '大纲构思', className: 'draft' }
     }
     return { label: '连载中', className: '' }
@@ -430,7 +375,7 @@ const NovelListPage: React.FC = () => {
                       {!(novel.coverImageUrl || (novel as any).coverImageURL) && (
                         <>
                           <div className="cover-mark">
-                            <span className="cover-kicker">NovelCraft</span>
+                            <span className="cover-kicker">妙笔写作</span>
                             <span className="cover-symbol"><EditOutlined /></span>
                           </div>
                           <div className="cover-lines" />

@@ -8,6 +8,7 @@ export { default as PageHeader } from './PageHeader'
 // Data Display Components
 export { default as StatCard } from './StatCard'
 export { default as DataTable } from './DataTable'
+export { default as DataPanel } from './DataPanel'
 export { default as StatusTag } from './StatusTag'
 export { default as InfoCard } from './InfoCard'
 

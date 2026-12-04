@@ -12,6 +12,10 @@ func (h *NovelHandler) loadNovelOverview(id string) (model.NovelOverview, bool) 
 	joins := "LEFT JOIN users u ON u.id = COALESCE(n.created_by, n.author_id)"
 	wordCountSQL := "COALESCE(n.word_count, 0) AS word_count"
 	chapterCountSQL := "COALESCE(n.chapter_count, 0) AS chapter_count"
+	outlineSQL := "COALESCE(n.outline, '')"
+	if h.schema.TableExists("novel_outlines") {
+		outlineSQL = "COALESCE((SELECT NULLIF(no.plot_structure, '') FROM novel_outlines no WHERE no.novel_id = n.id ORDER BY CASE WHEN no.status = 'CONFIRMED' THEN 0 ELSE 1 END, no.updated_at DESC, no.id DESC LIMIT 1), COALESCE(n.outline, ''))"
+	}
 
 	if h.schema.TableExists("chapters") {
 		joins += `
@@ -51,7 +55,7 @@ func (h *NovelHandler) loadNovelOverview(id string) (model.NovelOverview, bool) 
 			COALESCE(n.total_word_target, 0) AS total_word_target,
 			COALESCE(n.rating, 0) AS rating,
 			COALESCE(n.rating_count, 0) AS rating_count,
-			COALESCE(n.outline, '') AS outline,
+			`+outlineSQL+` AS outline,
 			n.started_at,
 			n.completed_at,
 			n.estimated_completion,

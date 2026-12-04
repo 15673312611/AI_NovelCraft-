@@ -11,10 +11,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload map[string]any) {
@@ -67,7 +69,10 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 		chapterPayload := copyMap(payload)
 		chapterPayload["startChapter"] = chapterNumber
 		chapterPayload["chapterNumber"] = chapterNumber
+		// The target draft is being replaced. Only its preceding chapters are
+		// prerequisites, matching the range consumed by buildStoryContext.
 		if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, chapterNumber, requestedModelDeep(payload), func(phase string) { writeSSERaw(c, "phase", phase); c.Writer.Flush() }); err != nil {
+			h.writeStoryMemoryRequired(c, novelID, chapterNumber)
 			writeSSERaw(c, "error", err.Error())
 			c.Writer.Flush()
 			return
@@ -102,11 +107,32 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 		writeSSERaw(c, "phase", "🤖 AI流式生成中...")
 		c.Writer.Flush()
 		var content strings.Builder
-		_, err := h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "chapter_writing", func(chunk string) error {
+		var savedChapter *model.ChapterDetail
+		_, err := h.services.AI.StreamMessagesWithValidation(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModel(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "chapter_writing", func(chunk string) error {
 			content.WriteString(chunk)
 			writeSSE(c, "message", gin.H{"chunk": chunk})
 			c.Writer.Flush()
 			return nil
+		}, func(raw string) error {
+			_, body := service.SplitGeneratedChapterHeading(raw)
+			if strings.TrimSpace(body) == "" {
+				return errors.New("AI只生成了章节标题，没有正文，请重试")
+			}
+			return nil
+		}, func(tx *gorm.DB) error {
+			if err := c.Request.Context().Err(); err != nil {
+				return err
+			}
+			writeSSERaw(c, "phase", "💾 保存中...")
+			c.Writer.Flush()
+			writer := *h
+			services := *h.services
+			services.DB = tx
+			services.Chapter = service.NewChapterService(tx, services.Schema, service.NewHistoryService(tx, services.Schema))
+			writer.services = &services
+			var err error
+			savedChapter, err = writer.saveAgenticGeneratedChapter(novelID, chapterNumber, content.String(), prepared.Memory.Revision, service.ContentHash(targetContent))
+			return err
 		})
 		if err != nil {
 			writeSSERaw(c, "error", "生成失败: "+err.Error())
@@ -121,27 +147,41 @@ func (h *CompatHandler) agenticGenerateChaptersStream(c *gin.Context, payload ma
 			return
 		}
 
-		writeSSERaw(c, "phase", "💾 保存中...")
+		userID := middleware.CurrentUserID(c)
+		writeSSE(c, "chapter_saved", gin.H{"chapterId": savedChapter.ID, "chapterNumber": chapterNumber})
 		c.Writer.Flush()
-		savedChapter, err := h.saveAgenticGeneratedChapter(novelID, chapterNumber, chapterContent, prepared.Memory.Revision, service.ContentHash(targetContent))
-		if err != nil {
-			writeSSERaw(c, "error", "保存失败: "+err.Error())
+		// All post-processing must use the authoritative persisted body, after
+		// removing the generated heading once, before the initial save.
+		chapterContent = savedChapter.Content
+		selectedModel := requestedModelDeep(payload)
+		// These two post-processing calls read the same immutable saved prose and
+		// write independent stores, so run them together. The ledger result still
+		// gates the next chapter; inspiration remains best-effort.
+		writeSSERaw(c, "phase", "📜💡 正在并行更新叙事账本和生成读者灵感...")
+		c.Writer.Flush()
+		var ledgerErr, inspirationErr error
+		var postWG sync.WaitGroup
+		postWG.Add(2)
+		go func() {
+			defer postWG.Done()
+			ledgerErr = h.rollNarrativeLedgerForChapter(c.Request.Context(), userID, novelID, chapterNumber, savedChapter.Title, chapterContent, selectedModel, false)
+		}()
+		go func() {
+			defer postWG.Done()
+			inspirationErr = h.readChapterInspirations(c.Request.Context(), userID, novelID, chapterNumber)
+		}()
+		postWG.Wait()
+		if ledgerErr != nil {
+			writeSSE(c, "memory_pending", gin.H{"chapterId": savedChapter.ID, "chapterNumber": chapterNumber})
+			writeSSERaw(c, "warning", "账本滚动更新异常：正文已保存，后续生成已暂停；账本同步成功后才能继续。"+ledgerErr.Error())
+			c.Writer.Flush()
+			writeSSERaw(c, "complete", "正文已保存，账本同步未完成，后续生成已暂停")
 			c.Writer.Flush()
 			return
 		}
-		userID := middleware.CurrentUserID(c)
-		selectedModel := requestedModelDeep(payload)
-
-		// Roll and persist the narrative ledger (single lightweight pass),
-		// keeping narrative state tightly bounded and updating summary for UI.
-		writeSSERaw(c, "phase", "📜 正在更新叙事状态账本...")
-		c.Writer.Flush()
-		if err := h.rollNarrativeLedgerForChapter(c.Request.Context(), userID, novelID, chapterNumber, savedChapter.Title, chapterContent, selectedModel); err != nil {
-			writeSSERaw(c, "warning", "账本滚动更新异常："+err.Error())
+		if inspirationErr != nil {
+			writeSSERaw(c, "warning", "正文已保存，灵感生成待重试："+inspirationErr.Error())
 			c.Writer.Flush()
-			writeSSERaw(c, "complete", "正文已保存，故事记忆待重试")
-			c.Writer.Flush()
-			return
 		}
 		generated++
 		writeSSERaw(c, "complete", fmt.Sprintf("✅ 生成完成！共 %d 字", len([]rune(chapterContent))))
@@ -204,7 +244,10 @@ func (h *CompatHandler) continueChapterStream(c *gin.Context, payload map[string
 	writeSSERaw(c, "phase", "📥 正在收集与章节生成一致的写作上下文...")
 	c.Writer.Flush()
 
-	if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, chapterNumber, requestedModelDeep(payload), nil); err != nil {
+	// Continuing an existing chapter also requires its saved memory to be ready;
+	// the writing context still excludes that chapter to avoid future-state leaks.
+	if err := h.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, chapterNumber+1, requestedModelDeep(payload), nil); err != nil {
+		h.writeStoryMemoryRequired(c, novelID, chapterNumber+1)
 		writeSSERaw(c, "error", err.Error())
 		c.Writer.Flush()
 		return
@@ -276,6 +319,12 @@ func (h *CompatHandler) saveAgenticGeneratedChapter(novelID int64, chapterNumber
 		`, novelID, chapterNumber).Scan(&existing).Error
 	}
 	title := strings.TrimSpace(existing.Title)
+	if generatedTitle, body := service.SplitGeneratedChapterHeading(content); generatedTitle != "" {
+		title, content = generatedTitle, body
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil, errors.New("AI只生成了章节标题，没有正文，请重试")
+	}
 	if title == "" {
 		title = fmt.Sprintf("第%d章", chapterNumber)
 	}
@@ -666,7 +715,7 @@ func currentVolumeBlueprintWritingContext(blueprint string, chapterInVolume, glo
 		}
 		return strings.TrimSpace(units[match[0]:sectionEnd])
 	}
-	return truncateFoundationContext(units, 4200)
+	return units
 }
 
 func (h *CompatHandler) agenticCurrentVolumeRow(novelID int64, chapterNumber int) map[string]any {
@@ -752,9 +801,10 @@ func (h *CompatHandler) agenticVolumeCharacterProfiles(novelID int64, chapterNum
 	}
 	lines := []string{
 		"【本卷人设卡】",
-		"以下内容是当前卷阶段的人设约束，写作本章时优先遵守，确保角色状态、动机和关系一致。",
-		"- 优先遵守当前卷的人设状态，不要把角色写回前期旧状态。",
-		"- 角色行为必须同时符合其当前人设、核心动机、立场关系、未完成目标与行为底线。",
+		"以下是整卷的角色设计，可能同时包含前期身份、未来变化和预定结局，不能整体当作本章已发生状态。",
+		"- 当前身份、位置、能力、知情度和关系以已写正文及其事实账本为准；人设卡与前文冲突时服从前文。",
+		"- 人设中的未来背叛、升级、死亡、亲密关系与隐藏真相只能作为计划，尚未在正文发生就不得提前兑现或让人物知晓。",
+		"- 在上述事实范围内参考角色性格、动机与行为底线。",
 		"- 若要制造反差，必须先给出足够铺垫，不能无因失真。",
 		"",
 	}
@@ -1113,17 +1163,35 @@ func (h *CompatHandler) agenticChapterOutlineRow(novelID int64, chapterNumber in
 	if novelID <= 0 || chapterNumber <= 0 || !h.services.Schema.TableExists("volume_chapter_outlines") || !h.services.Schema.TableExists("novel_volumes") {
 		return row
 	}
+	volume := h.agenticCurrentVolumeRow(novelID, chapterNumber)
+	volumeID := pickCompatInt64(firstNonNil(volume, "id"), 0)
 	column := "global_chapter_number"
 	if !h.services.Schema.ColumnExists("volume_chapter_outlines", column) {
 		column = "chapter_in_volume"
+		if volumeID > 0 {
+			chapterNumber -= pickCompatInt(firstNonNil(volume, "chapter_start", "chapterStart"), 1) - 1
+			if chapterNumber <= 0 {
+				return row
+			}
+		}
+	}
+	where := "o.novel_id = ? AND o." + column + " = ?"
+	args := []any{novelID, chapterNumber}
+	if volumeID > 0 {
+		where += " AND o.volume_id = ?"
+		args = append(args, volumeID)
+	}
+	if h.services.Schema.ColumnExists("volume_chapter_outlines", "status") {
+		where += " AND COALESCE(o.status, '') <> 'ABANDONED'"
 	}
 	_ = h.services.DB.Raw(`
 		SELECT o.*
 		FROM volume_chapter_outlines o
 		INNER JOIN novel_volumes v ON v.id = o.volume_id AND v.novel_id = o.novel_id
-		WHERE o.novel_id = ? AND o.`+column+` = ?
+		WHERE `+where+`
+		ORDER BY o.id DESC
 		LIMIT 1
-	`, novelID, chapterNumber).Scan(&row).Error
+	`, args...).Scan(&row).Error
 	return row
 }
 
@@ -1373,7 +1441,7 @@ func (h *CompatHandler) outlineGenerateStream(c *gin.Context, payload map[string
 
 	prompt := h.buildOutlineGenerationPrompt(novelID, payload)
 	var accumulated strings.Builder
-	_, err = h.services.AI.StreamWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModelDeep(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "outline_generation_stream", func(chunk string) error {
+	_, err = h.services.AI.StreamWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "outline_generation_stream", func(chunk string) error {
 		accumulated.WriteString(chunk)
 		writeSSERaw(c, "chunk", chunk)
 		c.Writer.Flush()
@@ -1411,7 +1479,7 @@ func (h *CompatHandler) outlineOptimizeStream(c *gin.Context, payload map[string
 	}
 	prompt := h.buildOutlineOptimizationPrompt(novelID, payload)
 	var accumulated strings.Builder
-	_, err := h.services.AI.StreamWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModelDeep(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "outline_optimization", func(chunk string) error {
+	_, err := h.services.AI.StreamWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "outline_optimization", func(chunk string) error {
 		accumulated.WriteString(chunk)
 		writeSSERaw(c, "chunk", chunk)
 		c.Writer.Flush()
@@ -1438,7 +1506,7 @@ func (h *CompatHandler) volumeOptimizeOutlineStream(c *gin.Context, payload map[
 	}
 	messages := h.buildVolumeOutlineOptimizationMessages(volumeID, payload)
 	var accumulated strings.Builder
-	_, err := h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), optionalFloat(payload["temperature"]), "volume_outline_optimization", func(chunk string) error {
+	_, err := h.services.AI.StreamMessagesWithConfig(c.Request.Context(), middleware.CurrentUserID(c), messages, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "volume_outline_optimization", func(chunk string) error {
 		accumulated.WriteString(chunk)
 		writeSSEDataRaw(c, chunk)
 		c.Writer.Flush()

@@ -88,7 +88,7 @@ func truncateRunesFromTail(value string, limit int) string {
 }
 
 func extractJSONPayload(raw string) string {
-	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	if raw == "" {
 		return "{}"
 	}
@@ -107,7 +107,10 @@ func extractJSONPayload(raw string) string {
 	start := strings.Index(raw, "{")
 	end := strings.LastIndex(raw, "}")
 	if start >= 0 && end > start {
-		return raw[start : end+1]
+		raw = raw[start : end+1]
+	}
+	if repaired, ok := service.RepairJSONSyntax(raw); ok {
+		return repaired
 	}
 	return raw
 }
@@ -271,7 +274,7 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 			trace.Finish(failure)
 		}
 		if !committed {
-			// 不持久化页面所选模型为下一次的首选：每次同步都必须先试基础模型。
+			// 下一次同步重新读取小说的提取设置，失败记录里无需保存备用模型。
 			if err := h.services.FailStoryMemory(novelID, chapterNumber, service.ContentHash(content), attempt, "", failure); err != nil {
 				log.Printf("record memory failure: %v", err)
 			}
@@ -286,82 +289,70 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 	// profiles can already contain future identities, relationships and endings.
 	previous = normalizeLedger(previous)
 	var prevJSONBytes []byte
+	var shortIDMap map[string]string
 	// Existing custom v1 templates retain their input shape. Built-in and v2
-	// templates receive only the full lightweight key index.
+	// templates receive the compact active-first key index with short ref IDs.
 	if customLegacyLedgerRollPrompt(managedPromptContent(h.services, "narrative.ledger.roll.v1"), managedPromptContent(h.services, "narrative.ledger.roll.v2")) {
 		prevJSONBytes, _ = json.Marshal(ledgerExtractionContext(previous, chapterNumber, content))
 	} else {
-		index := buildLedgerKeyIndex(previous)
+		var latestCompaction *ledgerCompactionView
 		if policy, policyErr := h.services.LedgerPolicy(novelID); policyErr == nil {
 			if row, readErr := h.services.LatestLedgerCompaction(novelID, chapterNumber, ledgerPolicyHash(policy)); readErr == nil && row != nil {
 				var view ledgerCompactionView
 				if json.Unmarshal([]byte(row.ViewJSON), &view) == nil {
-					revisions := map[string]string{}
-					facts := map[string]StoryFact{}
-					entries := map[string]int{}
-					for _, fact := range previous.Facts {
-						facts[fact.ID] = fact
-					}
-					for i, entry := range index.Entries {
-						entries[entry.ID] = i
-					}
-					for _, record := range ledgerReadRecords(previous, policy) {
-						revisions[record.ID] = record.revision()
-					}
-					for _, annotation := range view.Annotations {
-						if revisions[annotation.ID] == "" || revisions[annotation.ID] != view.SourceRevisions[annotation.ID] {
-							continue
-						}
-						if i, ok := entries[annotation.ID]; ok {
-							if fact, ok := facts[annotation.ID]; ok {
-								index.Entries[i].CurrentValue = ledgerIndexValue(fact, annotation.IndexValue)
-							}
-						}
-					}
+					latestCompaction = &view
 				}
 			}
 		}
+		index, idMap := buildLedgerExtractionIndex(previous, content, latestCompaction)
+		shortIDMap = idMap
 		prevJSONBytes, _ = json.Marshal(index)
 	}
 	prompt := h.buildNarrativeLedgerRollPrompt(string(prevJSONBytes), chapterNumber, title, content)
 	selectedModel = strings.TrimSpace(selectedModel)
-	// 账本常规提取和自动纠正只用基础模型。仅在用户手动重试、
-	// 且本次基础模型调用或校验失败后，才允许用当前页面选中的模型重试。
-	// 传空 fallback，禁止基础模型缺失时直接改用写作模型。
-	baseModel := h.baseModelIDForExtraction("")
-	archive, err := extractValidatedNarrativeLedger(ctx, previous, chapterNumber, title, content, prompt, func(retry int, prompt string) (string, error) {
-		modelID := chooseStoryMemoryExtractionModel(retry, baseModel, selectedModel, manualRetry)
+	// 页面选中的写作模型仍只用于明确的手动重试。
+	baseModel, err := h.writingPostProcessingModel(novelID, "narrative_ledger_roll")
+	if err != nil {
+		failure = err
+		return failure
+	}
+	fallbackModel := h.services.AI.TaskFallbackModelID("narrative_ledger_roll")
+	_, err = extractValidatedNarrativeLedgerWithIDMap(ctx, previous, chapterNumber, title, content, prompt, shortIDMap, func(retry int, prompt string) (string, error) {
+		modelID := chooseStoryMemoryExtractionModelWithFallback(retry, baseModel, selectedModel, manualRetry, fallbackModel)
 		if modelID == "" {
-			return "", fmt.Errorf("没有可用的基础账本模型，请检查基础模型配置")
+			return "", fmt.Errorf("没有可用的账本提取模型，请检查后台账本提取或基础模型配置")
 		}
 		trace.SetModel(modelID)
-		result, err := h.services.AI.Call(ctx, userID, prompt, modelID, nil, nil, "narrative_ledger_roll")
-		if err != nil {
-			return "", err
-		}
-		return result.Content, nil
+		var archive NarrativeLedger
+		temperature := 0.2
+		result, err := h.services.AI.CallWithValidation(ctx, userID, prompt, modelID, nil, generationMaxTokens(nil), &temperature, "narrative_ledger_roll", func(raw string) error {
+			var err error
+			archive, err = reduceNarrativeLedgerResultWithIDMap(previous, raw, chapterNumber, title, content, shortIDMap)
+			return err
+		}, func(tx *gorm.DB) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Saving and charging either both commit or both roll back. In
+			// particular, an edited chapter or replaced job costs nothing.
+			archiveJSON, err := json.Marshal(archive)
+			if err != nil {
+				return err
+			}
+			stateJSON, err := json.Marshal(projectNarrativeLedger(archive, chapterNumber+1, ""))
+			if err != nil {
+				return err
+			}
+			writer := *h.services
+			writer.DB = tx
+			volumeRow := (&CompatHandler{services: &writer}).agenticCurrentVolumeRow(novelID, chapterNumber)
+			volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
+			return writer.CommitStoryMemory(novelID, chapterNumber, content, string(stateJSON), string(archiveJSON), archive.ChapterSummary, volumeID, attempt)
+		})
+		return result.Content, err
 	}, trace.Record)
 	if err != nil {
 		failure = err
-		return failure
-	}
-	// One validated state produces both persistence views. Projection cannot
-	// mutate the archive or invent state from nonappearance.
-	newLedger := projectNarrativeLedger(archive, chapterNumber+1, "")
-	archiveJSONBytes, err := json.Marshal(archive)
-	if err != nil {
-		failure = err
-		return failure
-	}
-	stateJSONBytes, err := json.Marshal(newLedger)
-	if err != nil {
-		failure = err
-		return failure
-	}
-	volumeRow := h.agenticCurrentVolumeRow(novelID, chapterNumber)
-	volumeID := pickCompatInt64(firstNonNil(volumeRow, "id", "volume_id", "volumeId"), 0)
-	failure = h.services.CommitStoryMemory(novelID, chapterNumber, content, string(stateJSONBytes), string(archiveJSONBytes), archive.ChapterSummary, volumeID, attempt)
-	if failure != nil {
 		return failure
 	}
 	committed = true
@@ -371,8 +362,15 @@ func (h *CompatHandler) rollNarrativeLedgerForChapter(ctx context.Context, userI
 // manualRetry 只能来自用户明确点击同步/重试，不能由历史失败状态推断。
 // 自动生成、自动补账即使失败，也不能悄悄使用页面选中的写作模型。
 func chooseStoryMemoryExtractionModel(attempt int, baseModel, selectedModel string, manualRetry bool) string {
+	return chooseStoryMemoryExtractionModelWithFallback(attempt, baseModel, selectedModel, manualRetry, "")
+}
+
+func chooseStoryMemoryExtractionModelWithFallback(attempt int, baseModel, selectedModel string, manualRetry bool, fallbackModel string) string {
 	if manualRetry && attempt > 0 && strings.TrimSpace(selectedModel) != "" {
 		return strings.TrimSpace(selectedModel)
+	}
+	if attempt > 0 && strings.TrimSpace(fallbackModel) != "" {
+		return strings.TrimSpace(fallbackModel)
 	}
 	return strings.TrimSpace(baseModel)
 }
@@ -423,13 +421,33 @@ func selectLedgerRollTemplate(v1, v2 string) string {
 	return template
 }
 
-// renderNarrativeLedgerForOutline renders continuity snapshot for 5~10 chapter outline generation in volume.go
+// renderNarrativeLedgerForOutline renders a full, budget-bounded continuity
+// snapshot (active Facts, EndScenes, rolling summaries, crises/seeds, anchors,
+// and compacted history) for 5~10 chapter outline and volume planning.
 func renderNarrativeLedgerForOutline(db *gorm.DB, schema *store.SchemaInspector, novelID int64, batchStartGlobal int) string {
+	if db != nil && schema != nil && novelID > 0 && schema.TableExists("story_memory_archives") {
+		reader := &service.Services{DB: db, Schema: schema}
+		if rows, err := reader.StoryRecallArchives(novelID, batchStartGlobal); err == nil && len(rows) > 0 {
+			if archive, err := storyArchiveFromRows(rows); err == nil {
+				policy, policyErr := reader.LedgerPolicy(novelID)
+				if policyErr != nil {
+					policy = service.DefaultLedgerPolicy()
+				}
+				h := &CompatHandler{services: reader}
+				records, _ := h.ledgerRecordsForTask(novelID, batchStartGlobal, archive, policy)
+				summaries := recentStoryChapterSummaries(db, schema, novelID, batchStartGlobal, 5)
+				actualChapter := archive.SourceChapter
+				if actualChapter <= 0 {
+					actualChapter = rows[len(rows)-1].ChapterNumber
+				}
+				return renderStructuredLedgerForOutline(archive, records, summaries, actualChapter, policy.Budget("outline"))
+			}
+		}
+	}
 	ledger, actualChapter := loadNarrativeLedgerRow(db, schema, novelID, batchStartGlobal)
 	if ledger == nil {
 		return ""
 	}
-
 	return renderLedgerForOutline(projectNarrativeLedger(*ledger, batchStartGlobal, ""), actualChapter)
 }
 

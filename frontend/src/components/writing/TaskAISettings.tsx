@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Alert, message } from 'antd'
 import creditService, { type AIModel } from '@/services/creditService'
-import { getWritingStyleTemplates, type PromptTemplate } from '@/services/promptTemplateService'
+import { getUserCustomTemplates, getWritingStyleTemplates, type PromptTemplate } from '@/services/promptTemplateService'
 
 interface Props {
   category: string
@@ -11,6 +11,7 @@ interface Props {
   onTemplateChange: (value?: number) => void
   disabled?: boolean
   hideDescription?: boolean
+  hideModel?: boolean
 }
 
 const FALLBACK_MODELS: AIModel[] = [
@@ -84,7 +85,7 @@ function TaskDropdown<T extends string | number>({
   )
 }
 
-export default function TaskAISettings({ category, model, templateId, onModelChange, onTemplateChange, disabled, hideDescription }: Props) {
+export default function TaskAISettings({ category, model, templateId, onModelChange, onTemplateChange, disabled, hideDescription, hideModel }: Props) {
   const [models, setModels] = useState<AIModel[]>(FALLBACK_MODELS)
   const [templates, setTemplates] = useState<PromptTemplate[]>([])
   const [loading, setLoading] = useState(false)
@@ -95,23 +96,34 @@ export default function TaskAISettings({ category, model, templateId, onModelCha
 
     Promise.allSettled([
       creditService.getAvailableModels(),
-      getWritingStyleTemplates(category)
-    ]).then(([modelsResult, templatesResult]) => {
+      getWritingStyleTemplates(category),
+      getUserCustomTemplates(category)
+    ]).then(([modelsResult, templatesResult, customTemplatesResult]) => {
       if (!active) return
 
       if (modelsResult.status === 'fulfilled' && Array.isArray(modelsResult.value) && modelsResult.value.length > 0) {
         setModels(modelsResult.value.filter(item => item.available))
       }
 
-      if (templatesResult.status === 'fulfilled') {
-        const prompts = templatesResult.value
-        const list = Array.isArray(prompts)
-          ? prompts
-          : (Array.isArray((prompts as any)?.data) ? (prompts as any).data : [])
-        setTemplates(list)
+      const toList = (result: PromiseSettledResult<any>): PromptTemplate[] => {
+        if (result.status !== 'fulfilled') return []
+        const raw = result.value
+        if (Array.isArray(raw)) return raw
+        if (Array.isArray(raw?.data)) return raw.data
+        return []
       }
 
-      if (modelsResult.status === 'rejected' && templatesResult.status === 'rejected') {
+      const mergedMap = new Map<number, PromptTemplate>()
+      for (const item of [...toList(templatesResult), ...toList(customTemplatesResult)]) {
+        if (item?.id && !mergedMap.has(Number(item.id))) {
+          mergedMap.set(Number(item.id), item)
+        }
+      }
+      if (templatesResult.status === 'fulfilled' || customTemplatesResult.status === 'fulfilled') {
+        setTemplates(Array.from(mergedMap.values()))
+      }
+
+      if (modelsResult.status === 'rejected' && templatesResult.status === 'rejected' && customTemplatesResult.status === 'rejected') {
         message.error('加载模型和提示词失败，请检查网络或重新打开')
       }
     }).finally(() => {
@@ -130,22 +142,29 @@ export default function TaskAISettings({ category, model, templateId, onModelCha
   ]
 
   const templateOptions = [
-    { value: 0, label: defaultTemplate ? `后台默认 · ${defaultTemplate.name}` : '后台默认提示词' },
-    ...templates.map(item => ({ value: item.id, label: `${item.name}${item.isDefault ? ' · 默认' : ''}` }))
+    { value: 0, label: defaultTemplate?.name || '默认提示词' },
+    ...templates
+      .filter(item => item.id !== defaultTemplate?.id)
+      .map(item => ({
+        value: item.id,
+        label: item.type === 'custom' ? `[个人] ${item.name}` : item.name
+      }))
   ]
 
   return (
     <div className="task-ai-settings">
       <div className="task-ai-settings-grid">
-        <div className="task-ai-setting-item">
-          <span className="task-ai-setting-label">生成模型</span>
-          <TaskDropdown
-            value={model || ''}
-            options={modelOptions}
-            disabled={disabled}
-            onChange={value => onModelChange(value)}
-          />
-        </div>
+        {!hideModel && (
+          <div className="task-ai-setting-item">
+            <span className="task-ai-setting-label">生成模型</span>
+            <TaskDropdown
+              value={model || ''}
+              options={modelOptions}
+              disabled={disabled}
+              onChange={value => onModelChange(value)}
+            />
+          </div>
+        )}
         <div className="task-ai-setting-item">
           <span className="task-ai-setting-label">提示词模板</span>
           <TaskDropdown

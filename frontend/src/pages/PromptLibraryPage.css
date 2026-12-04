@@ -1,703 +1,891 @@
-/* ==========================================
-   提示词库页面
-   ========================================== */
+/* 个人提示词库 - 清爽白灰 + 紫罗兰微光（与全局磨砂布局及拆书页一致） */
 
 .prompt-library-page {
   width: 100%;
+  min-height: 100%;
+  color: #0f172a;
 }
 
 .prompt-library-container {
   width: 100%;
+  padding: 6px 0 44px;
 }
 
-/* ==========================================
-   页面头部
-   ========================================== */
-.prompt-page-header {
+/* ==================== 开放式页头（对齐拆书页尺寸与间距） ==================== */
+.prompt-workshop-header {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 18px;
+  margin-bottom: 24px;
+}
+
+.prompt-header-top {
+  display: flex;
   align-items: flex-start;
-  margin-bottom: 32px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
 }
 
-.prompt-header-left h1 {
-  font-size: 32px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0 0 8px 0;
-  letter-spacing: -0.025em;
-}
-
-.prompt-header-left p {
-  font-size: 15px;
-  color: #64748b;
-  margin: 0;
-}
-
-.prompt-create-btn {
-  height: 44px !important;
-  padding: 0 24px !important;
-  font-size: 15px !important;
-  font-weight: 600 !important;
-  border-radius: 12px !important;
-  background: #0f172a !important;
-  border: none !important;
-  transition: all 0.2s ease !important;
-}
-
-.prompt-create-btn:hover {
-  background: #1e293b !important;
-  transform: translateY(-1px) !important;
-}
-
-/* ==========================================
-   Tab 切换
-   ========================================== */
-.prompt-tab-section {
-  margin-bottom: 32px;
-  border-bottom: 1px solid #e2e8f0;
-}
-
-.prompt-tab-bar {
+.prompt-header-left {
   display: flex;
-  gap: 32px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
 }
 
-.prompt-tab-item {
+.prompt-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 0;
-  font-size: 15px;
+  gap: 12px;
+}
+
+.prompt-title-icon-wrap {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
+  box-shadow: 0 6px 16px rgba(109, 40, 217, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.prompt-title-svg {
+  width: 21px;
+  height: 21px;
+}
+
+.prompt-workshop-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  line-height: 1.2;
+}
+
+.prompt-total-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.08);
+  border: 1px solid rgba(139, 92, 246, 0.16);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #6d28d9;
+  font-variant-numeric: tabular-nums;
+}
+
+.prompt-subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: #64748b;
+  line-height: 1.6;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.prompt-subtitle-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+  padding-left: 12px;
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+/* 新建主按钮：紫罗兰主题渐变（非普通蓝色，亦非黑墨色） */
+.prompt-create-btn.ant-btn-primary {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-weight: 600;
+  font-size: 14px;
+  background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%) !important;
+  border: none !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 20px rgba(109, 40, 217, 0.22);
+  flex-shrink: 0;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.prompt-create-btn.ant-btn-primary:hover,
+.prompt-create-btn.ant-btn-primary:focus {
+  background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%) !important;
+  color: #ffffff !important;
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px rgba(109, 40, 217, 0.3);
+}
+
+/* ==================== 筛选与搜索栏 ==================== */
+.prompt-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.prompt-stage-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  background: rgba(248, 250, 252, 0.92);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+}
+
+.prompt-stage-pill {
+  border: none;
+  background: transparent;
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-size: 13px;
   font-weight: 500;
   color: #64748b;
   cursor: pointer;
-  border: none;
-  background: transparent;
-  position: relative;
-  transition: color 0.2s;
-}
-
-.prompt-tab-item:hover {
-  color: #0f172a;
-}
-
-.prompt-tab-item.active {
-  color: #0f172a;
-  font-weight: 600;
-}
-
-.prompt-tab-item.active::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: #0f172a;
-  border-radius: 2px 2px 0 0;
-}
-
-.prompt-tab-item .anticon {
-  font-size: 16px;
-}
-
-/* ==========================================
-   卡片网格
-   ========================================== */
-.prompt-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 24px;
-}
-
-/* ==========================================
-   模板卡片
-   ========================================== */
-.prompt-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 16px;
-  padding: 24px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  display: flex;
-  flex-direction: column;
-  min-height: 200px;
-}
-
-.prompt-card:hover {
-  border-color: #cbd5e1;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
-}
-
-.prompt-card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 16px;
-}
-
-.prompt-card-meta {
-  flex: 1;
-}
-
-.prompt-card-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 12px;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.prompt-card-badge.official {
-  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
-  color: #92400e;
-}
-
-.prompt-card-badge.custom {
-  background: linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 100%);
-  color: #4338ca;
-}
-
-.prompt-card-title {
-  font-size: 18px;
-  font-weight: 700;
+.prompt-stage-pill:hover {
   color: #0f172a;
-  line-height: 1.4;
-  margin: 0;
+  background: rgba(255, 255, 255, 0.72);
 }
 
-.prompt-card-favorite {
-  width: 40px;
-  height: 40px;
+.prompt-stage-pill.active {
+  background: #ffffff;
+  color: #6d28d9;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(139, 92, 246, 0.14);
+}
+
+.prompt-pill-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.prompt-pill-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  min-width: 18px;
+  height: 17px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(148, 163, 184, 0.16);
+  color: #64748b;
+}
+
+.prompt-stage-pill.active .prompt-pill-count {
+  background: #f3e8ff;
+  color: #6d28d9;
+}
+
+.prompt-search-input.ant-input-affix-wrapper {
+  width: 280px;
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.02);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.prompt-search-input.ant-input-affix-wrapper:hover {
+  border-color: #cbd5e1;
+}
+
+.prompt-search-input.ant-input-affix-wrapper-focused {
+  border-color: #8b5cf6;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12);
+}
+
+.prompt-search-icon {
+  color: #94a3b8;
+  font-size: 13.5px;
+}
+
+/* ==================== 5大环节清透色系 ==================== */
+.prompt-pill-dot.tone-violet,
+.prompt-stage-tag.tone-violet .prompt-stage-dot {
+  background: #7c3aed;
+}
+.prompt-pill-dot.tone-teal,
+.prompt-stage-tag.tone-teal .prompt-stage-dot {
+  background: #0d9488;
+}
+.prompt-pill-dot.tone-amber,
+.prompt-stage-tag.tone-amber .prompt-stage-dot {
+  background: #d97706;
+}
+.prompt-pill-dot.tone-slate,
+.prompt-stage-tag.tone-slate .prompt-stage-dot {
+  background: #475569;
+}
+.prompt-pill-dot.tone-emerald,
+.prompt-stage-tag.tone-emerald .prompt-stage-dot {
+  background: #059669;
+}
+
+.prompt-stage-tag.tone-violet,
+.prompt-detail-badge.tone-violet {
+  background: rgba(124, 58, 237, 0.08);
+  color: #6d28d9;
+}
+
+.prompt-stage-tag.tone-teal,
+.prompt-detail-badge.tone-teal {
+  background: rgba(13, 148, 136, 0.09);
+  color: #0f766e;
+}
+
+.prompt-stage-tag.tone-amber,
+.prompt-detail-badge.tone-amber {
+  background: rgba(217, 119, 6, 0.09);
+  color: #b45309;
+}
+
+.prompt-stage-tag.tone-slate,
+.prompt-detail-badge.tone-slate {
+  background: rgba(71, 85, 105, 0.09);
+  color: #334155;
+}
+
+.prompt-stage-tag.tone-emerald,
+.prompt-detail-badge.tone-emerald {
+  background: rgba(5, 150, 105, 0.09);
+  color: #047857;
+}
+
+/* ==================== 加载与空状态 ==================== */
+.prompt-loading-box {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 280px;
+}
+
+.prompt-empty-box {
+  border-radius: 20px;
+  border: 1px dashed #cbd5e1;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 56px 24px 48px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.prompt-empty-visual {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  color: #7c3aed;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: transparent;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  flex-shrink: 0;
-  margin-left: 12px;
+  margin-bottom: 6px;
+  box-shadow: 0 8px 20px rgba(109, 40, 217, 0.1);
 }
 
-.prompt-card-favorite:hover {
-  background: #fef3c7;
+.prompt-empty-svg {
+  width: 30px;
+  height: 30px;
 }
 
-.prompt-card-favorite .anticon {
+.prompt-empty-box h3 {
+  margin: 0;
   font-size: 18px;
-  color: #cbd5e1;
-  transition: color 0.2s;
+  font-weight: 700;
+  color: #0f172a;
 }
 
-.prompt-card-favorite:hover .anticon,
-.prompt-card-favorite .anticon.active {
-  color: #f59e0b;
+.prompt-empty-box p {
+  margin: 0 0 12px;
+  max-width: 440px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #64748b;
+}
+
+.prompt-empty-stage-picks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.prompt-empty-stage-btn {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, background-color 0.16s ease;
+}
+
+.prompt-empty-stage-btn:hover {
+  transform: translateY(-1px);
+  border-color: #a78bfa;
+  color: #6d28d9;
+  background: #faf5ff;
+}
+
+/* ==================== 提示词卡片网格（铺满可用宽度） ==================== */
+.prompt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 18px;
+}
+
+.prompt-card-note {
+  position: relative;
+  border-radius: 16px;
+  padding: 20px 22px 18px;
+  background: #ffffff;
+  border: 1px solid rgba(226, 232, 240, 0.92);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.prompt-card-note:hover {
+  transform: translateY(-3px);
+  border-color: rgba(139, 92, 246, 0.36);
+  box-shadow: 0 16px 34px rgba(109, 40, 217, 0.09);
+}
+
+.prompt-note-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-stage-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prompt-stage-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.prompt-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.prompt-stage-tag-icon {
+  display: inline-flex;
+  font-size: 12px;
+}
+
+.prompt-stage-hint {
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prompt-card-icon-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.62;
+  transition: opacity 0.16s ease;
+}
+
+.prompt-card-note:hover .prompt-card-icon-actions {
+  opacity: 1;
+}
+
+.prompt-card-icon-actions .ant-btn {
+  width: 28px;
+  height: 28px;
+  color: #64748b;
+  border-radius: 8px;
+}
+
+.prompt-card-icon-actions .ant-btn:hover {
+  color: #6d28d9;
+  background: #f5f3ff;
+}
+
+.prompt-card-icon-actions .ant-btn-dangerous:hover {
+  color: #dc2626 !important;
+  background: #fef2f2 !important;
+}
+
+.prompt-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.prompt-card-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .prompt-card-description {
-  font-size: 14px;
-  color: #64748b;
-  line-height: 1.7;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #475569;
+  min-height: 44px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
-  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  flex: 1;
-  margin-bottom: 20px;
+}
+
+.prompt-card-description.is-muted {
+  color: #94a3b8;
+  font-size: 13px;
 }
 
 .prompt-card-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 16px;
-  border-top: 1px solid #f1f5f9;
-  margin-top: auto;
-}
-
-.prompt-use-btn {
-  height: 38px !important;
-  padding: 0 20px !important;
-  font-size: 14px !important;
-  font-weight: 600 !important;
-  border-radius: 10px !important;
-  background: #0f172a !important;
-  border: none !important;
-  transition: all 0.2s ease !important;
-}
-
-.prompt-use-btn:hover {
-  background: #1e293b !important;
-}
-
-.prompt-delete-btn {
-  color: #94a3b8 !important;
-  font-size: 14px !important;
-  padding: 0 !important;
-  height: auto !important;
-}
-
-.prompt-delete-btn:hover {
-  color: #ef4444 !important;
-}
-
-/* ==========================================
-   创建新模板卡片
-   ========================================== */
-.create-prompt-card {
-  background: #f8fafc;
-  border: 2px dashed #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 200px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.create-prompt-card:hover {
-  border-color: #cbd5e1;
-  background: #f1f5f9;
-}
-
-.create-prompt-card .anticon {
-  font-size: 32px;
-  color: #94a3b8;
-  margin-bottom: 12px;
-  transition: color 0.2s;
-}
-
-.create-prompt-card:hover .anticon {
-  color: #64748b;
-}
-
-.create-prompt-card span {
-  font-size: 15px;
-  font-weight: 600;
-  color: #64748b;
-}
-
-/* ==========================================
-   空状态
-   ========================================== */
-.prompt-empty-state {
-  text-align: center;
-  padding: 80px 40px;
-}
-
-.prompt-empty-icon {
-  width: 80px;
-  height: 80px;
-  margin: 0 auto 24px;
-  background: #f1f5f9;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 36px;
-}
-
-.prompt-empty-state h3 {
-  font-size: 20px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0 0 8px;
-}
-
-.prompt-empty-state p {
-  font-size: 15px;
-  color: #64748b;
-  margin: 0 0 28px;
-}
-
-/* ==========================================
-   自定义分类选择器
-   ========================================== */
-.category-selector-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  width: 100%;
-}
-
-.category-option-card {
-  position: relative;
-  display: flex;
-  align-items: center;
   gap: 10px;
-  padding: 12px;
-  background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  height: 100%;
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
 }
 
-.category-option-card:hover {
-  border-color: #cbd5e1;
-  background: #f8fafc;
-}
-
-.category-option-card.active {
-  border-color: #0f172a;
-  background: #f1f5f9;
-  box-shadow: 0 0 0 1px #0f172a;
-}
-
-.category-option-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: #f1f5f9;
-  display: flex;
+.prompt-card-date {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  flex-shrink: 0;
-}
-
-.category-option-card.active .category-option-icon {
-  background: #fff;
-}
-
-.category-option-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.category-option-label {
-  font-size: 14px;
-  font-weight: 600;
-  color: #0f172a;
-  line-height: 1.2;
-  margin-bottom: 2px;
-}
-
-.category-option-desc {
+  gap: 6px;
   font-size: 12px;
-  color: #64748b;
-  line-height: 1.2;
+  color: #94a3b8;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.category-option-check {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 20px;
-  height: 20px;
-  background: #0f172a;
-  color: #fff;
-  border-radius: 50%;
-  display: flex;
+.prompt-card-usage {
+  color: #7c3aed;
+  font-weight: 500;
+}
+
+.prompt-card-actions {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  border: 2px solid #fff;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-@media (max-width: 640px) {
-  .category-selector-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-.prompt-loading {
-  display: flex;
-  justify-content: center;
+.prompt-link-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  display: inline-flex;
   align-items: center;
-  padding: 100px 20px;
+  gap: 4px;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-/* Reference workspace treatment */
-.prompt-library-page,
-.prompt-library-container { min-height: 0; }
-.prompt-page-header { margin-bottom: 30px; }
-.prompt-header-left h1 { color: #1e293b; font-size: 32px; font-weight: 800; letter-spacing: 0; }
-.prompt-create-btn { height: 44px !important; border-radius: 22px !important; background: linear-gradient(135deg, #6366f1, #4f46e5) !important; box-shadow: 0 8px 18px rgba(79, 70, 229, 0.22) !important; }
-.prompt-create-btn:hover { background: linear-gradient(135deg, #5b5ee9, #4338ca) !important; box-shadow: 0 12px 22px rgba(79, 70, 229, 0.3) !important; }
-.prompt-tab-section { margin-bottom: 28px; border-bottom-color: #e8eaf4; }
-.prompt-tab-item.active, .prompt-tab-item:hover { color: #4f46e5; }
-.prompt-tab-item.active::after { background: #5b54df; }
-.prompt-grid { gap: 18px; }
-.prompt-card { min-height: 210px; border-color: rgba(222, 227, 242, 0.9); border-radius: 18px; background: rgba(255, 255, 255, 0.88); box-shadow: 0 8px 22px rgba(30, 41, 59, 0.06); }
-.prompt-card:hover { border-color: rgba(99, 102, 241, 0.35); box-shadow: 0 18px 34px rgba(55, 65, 110, 0.12); transform: translateY(-3px); }
-.prompt-card-title { color: #20283a; }
-.prompt-card-description { color: #778196; }
-.prompt-use-btn { border-radius: 19px !important; background: #4f46e5 !important; }
-.prompt-use-btn:hover { background: #4338ca !important; }
-.create-prompt-card { border-color: #c7c9ef; border-radius: 18px; background: rgba(248, 248, 255, 0.68); }
+.prompt-link-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
 
-/* ==========================================
-   弹窗样式
-   ========================================== */
+.prompt-link-btn.primary {
+  background: #f5f3ff;
+  border: 1px solid rgba(139, 92, 246, 0.18);
+  color: #6d28d9;
+  font-weight: 600;
+  padding: 5px 12px;
+}
+
+.prompt-link-btn.primary:hover {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #ffffff;
+}
+
+.prompt-arrow-svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.16s ease;
+}
+
+.prompt-link-btn.primary:hover .prompt-arrow-svg {
+  transform: translateX(2px);
+}
+
+/* ==================== 弹窗样式 ==================== */
 .prompt-modal .ant-modal-content {
-  border-radius: 16px;
-  padding: 0;
+  border-radius: 18px;
+  padding: 24px 26px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.14);
 }
 
 .prompt-modal .ant-modal-header {
-  padding: 24px 24px 0;
-  border-bottom: none;
+  margin-bottom: 18px;
 }
 
 .prompt-modal .ant-modal-title {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.prompt-modal .ant-modal-body {
-  padding: 20px 24px;
-}
-
-.prompt-modal .ant-modal-footer {
-  padding: 0 24px 24px;
-  border-top: none;
-}
-
 .prompt-modal .ant-form-item-label > label {
-  font-size: 14px;
   font-weight: 600;
-  color: #0f172a;
+  color: #1e293b;
+  font-size: 13.5px;
 }
 
-.prompt-modal .ant-input {
-  border-radius: 10px !important;
-  border: 1px solid #e2e8f0 !important;
-  height: 44px !important;
-  font-size: 15px !important;
-}
-
-.prompt-modal .ant-select {
-  width: 100%;
-}
-
-.prompt-modal .ant-select .ant-select-selector {
-  border-radius: 10px !important;
-  border: 1px solid #e2e8f0 !important;
-  height: 44px !important;
-  font-size: 15px !important;
-  padding: 0 11px !important;
-}
-
-.prompt-modal .ant-select .ant-select-selection-item,
-.prompt-modal .ant-select .ant-select-selection-placeholder {
-  line-height: 42px !important;
+.prompt-modal .ant-input,
+.prompt-modal .ant-input-textarea .ant-input {
+  border-radius: 10px;
+  border-color: #e2e8f0;
 }
 
 .prompt-modal .ant-input:hover,
-.prompt-modal .ant-select:not(.ant-select-disabled):hover .ant-select-selector {
-  border-color: #cbd5e1 !important;
+.prompt-modal .ant-input-textarea .ant-input:hover {
+  border-color: #cbd5e1;
 }
 
 .prompt-modal .ant-input:focus,
-.prompt-modal .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
-  border-color: #0f172a !important;
-  box-shadow: none !important;
-}
-
-.prompt-modal textarea.ant-input {
-  height: auto !important;
-  padding: 14px 16px !important;
-  border-radius: 12px !important;
-  line-height: 1.6 !important;
+.prompt-modal .ant-input-focused,
+.prompt-modal .ant-input-textarea-affix-wrapper-focused {
+  border-color: #8b5cf6 !important;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12) !important;
 }
 
 .prompt-modal .ant-btn-primary {
-  background: #0f172a !important;
+  background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%) !important;
   border: none !important;
-  border-radius: 10px !important;
-  height: 44px !important;
-  font-weight: 600 !important;
+  color: #ffffff !important;
+  border-radius: 10px;
+  font-weight: 600;
 }
 
 .prompt-modal .ant-btn-primary:hover {
-  background: #1e293b !important;
+  background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%) !important;
 }
 
-.prompt-modal .ant-btn-default {
-  border-radius: 10px !important;
-  height: 44px !important;
-  font-weight: 500 !important;
+/* 弹窗内环节选择器 */
+.stage-selector-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
 }
 
-/* ==========================================
-   详情弹窗
-   ========================================== */
+.stage-selector-item {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 12px;
+  padding: 10px 10px 9px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.stage-selector-item:hover {
+  border-color: #c4b5fd;
+  background: #ffffff;
+}
+
+.stage-selector-item.selected {
+  border-color: #7c3aed;
+  background: #f5f3ff;
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.12);
+}
+
+.stage-selector-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #0f172a;
+}
+
+.stage-selector-icon {
+  font-size: 12.5px;
+  color: #7c3aed;
+}
+
+.stage-selector-hint {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+/* 详情弹窗 */
 .prompt-detail-card {
-  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.prompt-detail-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .prompt-detail-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
-  border-radius: 20px;
-  font-size: 13px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
   font-weight: 600;
-  margin-bottom: 16px;
 }
 
-.prompt-detail-badge.official {
-  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
-  color: #92400e;
-}
-
-.prompt-detail-badge.custom {
-  background: linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 100%);
-  color: #4338ca;
+.prompt-detail-date {
+  font-size: 12px;
+  color: #94a3b8;
 }
 
 .prompt-detail-title {
-  font-size: 24px;
+  margin: 0;
+  font-size: 20px;
   font-weight: 700;
   color: #0f172a;
-  margin-bottom: 24px;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .prompt-detail-section {
-  margin-bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .prompt-detail-section-title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: #64748b;
-  margin-bottom: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .prompt-detail-description {
-  font-size: 15px;
+  font-size: 13.5px;
+  line-height: 1.65;
   color: #334155;
-  line-height: 1.7;
-  padding: 16px;
   background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+
+.prompt-detail-content-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
   border-radius: 12px;
+  padding: 14px 16px;
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: #0f172a;
 }
 
 .prompt-detail-tip {
-  display: flex;
-  gap: 12px;
-  padding: 16px;
-  background: #fffbeb;
   border-radius: 12px;
-  margin-top: 20px;
-}
-
-.prompt-detail-tip-icon {
-  font-size: 18px;
-  line-height: 1;
-}
-
-.prompt-detail-tip-content {
-  flex: 1;
+  background: #f5f3ff;
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  padding: 11px 14px;
 }
 
 .prompt-detail-tip-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #92400e;
-  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #6d28d9;
+  margin-bottom: 3px;
 }
 
 .prompt-detail-tip-text {
   font-size: 13px;
-  color: #a16207;
-  line-height: 1.6;
+  line-height: 1.55;
+  color: #475569;
 }
 
-/* ==========================================
-   选择书籍弹窗
-   ========================================== */
+.prompt-view-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prompt-view-footer .ant-btn {
+  border-radius: 9px;
+}
+
+/* 选择作品弹窗 */
+.prompt-apply-hint {
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: #f5f3ff;
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  font-size: 13px;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.novel-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 .novel-select-card {
-  padding: 16px;
-  border-radius: 12px;
   border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
   cursor: pointer;
-  transition: all 0.2s ease;
-  margin-bottom: 12px;
-  background: #fff;
+  background: #ffffff;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .novel-select-card:hover {
-  border-color: #0f172a;
+  border-color: #c4b5fd;
+  background: #faf5ff;
 }
 
 .novel-select-card.selected {
-  border-color: #0f172a;
-  background: #f8fafc;
+  border-color: #7c3aed;
+  background: #f5f3ff;
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.12);
+}
+
+.novel-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .novel-select-card-title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 14.5px;
+  font-weight: 650;
   color: #0f172a;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .novel-select-card-meta {
-  font-size: 14px;
+  font-size: 12.5px;
   color: #64748b;
 }
 
 .novel-select-check {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: #0f172a;
-  color: #fff;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #7c3aed;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
-/* ==========================================
-   响应式
-   ========================================== */
-@media (max-width: 768px) {
-  .prompt-page-header {
+/* ==================== 响应式断点 ==================== */
+@media (max-width: 760px) {
+  .prompt-header-top {
     flex-direction: column;
-    gap: 16px;
+    align-items: stretch;
   }
 
-  .prompt-header-left h1 {
-    font-size: 26px;
+  .prompt-subtitle-stats {
+    padding-left: 0;
+    border-left: none;
   }
 
-  .prompt-create-btn {
+  .prompt-search-input.ant-input-affix-wrapper {
     width: 100%;
-  }
-
-  .prompt-tab-bar {
-    gap: 24px;
-  }
-
-  .prompt-tab-item {
-    font-size: 14px;
   }
 
   .prompt-grid {
     grid-template-columns: 1fr;
   }
 
-  .prompt-card {
-    padding: 20px;
+  .stage-selector-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

@@ -1399,7 +1399,7 @@ const UserList = () => {
             {/* Hero Header */}
             <div
               style={{
-                background: 'linear-gradient(135deg, rgba(78, 167, 255, 0.12) 0%, rgba(112, 112, 255, 0.06) 100%)',
+                background: 'var(--bg-subtle)',
                 border: '1px solid rgba(78, 167, 255, 0.2)',
                 borderRadius: 16,
                 padding: '20px 24px',
@@ -1414,7 +1414,7 @@ const UserList = () => {
                     width: 54,
                     height: 54,
                     borderRadius: 27,
-                    background: 'linear-gradient(135deg, #4ea7ff 0%, #7070ff 100%)',
+                    background: 'var(--primary)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',

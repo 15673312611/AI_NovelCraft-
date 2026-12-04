@@ -1,46 +1,837 @@
+/* ==========================================================
+   妙笔写作 · 邀请好友页面 (Clean & Modern)
+   ========================================================== */
+
 .invite-page {
-  padding: 24px;
-  max-width: 1200px;
+  padding: 24px 32px 48px;
+  max-width: 1240px;
   margin: 0 auto;
 }
 
-.invite-page .page-header {
-  margin-bottom: 20px;
+.modern-layout:has(.invite-page) {
+  overflow-x: clip;
 }
 
-.invite-page .page-header h2 {
-  margin-bottom: 4px !important;
-}
-
-.invite-loading {
+.invite-loading,
+.invite-disabled-card {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 320px;
+  min-height: 360px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 20px;
+}
+
+.invite-container {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ==========================================================
+   1. 简洁顶部标题栏 + 两个核心奖励卡片
+   ========================================================== */
+.invite-header {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.invite-header__main {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.invite-header__title {
+  font-size: 24px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 4px;
+  letter-spacing: -0.02em;
+}
+
+.invite-header__subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.invite-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  flex-shrink: 0;
+}
+
+.invite-refresh-btn:hover:not(:disabled) {
+  color: #4f46e5;
+  border-color: #c7d2fe;
+  background: #f8fafc;
+}
+
+.invite-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 顶部两个简洁权益卡 */
+.invite-benefits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.invite-benefit-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 24px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+}
+
+.invite-benefit-card__icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.invite-benefit-card__icon--indigo {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
+.invite-benefit-card__icon--amber {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+.invite-benefit-card__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.invite-benefit-card__label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+
+.invite-benefit-card__value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.invite-benefit-card__number {
+  font-size: 26px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.invite-benefit-card__number--amber {
+  color: #d97706;
+}
+
+.invite-benefit-card__unit {
+  font-size: 14px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.invite-benefit-card__desc {
+  font-size: 12.5px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.invite-benefit-card__desc strong {
+  color: #334155;
+  font-weight: 600;
+}
+
+/* ==========================================================
+   2. 通用面板卡片样式
+   ========================================================== */
+.invite-panel {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 24px 26px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+}
+
+.invite-panel__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.invite-panel__title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.invite-panel__icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  flex-shrink: 0;
+}
+
+.invite-panel__icon--indigo {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
+.invite-panel__icon--amber {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+.invite-panel__icon--blue {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.invite-panel__icon--purple {
+  background: #f5f3ff;
+  color: #7c3aed;
+}
+
+.invite-panel__title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 2px;
+}
+
+.invite-panel__subtitle {
+  font-size: 12.5px;
+  color: #64748b;
+  margin: 0;
+}
+
+/* ==========================================================
+   3. 核心操作工作台 + 累计收益看板
+   ========================================================== */
+.invite-workbench-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 20px;
+  align-items: stretch;
+}
+
+.invite-share-panel,
+.invite-stats-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.invite-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+/* 邀请码票券 */
+.invite-code-ticket {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+}
+
+.invite-code-ticket__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.invite-code-ticket__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.invite-code-ticket__code {
+  font-family: 'Plus Jakarta Sans', 'JetBrains Mono', monospace;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 4px;
+  color: #4f46e5;
+  line-height: 1.2;
+}
+
+/* 邀请链接框 */
+.invite-link-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-link-box__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #475569;
+}
+
+.invite-link-box__control {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
 }
 
 .invite-link-text {
-  background: #f5f5f7;
-  border: 1px solid #e5e5ea;
-  border-radius: 6px 0 0 6px;
-  padding: 6px 12px;
-  line-height: 22px;
-  color: #555;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 13.5px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: all;
 }
 
+/* 按钮样式 */
+.invite-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 18px;
+  min-height: 40px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.invite-action-btn--primary {
+  border: none;
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.invite-action-btn--primary:hover {
+  background: #4338ca;
+}
+
+.invite-action-btn--ghost {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+}
+
+.invite-action-btn--ghost:hover {
+  color: #4f46e5;
+  border-color: #c7d2fe;
+  background: #f8fafc;
+}
+
+.invite-action-btn.is-copied {
+  background: #10b981;
+  color: #ffffff;
+  border-color: transparent;
+}
+
+/* 三步流程引导 */
+.invite-steps {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+}
+
+.invite-step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.invite-step-item__num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.invite-step-item__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+  line-height: 1.3;
+}
+
+.invite-step-item__desc {
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 1px;
+}
+
+.invite-step-divider {
+  flex: 1;
+  max-width: 32px;
+  height: 1px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+/* 右侧：统计指标面板 */
+.invite-primary-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.invite-metric-hero {
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid #f1f5f9;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.invite-metric-hero__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.invite-metric-hero__label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.invite-metric-hero__icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+
+.invite-metric-hero--friends .invite-metric-hero__icon {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
+.invite-metric-hero--earned .invite-metric-hero__icon {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+.invite-metric-hero__value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.invite-metric-hero__num {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: #0f172a;
+}
+
+.invite-metric-hero--earned .invite-metric-hero__num {
+  color: #d97706;
+}
+
+.invite-metric-hero__unit {
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+/* 细分三项数据 */
+.invite-secondary-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+}
+
+.invite-sub-metric {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.invite-sub-metric:not(:last-child) {
+  border-bottom: 1px dashed #e2e8f0;
+  padding-bottom: 8px;
+}
+
+.invite-sub-metric__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.invite-sub-metric__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.invite-sub-metric__dot--indigo {
+  background: #6366f1;
+}
+
+.invite-sub-metric__dot--violet {
+  background: #8b5cf6;
+}
+
+.invite-sub-metric__dot--emerald {
+  background: #10b981;
+}
+
+.invite-sub-metric__val {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.invite-sub-metric__val span {
+  font-size: 12px;
+  font-weight: 400;
+  color: #64748b;
+}
+
+.invite-sub-metric__val--highlight {
+  color: #059669;
+}
+
+/* ==========================================================
+   4. 底部区域：邀请记录 + 奖励规则
+   ========================================================== */
+.invite-bottom-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+/* 现代化表格 */
+.invite-table-wrapper {
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid #f1f5f9;
+}
+
+.invite-modern-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 600px;
+  text-align: left;
+}
+
+.invite-modern-table thead tr {
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.invite-modern-table th {
+  padding: 12px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.invite-modern-table tbody tr {
+  border-bottom: 1px solid #f1f5f9;
+  transition: background-color 0.16s ease;
+}
+
+.invite-modern-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+.invite-modern-table tbody tr:hover {
+  background: #f8fafc;
+}
+
+.invite-modern-table td {
+  padding: 13px 16px;
+  font-size: 13.5px;
+  color: #1e293b;
+  vertical-align: middle;
+}
+
+.invitee-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.invitee-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.invitee-name {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.invite-time-cell {
+  color: #64748b !important;
+  font-size: 13px !important;
+  white-space: nowrap;
+}
+
+.invite-reward-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.invite-reward-badge--register {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.invite-reward-badge--rebate {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
+.invite-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.invite-status-pill--active {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.invite-status-pill--blocked {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.invite-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.invite-records-loading,
+.invite-records-empty {
+  padding: 40px 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.invite-empty-text p {
+  font-size: 14px;
+  font-weight: 600;
+  color: #334155;
+  margin: 0 0 4px;
+}
+
+.invite-empty-text span {
+  font-size: 12.5px;
+  color: #94a3b8;
+}
+
+.invite-pagination {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 奖励规则列表 */
 .invite-rules-list {
   margin: 0;
-  padding-left: 18px;
-  color: #555;
-  line-height: 2;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .invite-rules-list li {
-  list-style: disc;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #475569;
+}
+
+.invite-rule-bullet {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #6366f1;
+  margin-top: 8px;
+  flex-shrink: 0;
+}
+
+.invite-rules-list strong {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.invite-rule-highlight {
+  color: #059669 !important;
+}
+
+/* ==========================================================
+   5. 响应式适配
+   ========================================================== */
+@media (max-width: 1080px) {
+  .invite-workbench-grid,
+  .invite-bottom-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 768px) {
   .invite-page {
-    padding: 16px;
+    padding: 16px 14px 36px;
+  }
+
+  .invite-header__main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .invite-benefits {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .invite-panel {
+    padding: 20px 18px;
+  }
+
+  .invite-code-ticket {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .invite-code-ticket .invite-action-btn {
+    width: 100%;
+  }
+
+  .invite-link-box__control {
+    flex-direction: column;
+  }
+
+  .invite-steps {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .invite-step-divider {
+    display: none;
+  }
+
+  .invite-primary-metrics {
+    grid-template-columns: 1fr;
   }
 }

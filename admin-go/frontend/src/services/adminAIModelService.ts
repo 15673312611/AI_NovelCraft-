@@ -68,6 +68,7 @@ export interface AIModelFailureLog {
 }
 
 export interface AIModelHealthOverview {
+  errorsOnly: boolean
   windowHours: number
   bucketMinutes: number
   buckets: string[]

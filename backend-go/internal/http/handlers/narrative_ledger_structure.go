@@ -120,32 +120,35 @@ func applyLedgerEntities(ledger *NarrativeLedger, entities []LedgerEntity) error
 	normalizeLedgerEntities(ledger)
 	for _, entity := range entities {
 		if strings.TrimSpace(entity.Name) == "" {
-			return fmt.Errorf("entity name missing")
+			continue
 		}
 		name := ledgerEntityName(*ledger, entity.Name)
 		if entity.ID != "" {
-			found := false
 			for _, prior := range ledger.Entities {
 				if prior.ID == entity.ID {
 					name = prior.Name
-					found = true
 					break
 				}
 			}
-			if !found {
-				return fmt.Errorf("unknown entity ID; new entities omit id")
-			}
 		}
 		prior := ledger.Entities[name]
+		conflict := false
 		for other, existing := range ledger.Entities {
 			if other == name {
 				continue
 			}
 			for _, alias := range ledgerStrings([]string{entity.Name}, entity.Aliases) {
 				if alias == existing.Name || containsLedgerString(existing.Aliases, alias) {
-					return fmt.Errorf("ambiguous entity alias %s", alias)
+					conflict = true
+					break
 				}
 			}
+			if conflict {
+				break
+			}
+		}
+		if conflict {
+			continue
 		}
 		prior.Name = name
 		if prior.ID == "" {
@@ -174,21 +177,24 @@ func validateLedgerFactAnnotations(fact StoryFact) error {
 
 func validateLedgerEndScenes(ledger NarrativeLedger, scenes []LedgerEndScene, chapter int) ([]LedgerEndScene, error) {
 	seen := map[string]bool{}
-	for i := range scenes {
-		if scenes[i].ID == "" || seen[scenes[i].ID] {
-			return nil, fmt.Errorf("endScenes require distinct IDs")
+	cleaned := make([]LedgerEndScene, 0, len(scenes))
+	for i, scene := range scenes {
+		scene.ID = strings.TrimSpace(scene.ID)
+		if scene.ID == "" || seen[scene.ID] {
+			scene.ID = fmt.Sprintf("scene_%d_%d", chapter, i+1)
 		}
-		seen[scenes[i].ID] = true
-		scenes[i].SourceChapter = chapter
-		for j, entity := range scenes[i].PresentEntities {
-			name := ledgerEntityName(ledger, entity)
-			if _, ok := ledger.Entities[name]; !ok {
-				return nil, fmt.Errorf("unknown endScene entity %s", entity)
+		seen[scene.ID] = true
+		scene.SourceChapter = chapter
+		present := make([]string, 0, len(scene.PresentEntities))
+		for _, entity := range scene.PresentEntities {
+			if name := ledgerEntityName(ledger, entity); name != "" {
+				present = append(present, name)
 			}
-			scenes[i].PresentEntities[j] = name
 		}
+		scene.PresentEntities = ledgerStrings(present)
+		cleaned = append(cleaned, scene)
 	}
-	return scenes, nil
+	return cleaned, nil
 }
 
 func ledgerFactRevision(fact StoryFact) string {
@@ -258,4 +264,309 @@ func buildLedgerKeyIndex(archive NarrativeLedger) LedgerKeyIndex {
 	}
 	sort.Slice(index.Entries, func(i, j int) bool { return index.Entries[i].ID < index.Entries[j].ID })
 	return index
+}
+
+// buildLedgerExtractionIndex constructs a compact, active-first key index for
+// single-chapter extraction. Active states/constraints are always included;
+// cold/resolved/old episodic records are included only when mentioned in the
+// chapter prose. Every real hash ID is aliased to a short human/LLM-friendly
+// reference code (C1, E1, F1, R1, S1, A1, M1) to cut tokens and eliminate ID
+// copy errors; shortToReal maps them back before reduction.
+func buildLedgerExtractionIndex(archive NarrativeLedger, content string, compaction *ledgerCompactionView) (LedgerKeyIndex, map[string]string) {
+	ledger := normalizeLedger(archive)
+	_ = canonicalizeLedgerFacts(&ledger)
+	normalizeLedgerEntities(&ledger)
+
+	policy := service.DefaultLedgerPolicy()
+	rawRecords := ledgerReadRecords(ledger, policy)
+	rawRevisions := make(map[string]string, len(rawRecords))
+	for _, r := range rawRecords {
+		rawRevisions[r.ID] = r.revision()
+	}
+
+	supersededHidden := map[string]bool{}
+	retiredIDs := map[string]bool{}
+	compactedIndexVal := map[string]string{}
+	if compaction != nil {
+		for _, ann := range compaction.Annotations {
+			if compaction.SourceRevisions[ann.ID] != "" && compaction.SourceRevisions[ann.ID] == rawRevisions[ann.ID] && strings.TrimSpace(ann.IndexValue) != "" {
+				compactedIndexVal[ann.ID] = ann.IndexValue
+			}
+		}
+		for _, sup := range compaction.Superseded {
+			if compaction.SourceRevisions[sup.ID] != "" && compaction.SourceRevisions[sup.ID] == rawRevisions[sup.ID] {
+				if sup.ReplacedByID != "" {
+					supersededHidden[sup.ID] = true
+				} else {
+					retiredIDs[sup.ID] = true
+				}
+			}
+		}
+	}
+
+	query := expandLedgerQuery(ledger, content)
+	shortToReal := map[string]string{}
+	realToShort := map[string]string{}
+	assign := func(prefix, realID string) string {
+		if existing, ok := realToShort[realID]; ok {
+			return existing
+		}
+		n := 1
+		for {
+			candidate := fmt.Sprintf("%s%d", prefix, n)
+			if _, used := shortToReal[candidate]; !used {
+				shortToReal[candidate] = realID
+				realToShort[realID] = candidate
+				return candidate
+			}
+			n++
+		}
+	}
+
+	index := LedgerKeyIndex{Entities: []LedgerEntity{}, Entries: []LedgerKeyEntry{}}
+	includedEntities := map[string]bool{}
+	if ledger.Protagonist.Name != "" {
+		includedEntities[ledger.Protagonist.Name] = true
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           "protagonist",
+			Slot:         "protagonist",
+			CurrentValue: ledger.Protagonist.Name + "；" + ledger.Protagonist.PublicIdentity,
+		})
+	}
+	if len(ledger.Protagonist.RevealedSkills) > 0 {
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           "protagonist/revealedSkills",
+			Slot:         "protagonist/revealedSkills",
+			CurrentValue: strings.Join(ledger.Protagonist.RevealedSkills, "、"),
+		})
+	}
+	if len(ledger.Protagonist.HiddenCards) > 0 {
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           "protagonist/hiddenCards",
+			Slot:         "protagonist/hiddenCards",
+			CurrentValue: strings.Join(ledger.Protagonist.HiddenCards, "、"),
+		})
+	}
+
+	// 1. Characters: active/core/recent or mentioned in this chapter (including DEAD).
+	for _, name := range sortedLedgerCharacters(ledger, query) {
+		char := ledger.Characters[name]
+		mentioned := characterMatches(query, name, char)
+		active := char.LifeState != "DEAD" && char.Status != "EXITED" && (char.RoleType == "CORE" || char.LastAppearedChapter >= ledger.SourceChapter-20 || char.LastAppearedChapter == 0)
+		if !active && !mentioned {
+			continue
+		}
+		shortID := assign("C", char.ID)
+		includedEntities[name] = true
+		parts := []string{}
+		if char.LifeState != "" && char.LifeState != "UNKNOWN" {
+			parts = append(parts, char.LifeState)
+		}
+		if char.Status != "" {
+			parts = append(parts, char.Status)
+		}
+		if char.Location != "" {
+			parts = append(parts, "位置:"+char.Location)
+		}
+		if char.Attitude != "" {
+			parts = append(parts, "态度:"+truncateRunes(char.Attitude, 80))
+		}
+		if char.KnownTruth != "" {
+			parts = append(parts, "知情:"+truncateRunes(char.KnownTruth, 100))
+		}
+		if len(parts) > 0 {
+			index.Entries = append(index.Entries, LedgerKeyEntry{
+				ID:           shortID,
+				Slot:         "character/" + name,
+				CurrentValue: strings.Join(parts, "；"),
+			})
+		}
+	}
+
+	// 2. Facts: all active non-superseded/non-retired facts, plus cold facts referenced in prose.
+	for _, fact := range ledger.Facts {
+		if supersededHidden[fact.ID] {
+			continue
+		}
+		mentioned := ledgerTextMatches(query, fact.Entity, fact.Aliases) || ledgerTextMatches(query, fact.Value, fact.RelatedEntities)
+		isCold := fact.Removed || retiredIDs[fact.ID] || fact.Persistence == "RESOLVED" || (fact.MemoryType == "EVENT" && fact.SourceChapter < ledger.SourceChapter-3)
+		if isCold && !mentioned {
+			continue
+		}
+		shortID := assign("F", fact.ID)
+		includedEntities[fact.Entity] = true
+		for _, rel := range fact.RelatedEntities {
+			includedEntities[ledgerEntityName(ledger, rel)] = true
+		}
+		value := compactedIndexVal[fact.ID]
+		if value == "" {
+			value = fact.IndexValue
+		}
+		if value == "" {
+			value = fact.Value
+		}
+		value = ledgerIndexValue(fact, truncateRunes(value, 140))
+		if fact.Removed {
+			value = "[REMOVED]"
+		} else if retiredIDs[fact.ID] {
+			value = "[RESOLVED] " + value
+		}
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           shortID,
+			Slot:         fact.Entity + "/" + factSlot(fact),
+			CurrentValue: value,
+		})
+	}
+
+	// 3. Crises: all OPEN crises + resolved crises mentioned in prose.
+	for _, crisis := range ledger.Crises {
+		status := firstNonBlankString(crisis.Status, "OPEN")
+		mentioned := ledgerTextMatches(query, crisis.Description, append([]string{crisis.ID}, crisis.RelatedEntities...))
+		if status != "OPEN" && !mentioned {
+			continue
+		}
+		shortID := assign("R", crisis.ID)
+		for _, rel := range crisis.RelatedEntities {
+			includedEntities[ledgerEntityName(ledger, rel)] = true
+		}
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           shortID,
+			Slot:         "crisis/" + status,
+			CurrentValue: truncateRunes(crisis.Description, 140),
+		})
+	}
+
+	// 4. Seeds: all PENDING/ACTIVATED seeds + closed seeds mentioned in prose.
+	for _, seed := range ledger.SeedBank {
+		active := enumLedgerValue(seed.Status, "PENDING", "ACTIVATED")
+		mentioned := ledgerTextMatches(query, seed.Clue, append([]string{seed.ID}, seed.RelatedEntities...))
+		if !active && !mentioned {
+			continue
+		}
+		shortID := assign("S", seed.ID)
+		for _, rel := range seed.RelatedEntities {
+			includedEntities[ledgerEntityName(ledger, rel)] = true
+		}
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           shortID,
+			Slot:         "seed/" + seed.Status,
+			CurrentValue: truncateRunes(seed.Clue, 140),
+		})
+	}
+
+	// 5. VolumeAnchors: mentioned in prose or latest 10.
+	anchorStart := len(ledger.VolumeAnchors) - 10
+	if anchorStart < 0 {
+		anchorStart = 0
+	}
+	for i, anchor := range ledger.VolumeAnchors {
+		if i < anchorStart && !ledgerTextMatches(query, anchor, nil) {
+			continue
+		}
+		shortID := assign("A", stableLedgerID("anchor", anchor))
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           shortID,
+			Slot:         "anchor",
+			CurrentValue: truncateRunes(anchor, 140),
+		})
+	}
+
+	// 6. RecentMilestones.
+	for _, event := range ledger.RecentMilestones {
+		shortID := assign("M", stableLedgerID("milestone", event))
+		index.Entries = append(index.Entries, LedgerKeyEntry{
+			ID:           shortID,
+			Slot:         "milestone",
+			CurrentValue: truncateRunes(event, 140),
+		})
+	}
+
+	// 7. Entity catalog: active/referenced entities + any entity mentioned in prose.
+	names := make([]string, 0, len(ledger.Entities))
+	for name := range ledger.Entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entity := ledger.Entities[name]
+		mentioned := ledgerTextMatches(query, entity.Name, entity.Aliases)
+		if !includedEntities[name] && !mentioned {
+			continue
+		}
+		prefix := "E"
+		if _, isChar := ledger.Characters[name]; isChar {
+			prefix = "C"
+		}
+		shortID := assign(prefix, entity.ID)
+		index.Entities = append(index.Entities, LedgerEntity{
+			ID:      shortID,
+			Name:    entity.Name,
+			Aliases: entity.Aliases,
+		})
+	}
+
+	return index, shortToReal
+}
+
+// resolveLedgerShortIDs maps short extraction reference IDs (C1, E1, F1, R1, S1...)
+// back to canonical ledger IDs before applying a delta. Unmapped or already
+// canonical IDs pass through untouched.
+func resolveLedgerShortIDs(delta *LedgerDelta, shortToReal map[string]string) {
+	if delta == nil || len(shortToReal) == 0 {
+		return
+	}
+	resolve := func(value string) string {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return value
+		}
+		if real, ok := shortToReal[trimmed]; ok {
+			return real
+		}
+		if slash := strings.IndexByte(trimmed, '/'); slash > 0 {
+			if real, ok := shortToReal[trimmed[:slash]]; ok {
+				return real
+			}
+		}
+		return value
+	}
+	resolveSlice := func(items []string) {
+		for i := range items {
+			items[i] = resolve(items[i])
+		}
+	}
+	for i := range delta.Entities {
+		delta.Entities[i].ID = resolve(delta.Entities[i].ID)
+	}
+	if delta.EndScenes != nil {
+		scenes := *delta.EndScenes
+		for i := range scenes {
+			scenes[i].Location = resolve(scenes[i].Location)
+			resolveSlice(scenes[i].PresentEntities)
+			resolveSlice(scenes[i].OpenActionIDs)
+		}
+	}
+	for i := range delta.Changes {
+		c := &delta.Changes[i]
+		if c.Character != nil {
+			c.Character.ID = resolve(c.Character.ID)
+		}
+		if c.Fact != nil {
+			c.Fact.ID = resolve(c.Fact.ID)
+			c.Fact.Entity = resolve(c.Fact.Entity)
+			resolveSlice(c.Fact.RelatedEntities)
+			if c.Fact.Relation != nil {
+				c.Fact.Relation.Subject = resolve(c.Fact.Relation.Subject)
+				c.Fact.Relation.Object = resolve(c.Fact.Relation.Object)
+			}
+		}
+		if c.Crisis != nil {
+			c.Crisis.ID = resolve(c.Crisis.ID)
+			resolveSlice(c.Crisis.RelatedEntities)
+		}
+		if c.Seed != nil {
+			c.Seed.ID = resolve(c.Seed.ID)
+			resolveSlice(c.Seed.RelatedEntities)
+		}
+	}
 }

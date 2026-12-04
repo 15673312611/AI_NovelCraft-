@@ -1,4 +1,5 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react'
+import React, { useMemo, useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { Tree, Button, Input, Tooltip } from 'antd'
 import {
   FolderAddOutlined,
@@ -8,11 +9,14 @@ import {
   EditOutlined,
   FolderOutlined,
   FileTextOutlined,
+  MoreOutlined,
 } from '@ant-design/icons'
 import type { DataNode, TreeProps } from 'antd/es/tree'
 import type { NovelFolder } from '@/services/folderService'
 import type { NovelDocument } from '@/services/documentService'
 import type { Chapter } from '@/services/chapterServiceForStudio'
+import type { WritingSearchResult, WritingSearchItem } from '@/services/writingSearchService'
+import NovelSearchControls, { SearchMatch } from './studio/NovelSearchControls'
 import './FileTree.css'
 
 interface FileTreeNode {
@@ -44,6 +48,12 @@ interface FileTreeProps {
   onQuickAddChapter?: (folder: NovelFolder) => void
   onSearch?: (keyword: string) => void
   onSearchClear?: () => void
+  searchResult?: WritingSearchResult | null
+  searchLoading?: boolean
+  searchError?: string
+  replaceBusy?: boolean
+  onReplaceAll?: (replacement: string) => void
+  onSearchRetry?: () => void
   onToolbarCreateFolder?: () => void
   onToolbarCreateDocument?: () => void
   onDeleteFolder?: (folder: NovelFolder) => void
@@ -59,7 +69,7 @@ interface ContextMenuState {
   visible: boolean
   x: number
   y: number
-  type: 'folder' | 'document' | 'chapter' | null
+  type: 'root' | 'folder' | 'document' | 'chapter' | null
   folder?: NovelFolder
   document?: NovelDocument
   chapter?: Chapter
@@ -80,7 +90,12 @@ const FileTree: React.FC<FileTreeProps> = ({
   onQuickAddChapter,
   onSearch,
   onSearchClear,
-  onToolbarCreateFolder,
+  searchResult,
+  searchLoading,
+  searchError,
+  replaceBusy,
+  onReplaceAll,
+  onSearchRetry,
   onToolbarCreateDocument,
   onDeleteFolder,
   onDeleteDocument,
@@ -92,6 +107,7 @@ const FileTree: React.FC<FileTreeProps> = ({
 }) => {
   const [searchKeyword, setSearchKeyword] = useState('')
   const [searchMode, setSearchMode] = useState(false)
+  const visibleSearchDocuments = searchKeyword.trim() ? documents : []
   const isSearchComposingRef = useRef(false)
 
   const triggerSearch = (value: string) => {
@@ -103,7 +119,7 @@ const FileTree: React.FC<FileTreeProps> = ({
     }
   }
 
-  const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([])
+  const [expandedKeys, setExpandedKeys] = useState<React.Key[]>(['root', 'main-content'])
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
     visible: false,
     x: 0,
@@ -115,41 +131,55 @@ const FileTree: React.FC<FileTreeProps> = ({
   const [editingType, setEditingType] = useState<'folder' | 'document' | 'chapter' | null>(null)
   const [creatingNewFolder, setCreatingNewFolder] = useState<{ parentId: number | null, tempKey: string } | null>(null)
   const [creatingNewDocument, setCreatingNewDocument] = useState<{ folderId: number, tempKey: string } | null>(null)
+  const treeContainerRef = useRef<HTMLDivElement>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const editInputRef = useRef<HTMLInputElement>(null)
   const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // 点击其他地方关闭右键菜单
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu({ visible: false, x: 0, y: 0, type: null })
-      }
-    }
+  const closeContextMenu = () => setContextMenu({ visible: false, x: 0, y: 0, type: null })
 
-    if (contextMenu.visible) {
-      document.addEventListener('click', handleClickOutside)
-      document.addEventListener('contextmenu', handleClickOutside)
-      return () => {
-        document.removeEventListener('click', handleClickOutside)
-        document.removeEventListener('contextmenu', handleClickOutside)
-      }
+  useEffect(() => {
+    if (!contextMenu.visible) return
+    const handleOutside = (event: MouseEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) closeContextMenu()
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeContextMenu()
+    }
+    const handleScroll = (event: Event) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) closeContextMenu()
+    }
+    document.addEventListener('pointerdown', handleOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('resize', closeContextMenu)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', closeContextMenu)
     }
   }, [contextMenu.visible])
 
+  useLayoutEffect(() => {
+    if (!contextMenu.visible || !contextMenuRef.current) return
+    const menu = contextMenuRef.current
+    menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - menu.offsetWidth - 8))}px`
+    menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - menu.offsetHeight - 8))}px`
+    menu.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
+  }, [contextMenu])
+
+  useEffect(() => () => {
+    if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current)
+  }, [])
+
   const handleContextMenu = (
-    e: React.MouseEvent,
-    type: 'folder' | 'document' | 'chapter',
-    item: NovelFolder | NovelDocument | Chapter
+    e: React.MouseEvent | MouseEvent,
+    type: 'root' | 'folder' | 'document' | 'chapter',
+    item?: NovelFolder | NovelDocument | Chapter
   ) => {
     e.preventDefault()
     e.stopPropagation()
-    
-    if (type === 'folder') {
-      const folder = item as NovelFolder
-      console.log('右键文件夹:', folder.folderName, 'isSystem:', folder.isSystem)
-    }
-    
     setContextMenu({
       visible: true,
       x: e.clientX,
@@ -159,15 +189,42 @@ const FileTree: React.FC<FileTreeProps> = ({
         ? { folder: item as NovelFolder }
         : type === 'document'
           ? { document: item as NovelDocument }
-          : { chapter: item as Chapter }),
+          : type === 'chapter' ? { chapter: item as Chapter } : {}),
     })
+  }
+
+  const startCreatingFolder = (parentId: number | null) => {
+    handleEditCancel()
+    const tempKey = `temp-folder-${Date.now()}`
+    setCreatingNewFolder({ parentId, tempKey })
+    setEditingKey(tempKey)
+    setEditingName('新建文件夹')
+    setEditingType('folder')
+    setExpandedKeys(keys => [...new Set([...keys, 'root', ...(parentId === null ? [] : [`folder-${parentId}`])])])
   }
 
   const handleMenuAction = (action: string) => {
     const { type, folder, document } = contextMenu
+    if (action === 'rename') handleEditCancel()
+    if (action === 'rename' && searchMode) {
+      setSearchMode(false)
+      setSearchKeyword('')
+      onSearchClear?.()
+      if (document) {
+        const ancestors: string[] = ['root', `folder-${document.folderId}`]
+        let parentId = folders.find(folder => folder.id === document.folderId)?.parentId
+        while (parentId != null && !ancestors.includes(`folder-${parentId}`)) {
+          ancestors.push(`folder-${parentId}`)
+          parentId = folders.find(folder => folder.id === parentId)?.parentId
+        }
+        setExpandedKeys(keys => [...new Set([...keys, ...ancestors])])
+      } else if (contextMenu.chapter) setExpandedKeys(keys => [...new Set([...keys, 'root', 'main-content'])])
+    }
     setContextMenu({ visible: false, x: 0, y: 0, type: null })
 
-    if (type === 'folder' && folder) {
+    if (type === 'root') {
+      if (action === 'newFolder') startCreatingFolder(null)
+    } else if (type === 'folder' && folder) {
       switch (action) {
         case 'newDoc':
           // 检查是否是"主要内容"文件夹（虚拟节点）
@@ -184,30 +241,12 @@ const FileTree: React.FC<FileTreeProps> = ({
             setEditingType('document')
             // 自动展开父文件夹
             const folderKey = `folder-${folder.id}`
-            if (!expandedKeys.includes(folderKey)) {
-              setExpandedKeys([...expandedKeys, folderKey])
-            }
+            setExpandedKeys(prev => (prev.includes(folderKey) ? prev : [...prev, folderKey]))
             setTimeout(() => editInputRef.current?.select(), 0)
           }
           break
         case 'newFolder':
-          // 主要内容文件夹不允许创建子文件夹
-          if (folder.id === -999) {
-            alert('主要内容文件夹只能添加章节，不能添加子文件夹')
-            return
-          }
-          // 创建临时文件夹节点，进入编辑状态
-          const tempKey = `temp-folder-${Date.now()}`
-          setCreatingNewFolder({ parentId: folder.id, tempKey })
-          setEditingKey(tempKey)
-          setEditingName('新建文件夹')
-          setEditingType('folder')
-          // 自动展开父文件夹
-          const folderKey = `folder-${folder.id}`
-          if (!expandedKeys.includes(folderKey)) {
-            setExpandedKeys([...expandedKeys, folderKey])
-          }
-          setTimeout(() => editInputRef.current?.select(), 0)
+          if (folder.id !== -999) startCreatingFolder(folder.id)
           break
         case 'rename':
           // 启用内联编辑
@@ -251,6 +290,10 @@ const FileTree: React.FC<FileTreeProps> = ({
 
   // 处理内联编辑完成
   const handleEditComplete = () => {
+    if (blurTimeoutRef.current) {
+      clearTimeout(blurTimeoutRef.current)
+      blurTimeoutRef.current = null
+    }
     if (!editingKey || !editingName.trim()) {
       setEditingKey(null)
       setEditingName('')
@@ -273,10 +316,11 @@ const FileTree: React.FC<FileTreeProps> = ({
         setCreatingNewFolder(null)
       } else {
         // 重命名现有文件夹
-        const folderId = parseInt(editingKey.replace('folder-', ''))
+        const folderId = parseInt(editingKey.replace('folder-', ''), 10)
         const folder = folders.find(f => f.id === folderId)
-        if (folder && editingName !== folder.folderName) {
-          onRenameFolder?.(folder, editingName.trim())
+        const trimmedName = editingName.trim()
+        if (folder && trimmedName !== folder.folderName) {
+          onRenameFolder?.(folder, trimmedName)
         }
       }
     } else if (editingType === 'document') {
@@ -290,17 +334,19 @@ const FileTree: React.FC<FileTreeProps> = ({
         setCreatingNewDocument(null)
       } else {
         // 重命名现有文档
-        const docId = parseInt(editingKey.replace('doc-', ''))
+        const docId = parseInt(editingKey.replace('doc-', ''), 10)
         const doc = documents.find(d => d.id === docId)
-        if (doc && editingName !== doc.title) {
-          onRenameDocument?.(doc, editingName.trim())
+        const trimmedName = editingName.trim()
+        if (doc && trimmedName !== doc.title) {
+          onRenameDocument?.(doc, trimmedName)
         }
       }
     } else if (editingType === 'chapter') {
-      const chapterId = parseInt(editingKey.replace('chapter-', ''))
+      const chapterId = parseInt(editingKey.replace('chapter-', ''), 10)
       const chapter = chapters.find((c) => c.id === chapterId)
-      if (chapter && editingName !== chapter.title) {
-        onRenameChapter?.(chapter, editingName.trim())
+      const trimmedName = editingName.trim()
+      if (chapter && trimmedName !== chapter.title) {
+        onRenameChapter?.(chapter, trimmedName)
       }
     }
 
@@ -328,7 +374,7 @@ const FileTree: React.FC<FileTreeProps> = ({
       clearTimeout(blurTimeoutRef.current)
     }
     blurTimeoutRef.current = setTimeout(() => {
-      handleEditComplete()
+      if (editInputRef.current?.isConnected) handleEditComplete()
     }, 150)
   }
 
@@ -339,7 +385,6 @@ const FileTree: React.FC<FileTreeProps> = ({
 
   const treeData: DataNode[] = useMemo(() => {
     // 递归构建文件夹树
-    const defaultExpandKeys: React.Key[] = ['root', 'main-content'] // 默认展开根节点与主要内容
     
     const buildFolderTree = (parentId: number | null): FileTreeNode[] => {
       const folderNodes = folders
@@ -370,7 +415,6 @@ const FileTree: React.FC<FileTreeProps> = ({
           }))
 
           if (creatingNewDocument && creatingNewDocument.folderId === folder.id) {
-            defaultExpandKeys.push(creatingNewDocument.tempKey)
             docNodes.push({
               key: creatingNewDocument.tempKey,
               title: '新建文档',
@@ -407,7 +451,6 @@ const FileTree: React.FC<FileTreeProps> = ({
       
       // 如果正在创建新文件夹，且父ID匹配，添加临时节点
       if (creatingNewFolder && creatingNewFolder.parentId === parentId) {
-        defaultExpandKeys.push(creatingNewFolder.tempKey)
         folderNodes.push({
           key: creatingNewFolder.tempKey,
           title: '新建文件夹',
@@ -490,14 +533,8 @@ const FileTree: React.FC<FileTreeProps> = ({
       children: [mainContentNode, ...topLevelFolders],
     }
 
-    // 只在初始化时设置默认展开项（仅root）
-    // 如果 expandedKeys 为空，则初始化
-    if (expandedKeys.length === 0) {
-      setExpandedKeys(defaultExpandKeys)
-    }
-
     return [rootNode] as DataNode[]
-  }, [folders, documents, chapters, novelTitle, creatingNewFolder, creatingNewDocument, expandedKeys.length])
+  }, [folders, documents, chapters, novelTitle, creatingNewFolder, creatingNewDocument])
 
   const handleSelect: TreeProps['onSelect'] = (_keys, info) => {
     const nodeData = (info.node as any)?.data as FileTreeNode['data'] | undefined
@@ -509,13 +546,15 @@ const FileTree: React.FC<FileTreeProps> = ({
       onSelectDocument(nodeData.document)
     } else if (nodeData?.type === 'folder' || nodeData?.type === 'root') {
       // 点击文件夹或根节点时，切换展开/收起状态
-      if (expandedKeys.includes(nodeKey)) {
-        setExpandedKeys(expandedKeys.filter(key => key !== nodeKey))
-      } else {
-        setExpandedKeys([...expandedKeys, nodeKey])
-      }
+      const willExpand = !expandedKeys.includes(nodeKey)
+      setExpandedKeys(prev =>
+        prev.includes(nodeKey) ? prev.filter(key => key !== nodeKey) : [...prev, nodeKey]
+      )
       
       if (nodeData?.type === 'folder' && nodeData.folder) {
+        if (willExpand) {
+          onExpandFolder?.(nodeData.folder)
+        }
         onSelectFolder?.(nodeData.folder)
       } else if (nodeData?.type === 'root') {
         onSelectFolder?.(null)
@@ -535,11 +574,50 @@ const FileTree: React.FC<FileTreeProps> = ({
     }
   }
 
+  // Listen before the event reaches React's root: browser integrations can stop
+  // contextmenu propagation before React's delegated listener receives it.
+  useEffect(() => {
+    const handleNativeContextMenu = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || !treeContainerRef.current?.contains(target)) return
+      if (target.closest('input, textarea, .file-tree-header, .file-tree-toolbar')) return
+      if (searchMode) {
+        const result = target.closest<HTMLElement>('[data-search-document-id]')
+        const doc = documents.find(item => String(item.id) === result?.dataset.searchDocumentId && item.documentType === result?.dataset.searchDocumentType)
+        if (doc) handleContextMenu(event, doc.documentType === 'chapter' || doc.folderId == null ? 'chapter' : 'document', doc)
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const row = target.closest('.ant-tree-treenode')
+      const key = row?.querySelector<HTMLElement>('[data-file-tree-key]')?.dataset.fileTreeKey
+      if (key?.startsWith('temp-')) return
+      if (key === 'main-content') {
+        const folder = (treeData[0]?.children?.[0] as FileTreeNode | undefined)?.data?.folder
+        if (folder) handleContextMenu(event, 'folder', folder)
+      } else if (key?.startsWith('folder-')) {
+        const folder = folders.find(item => `folder-${item.id}` === key)
+        if (folder) handleContextMenu(event, 'folder', folder)
+      } else if (key?.startsWith('doc-')) {
+        const doc = documents.find(item => `doc-${item.id}` === key)
+        if (doc) handleContextMenu(event, 'document', doc)
+      } else if (key?.startsWith('chapter-')) {
+        const chapter = chapters.find(item => `chapter-${item.id}` === key)
+        if (chapter) handleContextMenu(event, 'chapter', chapter)
+      } else {
+        handleContextMenu(event, 'root')
+      }
+    }
+    window.addEventListener('contextmenu', handleNativeContextMenu, true)
+    return () => window.removeEventListener('contextmenu', handleNativeContextMenu, true)
+  }, [searchMode, documents, handleContextMenu, treeData, folders, chapters])
+
   return (
-    <div className="file-tree-container">
+    <div ref={treeContainerRef} className="file-tree-container">
       {/* 返回按钮 */}
       <div className="file-tree-header">
         <button 
+          type="button"
           className="back-to-list-btn"
           onClick={() => {
             if (onBackToList) {
@@ -562,10 +640,11 @@ const FileTree: React.FC<FileTreeProps> = ({
           <div className="file-tree-search-wrapper">
             <Input
               className="file-tree-search-input"
-              placeholder="搜索文档内容..."
+              placeholder="搜索全书…"
               prefix={<SearchOutlined />}
               value={searchKeyword}
               allowClear
+              maxLength={200}
               autoFocus
               onChange={(e) => {
                 const value = e.target.value
@@ -671,7 +750,10 @@ const FileTree: React.FC<FileTreeProps> = ({
                   <Button
                     type="text"
                     icon={<FolderAddOutlined />}
-                    onClick={() => onToolbarCreateFolder?.()}
+                    onClick={() => {
+                      const selectedFolder = folders.find(folder => `folder-${folder.id}` === selectedKey)
+                      startCreatingFolder(selectedFolder?.id ?? null)
+                    }}
                   />
                 </Tooltip>
               </div>
@@ -680,6 +762,7 @@ const FileTree: React.FC<FileTreeProps> = ({
       </div>
       {!searchMode && (
         <Tree
+          blockNode
           className="file-tree"
           treeData={treeData}
           expandedKeys={expandedKeys}
@@ -690,7 +773,10 @@ const FileTree: React.FC<FileTreeProps> = ({
           onRightClick={({ event, node }) => {
             event.preventDefault()
             const nodeData = (node as any)?.data as FileTreeNode['data'] | undefined
-            if (nodeData?.type === 'folder' && nodeData.folder) {
+            if (String(node.key).startsWith('temp-')) { event.stopPropagation(); return }
+            if (nodeData?.type === 'root') {
+              handleContextMenu(event as any, 'root')
+            } else if (nodeData?.type === 'folder' && nodeData.folder) {
               handleContextMenu(event as any, 'folder', nodeData.folder)
             } else if (nodeData?.type === 'document' && nodeData.document) {
               handleContextMenu(event as any, 'document', nodeData.document)
@@ -701,8 +787,17 @@ const FileTree: React.FC<FileTreeProps> = ({
           titleRender={(nodeData: any) => {
             const node = nodeData as FileTreeNode
             
+            const moreButton = !String(node.key).startsWith('temp-') && editingKey !== node.key ? (
+              <button type="button" className="file-tree-more" aria-label={`${typeof node.title === 'string' ? node.title : '项目'}的更多操作`}
+                title="更多操作（也可右键）"
+                onClick={(event) => {
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  handleContextMenu(event, node.data!.type, node.data?.folder ?? node.data?.document ?? node.data?.chapter)
+                  setContextMenu(menu => ({ ...menu, x: bounds.right, y: bounds.bottom }))
+                }}><MoreOutlined /></button>
+            ) : null
             if (node.data?.type === 'root') {
-              return <span className="file-tree-root-title">{node.title}</span>
+              return <div className="file-tree-node" data-file-tree-key={node.key}><span className="file-tree-root-title">{node.title}</span>{moreButton}</div>
             }
             
             if (node.data?.type === 'folder' && node.data.folder) {
@@ -710,7 +805,7 @@ const FileTree: React.FC<FileTreeProps> = ({
               const isEditing = editingKey === node.key
 
               return (
-                <div className="file-tree-node">
+                <div className="file-tree-node" data-file-tree-key={node.key}>
                   {isEditing ? (
                     <input
                       ref={editInputRef}
@@ -721,6 +816,8 @@ const FileTree: React.FC<FileTreeProps> = ({
                       onBlur={handleEditBlur}
                       onFocus={handleEditFocus}
                       onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           if (blurTimeoutRef.current) {
@@ -772,6 +869,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                       </Tooltip>
                     </span>
                   )}
+                  {moreButton}
                 </div>
               )
             }
@@ -780,7 +878,7 @@ const FileTree: React.FC<FileTreeProps> = ({
               const isEditing = editingKey === node.key
 
               return (
-                <div className="file-tree-node">
+                <div className="file-tree-node" data-file-tree-key={node.key}>
                   {isEditing ? (
                     <input
                       ref={editInputRef}
@@ -791,6 +889,8 @@ const FileTree: React.FC<FileTreeProps> = ({
                       onBlur={handleEditBlur}
                       onFocus={handleEditFocus}
                       onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           if (blurTimeoutRef.current) {
@@ -809,6 +909,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                   ) : (
                     <span className="file-tree-node-title">{node.title}</span>
                   )}
+                  {moreButton}
                 </div>
               )
             }
@@ -818,7 +919,7 @@ const FileTree: React.FC<FileTreeProps> = ({
               const isEditing = editingKey === node.key
               
               return (
-                <div className="file-tree-node">
+                <div className="file-tree-node" data-file-tree-key={node.key}>
                   {isEditing ? (
                     <input
                       ref={editInputRef}
@@ -829,6 +930,8 @@ const FileTree: React.FC<FileTreeProps> = ({
                       onBlur={handleEditBlur}
                       onFocus={handleEditFocus}
                       onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           if (blurTimeoutRef.current) {
@@ -847,6 +950,7 @@ const FileTree: React.FC<FileTreeProps> = ({
                   ) : (
                     <span className="file-tree-node-title">{node.title}</span>
                   )}
+                  {moreButton}
                 </div>
               )
             }
@@ -857,23 +961,30 @@ const FileTree: React.FC<FileTreeProps> = ({
       )}
       {searchMode && (
         <div className="file-tree-search-results">
-          {documents.length === 0 ? (
-            <div className="search-empty">请输入关键词进行搜索</div>
+          <NovelSearchControls keyword={searchKeyword.trim()} result={searchResult} loading={searchLoading} error={searchError} busy={replaceBusy} onReplace={onReplaceAll} onRetry={onSearchRetry} />
+          {visibleSearchDocuments.length === 0 ? (
+            <div className="search-empty">{searchLoading ? '正在查找匹配内容…' : searchError ? '暂时无法显示结果' : searchKeyword.trim() ? '没有找到匹配内容' : '输入角色名或正文关键词'}</div>
           ) : (
             <div className="search-result-list">
-              {documents.map((doc) => (
+              {visibleSearchDocuments.map((doc) => (
                 <div
-                  key={doc.id}
+                  key={`${doc.documentType}:${doc.id}`}
                   className="search-result-item"
+                  data-search-document-id={doc.id}
+                  data-search-document-type={doc.documentType}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectDocument(doc)}
-                  onContextMenu={(e) => handleContextMenu(e, 'document', doc)}
+                  onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectDocument(doc) } }}
+                  onContextMenu={(e) => handleContextMenu(e, doc.documentType === 'chapter' || doc.folderId == null ? 'chapter' : 'document', doc as NovelDocument)}
                 >
                   <FileTextOutlined className="search-result-icon" />
                   <div className="search-result-content">
-                    <div className="search-result-title">{doc.title}</div>
+                    <div className="search-result-title"><SearchMatch text={doc.title} keyword={searchKeyword.trim()} /></div>
                     <div className="search-result-meta">
-                      {doc.wordCount}字 · {new Date(doc.updatedAt).toLocaleDateString()}
+                      {doc.documentType === 'chapter' ? '章节' : '文档'} · {(doc as WritingSearchItem).matches ?? 0} 处
                     </div>
+                    {doc.content && <div className="novel-search-snippet"><SearchMatch text={doc.content} keyword={searchKeyword.trim()} /></div>}
                   </div>
                 </div>
               ))}
@@ -882,73 +993,42 @@ const FileTree: React.FC<FileTreeProps> = ({
         </div>
       )}
 
-      {/* 自定义右键菜单 */}
-      {contextMenu.visible && (
-        <div
-          ref={contextMenuRef}
-          className="custom-context-menu"
-          style={{
-            left: `${contextMenu.x}px`,
-            top: `${contextMenu.y}px`,
-          }}
-        >
-          {contextMenu.type === 'folder' && contextMenu.folder && (() => {
-            const isSystemFolder = contextMenu.folder.isSystem === true
-            const isMainContentFolder = contextMenu.folder.id === -999
-            console.log('显示菜单:', contextMenu.folder.folderName, 'isSystem:', contextMenu.folder.isSystem, 'isSystemFolder:', isSystemFolder, 'isMainContent:', isMainContentFolder)
-            return (
-              <>
-                <div className="context-menu-item" onClick={() => handleMenuAction('newDoc')}>
-                  <FileAddOutlined className="context-menu-icon" />
-                  <span>{isMainContentFolder ? '新建章节' : '新建文档'}</span>
-                </div>
-                {!isMainContentFolder && (
-                  <div className="context-menu-item" onClick={() => handleMenuAction('newFolder')}>
-                    <FolderAddOutlined className="context-menu-icon" />
-                    <span>新建文件夹</span>
-                  </div>
-                )}
-                {!isSystemFolder && !isMainContentFolder && (
-                  <>
-                    <div className="context-menu-divider" />
-                    <div className="context-menu-item" onClick={() => handleMenuAction('rename')}>
-                      <EditOutlined className="context-menu-icon" />
-                      <span>重命名</span>
-                    </div>
-                    <div className="context-menu-item context-menu-item-danger" onClick={() => handleMenuAction('delete')}>
-                      <DeleteOutlined className="context-menu-icon" />
-                      <span>删除</span>
-                    </div>
-                  </>
-                )}
-              </>
-            )
-          })()}
-          {contextMenu.type === 'document' && (
+      {contextMenu.visible && createPortal(
+        <div ref={contextMenuRef} className="custom-context-menu file-tree-context-menu" role="menu" aria-label="文件操作"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
+          onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            event.preventDefault()
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
+            const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+              : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+            buttons[next]?.focus()
+          }}>
+          <div className="file-tree-menu-label">{contextMenu.folder?.folderName ?? contextMenu.document?.title ?? contextMenu.chapter?.title ?? '作品目录'}</div>
+          {contextMenu.type === 'folder' && (
+            <button type="button" role="menuitem" className="context-menu-item" onClick={() => handleMenuAction('newDoc')}>
+              <FileAddOutlined className="context-menu-icon" /><span>{contextMenu.folder?.id === -999 ? '新建章节' : '新建文档'}</span>
+            </button>
+          )}
+          {(contextMenu.type === 'root' || (contextMenu.type === 'folder' && contextMenu.folder?.id !== -999)) && (
+            <button type="button" role="menuitem" className="context-menu-item" onClick={() => handleMenuAction('newFolder')}>
+              <FolderAddOutlined className="context-menu-icon" /><span>新建文件夹</span>
+            </button>
+          )}
+          {contextMenu.type !== 'root' && contextMenu.folder?.id !== -999 && (
             <>
-              <div className="context-menu-item" onClick={() => handleMenuAction('rename')}>
-                <EditOutlined className="context-menu-icon" />
-                <span>重命名</span>
-              </div>
-              <div className="context-menu-item context-menu-item-danger" onClick={() => handleMenuAction('delete')}>
-                <DeleteOutlined className="context-menu-icon" />
-                <span>删除</span>
-              </div>
+              {contextMenu.type === 'folder' && <div className="context-menu-divider" role="separator" />}
+              <button type="button" role="menuitem" className="context-menu-item" onClick={() => handleMenuAction('rename')}>
+                <EditOutlined className="context-menu-icon" /><span>重命名</span>
+              </button>
+              <button type="button" role="menuitem" className="context-menu-item context-menu-item-danger" onClick={() => handleMenuAction('delete')}>
+                <DeleteOutlined className="context-menu-icon" /><span>删除</span>
+              </button>
             </>
           )}
-          {contextMenu.type === 'chapter' && (
-            <>
-              <div className="context-menu-item" onClick={() => handleMenuAction('rename')}>
-                <EditOutlined className="context-menu-icon" />
-                <span>重命名</span>
-              </div>
-              <div className="context-menu-item context-menu-item-danger" onClick={() => handleMenuAction('delete')}>
-                <DeleteOutlined className="context-menu-icon" />
-                <span>删除</span>
-              </div>
-            </>
-          )}
-        </div>
+        </div>, window.document.body
       )}
     </div>
   )

@@ -138,6 +138,7 @@ const SettingsPage: React.FC = () => {
 					RECHARGE: { color: 'green', text: '充值' },
 					CONSUME: { color: 'red', text: '消费' },
 					GIFT: { color: 'blue', text: '赠送' },
+					INVITE_REWARD: { color: 'green', text: '邀请奖励' },
 					REFUND: { color: 'orange', text: '退款' },
 					ADMIN_ADJUST: { color: 'purple', text: '调整' }
 				}

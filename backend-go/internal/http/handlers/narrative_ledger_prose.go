@@ -163,13 +163,15 @@ func compileStructuredProseLedger(archive NarrativeLedger, chapter int, query st
 		// Untyped legacy records may have no possession/association edges yet.
 		// Keep them conservatively until the next AI consolidation annotates them.
 		legacyGlobal := record.MemoryType == "LEGACY" || len(record.RelatedEntities) == 0 && record.Entity == "" && record.protected()
-		if !relevant && !directly && !legacyGlobal {
+		globalConstraint := record.Slot != "character" && record.MemoryType == "CONSTRAINT" && record.Persistence == "PERSISTENT" && !enumLedgerValue(record.Status, "RESOLVED", "ABANDONED")
+		globalAnchor := record.MemoryType == "ANCHOR" && record.Persistence == "PERSISTENT"
+		if !relevant && !directly && !legacyGlobal && !globalConstraint && !globalAnchor {
 			continue
 		}
 		if record.Persistence == "RESOLVED" && !directly {
 			continue
 		}
-		required := (record.protected() && record.Persistence != "RESOLVED") || directly && enumLedgerValue(record.Status, "RESOLVED", "ABANDONED") || legacyGlobal
+		required := globalConstraint || globalAnchor || (record.protected() && record.Persistence != "RESOLVED") || directly && enumLedgerValue(record.Status, "RESOLVED", "ABANDONED") || legacyGlobal
 		if record.MemoryType == "EVENT" {
 			eventDirect := idMatch
 			for _, name := range record.RelatedEntities {

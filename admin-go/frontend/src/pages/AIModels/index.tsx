@@ -53,9 +53,11 @@ const { Text } = Typography
 
 const ROUTES = [
   ['chapter_summary', '章节摘要', 'ai_route.chapter_summary.primary_model', 'ai_route.chapter_summary.fallback_model', 'ai_route.chapter_summary.model'],
-  ['chapter_memory_extraction', '章节记忆提取', 'ai_route.chapter_memory_extraction.primary_model', 'ai_route.chapter_memory_extraction.fallback_model', 'ai_route.chapter_memory_extraction.model'],
-  ['core_state_extraction', '核心状态提取', 'ai_route.core_state_extraction.primary_model', 'ai_route.core_state_extraction.fallback_model', 'ai_route.core_state_extraction.model'],
-  ['entity_extraction', '图谱实体提取', 'ai_route.entity_extraction.primary_model', 'ai_route.entity_extraction.fallback_model', 'ai_route.entity_extraction.model'],
+  ['narrative_ledger_roll', '账本提取（含导入正文整理）', 'ai_route.narrative_ledger_roll.primary_model', 'ai_route.narrative_ledger_roll.fallback_model', 'ai_route.narrative_ledger_roll.model'],
+  ['ledger_consolidate', '账本整合', 'ai_route.ledger_consolidate.primary_model', 'ai_route.ledger_consolidate.fallback_model', 'ai_route.ledger_consolidate.model'],
+  ['inspiration_read', '灵感提取（单章重读）', 'ai_route.inspiration_read.primary_model', 'ai_route.inspiration_read.fallback_model', 'ai_route.inspiration_read.model'],
+  ['inspiration_consolidate', '灵感整合（去重与兑现）', 'ai_route.inspiration_consolidate.primary_model', 'ai_route.inspiration_consolidate.fallback_model', 'ai_route.inspiration_consolidate.model'],
+  ['trace_removal_strong', '强力消痕', 'ai_route.trace_removal_strong.primary_model', 'ai_route.trace_removal_strong.fallback_model', 'ai_route.trace_removal_strong.model'],
 ] as const
 
 const DEFAULT_COVER_PROMPT_OUTPUT_FORMAT = `==================================================
@@ -73,22 +75,19 @@ type RouteState = Record<RouteKey, { primary: string; fallback: string }>
 
 const createRoutes = (): RouteState => ({
   chapter_summary: { primary: '', fallback: '' },
-  chapter_memory_extraction: { primary: '', fallback: '' },
-  core_state_extraction: { primary: '', fallback: '' },
-  entity_extraction: { primary: '', fallback: '' },
+  narrative_ledger_roll: { primary: '', fallback: '' },
+  ledger_consolidate: { primary: '', fallback: '' },
+  inspiration_read: { primary: '', fallback: '' },
+  inspiration_consolidate: { primary: '', fallback: '' },
+  trace_removal_strong: { primary: '', fallback: '' },
 })
 
 const getHealthColor = (segment: AIModelHealthSegment) => {
-  if (!segment.total) return 'rgba(148,163,184,.18)'
-  const failureRate = segment.failureCount / segment.total
-  if (failureRate === 0) return '#22c55e'
-  if (failureRate >= 0.75) return '#dc2626'
-  if (failureRate >= 0.5) return '#f97316'
-  if (failureRate >= 0.25) return '#f59e0b'
-  return '#84cc16'
+  if (!segment.failureCount) return 'rgba(148,163,184,.18)'
+  if (segment.failureCount >= 10) return '#dc2626'
+  if (segment.failureCount >= 3) return '#f97316'
+  return '#f59e0b'
 }
-
-const percent = (value: number) => `${(value * 100).toFixed(value === 0 || value === 1 ? 0 : 1)}%`
 
 const AIModelsPage = () => {
   const [activeTab, setActiveTab] = useState('text-models')
@@ -744,7 +743,7 @@ const AIModelsPage = () => {
                     type="info"
                     showIcon
                     style={{ marginBottom: 16 }}
-                    message="这些模型只走后台链路，不会出现在用户前台模型选择器中。主模型失败后会自动切到备用模型。"
+                    message="这些模型只走后台链路。账本、灵感主模型留空时使用基础模型；配置专用备用模型后，调用失败时自动切换。账本、灵感不使用通用备用模型。"
                   />
                   <div style={{ display: 'grid', gap: 14 }}>
                     {ROUTES.map(([sceneKey, label]) => (
@@ -756,7 +755,7 @@ const AIModelsPage = () => {
                               <Input
                                 value={routes[sceneKey].primary}
                                 onChange={(e) => changeRoute(sceneKey, 'primary', e.target.value)}
-                                placeholder="例如：gpt-4.1-mini"
+                                placeholder="填写模型 ID；账本、灵感留空使用基础模型"
                               />
                             </Form.Item>
                           </Col>
@@ -778,7 +777,7 @@ const AIModelsPage = () => {
                       <Input
                         value={globalFallbackModel}
                         onChange={(e) => setGlobalFallbackModel(e.target.value)}
-                        placeholder="所有未单独配置链路的请求，主模型失败时切换"
+                        placeholder="写作等请求失败时切换，账本和灵感除外"
                       />
                     </Form.Item>
                     <Button type="primary" icon={<SaveOutlined />} loading={savingRoutes} onClick={() => void saveRouteSettings()}>
@@ -822,8 +821,8 @@ const AIModelsPage = () => {
 
                 <div style={{ marginTop: 20 }} />
                 <InfoCard
-                  title="模型健康条"
-                  description="按时间桶统计模型成功率，不保存请求/响应正文。"
+                  title="模型调用错误"
+                  description="仅保存失败记录，按时间查看错误数量。"
                   icon={<ThunderboltOutlined />}
                   iconGradient="linear-gradient(135deg,#10b981,#14b8a6)"
                 >
@@ -851,11 +850,10 @@ const AIModelsPage = () => {
                     <Button icon={<ReloadOutlined />} loading={healthLoading} onClick={() => void loadHealth(healthHours, healthBucketMinutes)}>
                       刷新
                     </Button>
-                    <Text>总请求 {health?.totalRequests ?? 0}</Text>
                     <Text type="danger">总失败 {health?.totalFailures ?? 0}</Text>
                   </Space>
                   {!health?.models?.length ? (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂时还没有模型调用日志" />
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前窗口内没有模型调用错误" />
                   ) : (
                     <div style={{ display: 'grid', gap: 14 }}>
                       {health.models.map((series: AIModelHealthSeries) => (
@@ -863,10 +861,9 @@ const AIModelsPage = () => {
                           <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
                             <Space>
                               <code>{series.displayName || series.modelId}</code>
-                              <Text strong>{percent(series.successRate)}</Text>
                             </Space>
                             <Text type="secondary">
-                              成功 {series.successCount} / 失败 {series.failureCount}
+                              失败 {series.failureCount} 次
                             </Text>
                           </Space>
                           <div
@@ -880,7 +877,7 @@ const AIModelsPage = () => {
                             {series.segments.map((segment: AIModelHealthSegment) => (
                               <Tooltip
                                 key={`${series.modelId}-${segment.bucketStart}`}
-                                title={`${segment.bucketStart} 成功 ${segment.successCount}/${segment.total || 0} 失败 ${segment.failureCount}`}
+                                title={`${segment.bucketStart} 失败 ${segment.failureCount} 次`}
                               >
                                 <div style={{ height: 18, borderRadius: 4, background: getHealthColor(segment) }} />
                               </Tooltip>

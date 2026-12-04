@@ -803,7 +803,7 @@ CREATE TABLE `novel_outlines`  (
   `basic_idea` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
   `core_theme` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
   `main_characters` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
-  `plot_structure` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `plot_structure` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
   `core_settings` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL COMMENT '核心设定（从大纲提炼，不含具体剧情）',
   `world_setting` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
   `key_elements` json NULL COMMENT '关键元素列表',
@@ -1371,5 +1371,42 @@ VALUES (1, 'admin', 'admin@novel.com', '$2a$10$N.zmdr9k7uOCQb376NoUnuTJ8iAt6Z5EH
 
 -- 将管理员关联到 ADMIN 角色（user_id=1, role_id=2 对应 ADMIN 角色）
 INSERT IGNORE INTO `user_roles` (`user_id`, `role_id`) VALUES (1, 2);
+
+-- Application workflow error history (ledger / inspiration / HTTP).
+CREATE TABLE IF NOT EXISTS application_error_logs (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ trace_id VARCHAR(64) NOT NULL, source VARCHAR(32) NOT NULL DEFAULT 'backend',
+ module VARCHAR(48) NOT NULL, operation VARCHAR(100) NOT NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'FAILED',
+ user_id BIGINT NOT NULL DEFAULT 0, novel_id BIGINT NOT NULL DEFAULT 0,
+ chapter_number INT NOT NULL DEFAULT 0, model VARCHAR(191) NOT NULL DEFAULT '',
+ source_hash VARCHAR(64) NOT NULL DEFAULT '', attempt INT NOT NULL DEFAULT 0,
+ error_code VARCHAR(64) NOT NULL DEFAULT '', message TEXT NOT NULL,
+ details MEDIUMTEXT NOT NULL, created_at DATETIME(3) NOT NULL, resolved_at DATETIME(3) NULL,
+ KEY idx_error_created (created_at, id),
+ KEY idx_error_status (status, created_at),
+ KEY idx_error_novel (novel_id, chapter_number, created_at),
+ KEY idx_error_trace (trace_id),
+ KEY idx_error_resolution (novel_id, chapter_number, operation, source_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Runtime startup also creates this table; no AI calls or prose writes.
+CREATE TABLE IF NOT EXISTS legacy_graph_migrations (
+  novel_id BIGINT NOT NULL PRIMARY KEY,
+  status VARCHAR(20) NOT NULL,
+  code VARCHAR(64) NOT NULL,
+  through_chapter BIGINT NOT NULL DEFAULT 0,
+  message VARCHAR(500) NOT NULL,
+  updated_at DATETIME(3) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Imported prose ends here; later generated chapters use normal ledger updates.
+-- Runtime startup also creates this table for existing installations.
+CREATE TABLE IF NOT EXISTS novel_imported_memories (
+  novel_id BIGINT NOT NULL PRIMARY KEY,
+  start_chapter BIGINT NOT NULL DEFAULT 1,
+  through_chapter BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

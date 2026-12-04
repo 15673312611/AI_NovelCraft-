@@ -852,7 +852,7 @@ export default function AIChatPage() {
         {historyOpen && <button className="ac-sidebar-overlay" aria-label="关闭创作历史" onClick={() => setHistoryOpen(false)} />}
         <aside ref={sidebarRef} className={`ac-sidebar ${historyOpen ? 'is-drawer-open' : ''}`} aria-label="创作记录">
           <div className="ac-sidebar-header">
-            <button className="ac-sidebar-brand" onClick={() => navigate('/')} aria-label="返回 NovelCraft 首页">
+            <button className="ac-sidebar-brand" onClick={() => navigate('/')} aria-label="返回妙笔写作首页">
               <span className="ac-brand-symbol" aria-hidden="true">文</span>
               <span><strong>Novel<span className="ac-brand-period">Craft</span></strong><small>你的私人创作工坊</small></span>
             </button>

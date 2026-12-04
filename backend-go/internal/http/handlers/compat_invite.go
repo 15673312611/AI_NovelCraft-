@@ -30,9 +30,15 @@ func (h *CompatHandler) InviteRecords(c *gin.Context) {
 		return
 	}
 	page := queryInt(c, "page", 0)
+	if page < 0 {
+		page = 0
+	}
 	size := queryInt(c, "size", 20)
 	if size <= 0 {
 		size = 20
+	}
+	if size > 100 {
+		size = 100
 	}
 	rows, total := h.services.Invite.GetInviteRecords(userID, page, size)
 	pageResult := model.NewPageResult(rows, total, page, size)

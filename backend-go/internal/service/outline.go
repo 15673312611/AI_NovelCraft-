@@ -75,15 +75,9 @@ func (s *OutlineService) UpdateByNovelID(novelID int64, payload map[string]any) 
 		}, nil
 	}
 
-	// 两步写（novels.outline + novel_outlines）必须同事务提交；create 分支
-	// 先 FOR UPDATE 锁定已存在行，避免并发插入重复大纲。
+	// 新表是唯一写入源；novels.outline 仅作为旧数据的兼容兜底，避免继续
+	// 为每次编辑保存一份完整的重复长文本。
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{
-			"outline":    outlineText,
-			"updated_at": now,
-		}).Error; err != nil {
-			return err
-		}
 		var existingID int64
 		if err := tx.Raw(`
 			SELECT id

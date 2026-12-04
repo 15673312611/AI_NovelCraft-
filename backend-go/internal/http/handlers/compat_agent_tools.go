@@ -246,6 +246,10 @@ func (h *CompatHandler) loadAgentRunArtifacts(id int64) []map[string]any {
 }
 
 func (h *CompatHandler) appendAgentRunEvent(runID int64, eventType, stepKey, title, content, status string, payload any) {
+	// Replies are user-visible content; progress and successful tool traces are not.
+	if (eventType == "timeline" || eventType == "tool") && status != "failed" && status != "error" {
+		return
+	}
 	if !h.services.Schema.TableExists("agent_run_events") {
 		return
 	}

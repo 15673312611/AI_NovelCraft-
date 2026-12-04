@@ -1,70 +1,118 @@
 package service
 
 import (
-	"math/rand"
 	"strings"
 	"testing"
+
+	"gorm.io/gorm"
 )
 
-func TestEditorialStoryEdits(t *testing.T) {
-	base := strings.Repeat("庭院里的微风轻轻吹过。", 50) + "林川知道秘密，将玉佩交给苏棠。"
-	archive := `{"protagonist":{"name":"林川"},"characters":{"苏棠":{}},"facts":[{"entity":"玉佩","aliases":["信物"],"evidence":"将玉佩交给苏棠"}]}`
-	tests := []struct {
-		name, content string
-		reuse         bool
-	}{
-		{"标点排版", strings.ReplaceAll(base, "。", "！\n"), true},
-		{"单处措辞", strings.Replace(base, "微风", "清风", 1), true},
-		{"相隔很远的两处错字", strings.Replace(strings.Replace(base, "庭院", "庭苑", 1), "微风轻轻吹过。林川", "微风轻轻拂过。林川", 1), true},
-		{"人物知情度", strings.Replace(base, "知道", "不知道", 1), false},
-		{"人物换名", strings.Replace(base, "苏棠", "苏糖", 1), false},
-		{"物品归属", strings.Replace(base, "交给苏棠", "交给自己", 1), false},
-		{"剧情证据改变", strings.Replace(base, "将玉佩交给", "把信物交给", 1), false},
-		{"数字改变", strings.Replace(base, "轻轻", "三次", 1), false},
-		{"大段改写", strings.ReplaceAll(base, "微风", "清风"), false},
-		{"删除章节", "", false},
+func TestStylisticSavePreservesLedgerAndReaderIdeas(t *testing.T) {
+	s := memoryTestServices(t)
+	if err := s.EnsureInspirationSchema(); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isEditorialStoryEdit(base, tt.content, archive); got != tt.reuse {
-				t.Fatalf("reuse = %v, want %v", got, tt.reuse)
-			}
-		})
+	const archive = `{"protagonist":{"name":"林川"},"characters":{},"facts":[]}`
+	base := strings.Repeat("庭院里的微风轻轻吹过。", 30) + "林川收起信件。"
+	for index, content := range []string{base, "林川来到渡口。"} {
+		number := index + 1
+		if err := s.DB.Table("chapters").Create(map[string]any{"id": number, "novel_id": 1, "chapter_number": number, "content": content}).Error; err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := s.ClaimStoryMemory(1, number, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CommitStoryMemory(1, number, content, archive, archive, "原摘要", 0, attempt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.MutateInspiration(1, func(_ *gorm.DB, state *InspirationState) error {
+		state.Jobs[1] = InspirationJob{State: "ready", Completed: true, SourceHash: ContentHash(base), BodyHash: InspirationBodyHash(base)}
+		state.Entries = []InspirationEntry{
+			{ID: 1, Stage: "POOL", Status: "ACTIVE", Sources: []InspirationSource{{ChapterNumber: 1, SourceHash: ContentHash(base), BodyHash: InspirationBodyHash(base), Evidence: "林川收起信件。"}}, Resolution: &InspirationResolution{ChapterNumber: 1, SourceHash: ContentHash(base), BodyHash: InspirationBodyHash(base)}},
+			{ID: 2, Stage: "POOL", Status: "ACTIVE", Sources: []InspirationSource{{ChapterNumber: 1, SourceHash: ContentHash("本来就失效的原文"), BodyHash: InspirationBodyHash("本来就失效的原文")}}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MutateInspiration(1, func(_ *gorm.DB, state *InspirationState) error {
+		state.Entries[0].ConfirmedFingerprint = state.Entries[0].ObservedFingerprint
+		state.Entries[0].AuthorConfirmed = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	styled := strings.Repeat("风从院墙外掠过，树影落在石阶上。", 30) + "信件被林川揣进怀里。"
+	if _, err := s.Chapter.Update(1, map[string]any{"content": styled, "expectedContent": base, "storyMemoryEditMode": "style"}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.StoryMemoryStatus(1, 3)
+	if err != nil || status.ValidThrough != 2 || status.PendingCount != 0 || status.Chapters[1].ReviewRequired {
+		t.Fatalf("style edit triggered memory sync: %+v %v", status, err)
+	}
+	var job ChapterMemoryJob
+	if err := s.DB.Where("novel_id = 1 AND chapter_number = 1").Take(&job).Error; err != nil || job.SourceHash != ContentHash(base) || job.AcceptedHash != ContentHash(styled) || job.SourceContent != base || job.AttemptCount != 1 {
+		t.Fatalf("style edit lost memory provenance: %+v %v", job, err)
+	}
+	var snapshot string
+	if err := s.DB.Table("chapter_narrative_states").Select("state_json").Where("novel_id = 1 AND chapter_number = 1").Scan(&snapshot).Error; err != nil || snapshot != archive {
+		t.Fatalf("style edit rewrote ledger contents: %q %v", snapshot, err)
+	}
+	ideas, err := s.InspirationState(1)
+	if err != nil || ideas.Jobs[1].State != "ready" || ideas.Entries[0].ReviewRequired || !ideas.Entries[0].AuthorConfirmed || !ideas.Entries[1].ReviewRequired {
+		t.Fatalf("style edit invalidated valid ideas or accepted an old stale source: %+v %v", ideas, err)
+	}
+	if ideas.Entries[0].Sources[0].Evidence != "林川收起信件。" || ideas.Entries[0].Sources[0].SourceHash != ContentHash(base) {
+		t.Fatal("style edit rewrote original inspiration provenance")
+	}
+	if _, err := s.Chapter.Update(1, map[string]any{"content": "过时的润色结果", "expectedContent": base, "storyMemoryEditMode": "style"}); err == nil {
+		t.Fatal("stale stylistic result overwrote a newer prose version")
+	}
+	if err := s.DB.Model(&ChapterMemoryJob{}).Where("novel_id = 1 AND chapter_number = 1").Update("state", "failed").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Chapter.Update(1, map[string]any{"content": styled + "新的润色。", "storyMemoryEditMode": "style"}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.StoryMemoryStatus(1, 3)
+	if err != nil || status.PendingFrom != 1 {
+		t.Fatalf("style flag promoted an already invalid ledger: %+v %v", status, err)
 	}
 }
 
-func TestStoryEditDistanceAgainstReference(t *testing.T) {
-	rng := rand.New(rand.NewSource(17))
-	for n := 0; n < 500; n++ {
-		a, b := make([]rune, rng.Intn(24)), make([]rune, rng.Intn(24))
-		for i := range a {
-			a[i] = rune('甲' + rng.Intn(4))
+func TestImportedPrefixKeepsMemoryAfterManualEditsAndStyling(t *testing.T) {
+	s := prepareGraphMigration(t)
+	if err := s.EnsureStoryMemorySchema(); err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []struct {
+		number int
+		text   string
+		style  bool
+	}{
+		{1, "作者手动替换整章：人物、地点和事件全部改写。", false},
+		{2, "作者重新写了第二章，与原稿不同。", false},
+		{3, "以另一种文风描述第三章中的相同事情。", true},
+	} {
+		payload := map[string]any{"content": edit.text}
+		if edit.style {
+			payload["storyMemoryEditMode"] = "style"
 		}
-		for i := range b {
-			b[i] = rune('甲' + rng.Intn(4))
+		if _, err := s.Chapter.Update(int64(edit.number), payload); err != nil {
+			t.Fatal(err)
 		}
-		row := make([]int, len(b)+1)
-		for j := range row {
-			row[j] = j
-		}
-		for i, x := range a {
-			prev := row[0]
-			row[0] = i + 1
-			for j, y := range b {
-				cost := 0
-				if x != y {
-					cost = 1
-				}
-				old := row[j+1]
-				row[j+1] = min(row[j]+1, row[j+1]+1, prev+cost)
-				prev = old
-			}
-		}
-		for limit := 1; limit <= 8; limit++ {
-			if got := storyEditDistanceWithin(a, b, limit); got != (row[len(b)] <= limit) {
-				t.Fatalf("a=%q b=%q distance=%d limit=%d got=%v", string(a), string(b), row[len(b)], limit, got)
-			}
-		}
+	}
+	status, err := s.StoryMemoryStatus(1, 4)
+	if err != nil || status.ValidThrough != 3 || status.PendingCount != 0 {
+		t.Fatalf("styling rebuilt an imported prefix: %+v %v", status, err)
+	}
+	var attempts, archives int64
+	s.DB.Model(&ChapterMemoryJob{}).Select("COALESCE(SUM(attempt_count),0)").Scan(&attempts)
+	s.DB.Model(&StoryMemoryArchive{}).Count(&archives)
+	if attempts != 0 || archives != 1 {
+		t.Fatalf("styling duplicated graph history: attempts=%d archives=%d", attempts, archives)
 	}
 }
 
@@ -122,7 +170,7 @@ func TestEditorialReusePreservesMemoryAndAccumulatedChanges(t *testing.T) {
 	if err := s.CommitStoryMemory(1, 2, second, archive, archive, "摘要", 1, attempt); err != nil {
 		t.Fatal(err)
 	}
-	// Each save is one letter, but the cumulative rewrite must eventually invalidate.
+	// Repeated small manual saves are not accumulated into a hidden validator.
 	for i := 0; i < 10; i++ {
 		edited = strings.Replace(edited, "微风", "清风", 1)
 		if _, err := s.Chapter.Update(1, map[string]any{"content": edited}); err != nil {
@@ -130,10 +178,31 @@ func TestEditorialReusePreservesMemoryAndAccumulatedChanges(t *testing.T) {
 		}
 	}
 	status, _ = s.StoryMemoryStatus(1, 0)
-	if status.PendingFrom != 1 || !status.Chapters[1].ReviewRequired {
-		t.Fatalf("many small saves hid a rewrite: %+v", status)
+	if status.PendingFrom != 0 {
+		t.Fatalf("repeated small edits triggered memory synchronization: %+v", status)
 	}
-	if _, err := s.ClaimStoryMemoryIfNeeded(1, 2, second); err == nil {
-		t.Fatal("model work allowed with an invalid predecessor")
+	// Manual saves of any size, including clearing and restoring the body,
+	// keep the existing ledger and do not request another paid extraction.
+	for _, content := range []string{"整章重写：故事转到另一个地方，所有人物和事件均已改写。", "", " \n\t", "作者重新写好的正文。"} {
+		updated, err := s.Chapter.Update(1, map[string]any{"content": content})
+		if err != nil || updated.Content != content {
+			t.Fatalf("manual save did not retain prose: %+v %v", updated, err)
+		}
+		status, err = s.StoryMemoryStatus(1, 3)
+		if err != nil || status.PendingCount != 0 || status.ValidThrough != 2 || status.Chapters[len(status.Chapters)-1].ReviewRequired {
+			t.Fatalf("manual rewrite triggered memory synchronization: %+v %v", status, err)
+		}
+		if err := s.DB.Where("novel_id = 1 AND chapter_number = 1").Take(&job).Error; err != nil || job.AttemptCount != 1 || job.SourceHash != ContentHash(base) || job.SourceContent != base || job.AcceptedHash != ContentHash(content) {
+			t.Fatalf("manual save changed extraction provenance: %+v %v", job, err)
+		}
+		if updated.Summary != "原摘要" {
+			t.Fatal("manual save discarded the existing summary")
+		}
+	}
+	if attempt, err := s.ClaimStoryMemoryIfNeeded(1, 1, "作者重新写好的正文。"); err != nil || attempt != 0 {
+		t.Fatalf("manual rewrite requested another extraction: attempt=%d err=%v", attempt, err)
+	}
+	if attempt, err := s.ClaimStoryMemoryIfNeeded(1, 2, second); err != nil || attempt != 0 {
+		t.Fatalf("manual rewrite invalidated later memory: attempt=%d err=%v", attempt, err)
 	}
 }

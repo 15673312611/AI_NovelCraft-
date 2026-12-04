@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useSelector, useDispatch } from 'react-redux'
 import { RootState, AppDispatch } from '@/store'
 import { fetchNovels } from '@/store/slices/novelSlice'
-import novelVolumeService, { NovelVolume } from '@/services/novelVolumeService'
+import { getNovelWritingEntry } from '@/services/novelWritingEntry'
 import api from '@/services/api'
 import { 
   PlusIcon, 
@@ -72,22 +72,8 @@ const ModernDashboard: React.FC = () => {
   // 直达写作逻辑
   const enterWritingDirectly = async (novelId: number) => {
     try {
-      const volumes: NovelVolume[] = await novelVolumeService.getVolumesByNovelId(String(novelId))
-      if (!volumes || volumes.length === 0) {
-        navigate(`/novels/${novelId}/volumes`)
-        return
-      }
-      const byInProgress = volumes.find(v => v.status === 'IN_PROGRESS')
-      // @ts-ignore
-      const byDetailed = volumes.find((v: any) => v?.contentOutline && v.contentOutline.length >= 100)
-      const target = byInProgress || byDetailed || null
-      if (target && target.id) {
-        navigate(`/novels/${novelId}/writing-studio`, {
-          state: { initialVolumeId: target.id, sessionData: null }
-        })
-        return
-      }
-      navigate(`/novels/${novelId}/volumes`)
+      const novel = novels.find(item => item.id === novelId)
+      if (novel) navigate(await getNovelWritingEntry(novel))
     } catch (e) {
       console.error('进入写作页失败:', e)
       navigate(`/novels/${novelId}/volumes`)

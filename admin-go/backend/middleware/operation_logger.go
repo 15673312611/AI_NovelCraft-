@@ -12,7 +12,7 @@ func OperationLogger(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Next()
 
-		if c.Request.Method == http.MethodOptions {
+		if db == nil || c.Request.Method == http.MethodOptions || c.Writer.Status() < http.StatusBadRequest {
 			return
 		}
 

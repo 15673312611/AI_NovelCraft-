@@ -44,20 +44,12 @@ import type { Template } from '@/types'
 import { ActionButton, PageContainer, StatCard, StatusTag } from '@/components'
 import { designTokens } from '@/theme'
 
-const { Text, Title, Paragraph } = Typography
+const { Text, Paragraph } = Typography
 
 type ScopeFilter = 'all' | 'required' | 'official' | 'custom'
 type StatusFilter = 'all' | 'active' | 'inactive'
 
 const shouldForwardProp = (prop: string) => !prop.startsWith('$')
-
-const HeroCard = styled(Card)`
-  border-radius: ${designTokens.radii.xl};
-  border-color: rgba(37, 99, 235, 0.14);
-  background:
-    radial-gradient(circle at right top, rgba(37, 99, 235, 0.16), transparent 28%),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.96) 100%);
-`
 
 const ScopeGrid = styled.div`
   display: grid;
@@ -104,6 +96,9 @@ const Block = styled.div`
 `
 
 const CATEGORY_META: Record<string, { label: string; icon: ReactNode; accent: string; background: string }> = {
+  inspiration_read: { label: '灵感·单章重读', icon: <FileTextOutlined />, accent: '#d97706', background: '#fff7ed' },
+  inspiration_consolidate: { label: '灵感·去重整合', icon: <ClusterOutlined />, accent: '#d97706', background: '#fff7ed' },
+  inspiration_outline: { label: '灵感·章纲采用', icon: <PartitionOutlined />, accent: '#d97706', background: '#fff7ed' },
   chapter_outline: { label: '卷内细纲', icon: <PartitionOutlined />, accent: '#7c3aed', background: '#f5f3ff' },
   review: { label: 'AI 审稿', icon: <FileTextOutlined />, accent: '#0f766e', background: '#ecfeff' },
   system_chain: { label: '系统链路', icon: <KeyOutlined />, accent: '#1d4ed8', background: '#dbeafe' },
@@ -123,9 +118,14 @@ const CATEGORY_META: Record<string, { label: string; icon: ReactNode; accent: st
   chapter: { label: '章节写作', icon: <FileTextOutlined />, accent: '#2563eb', background: '#eff6ff' },
   polish: { label: 'AI 润色', icon: <ToolOutlined />, accent: '#d97706', background: '#fff7ed' },
   remove: { label: 'AI 消痕', icon: <ToolOutlined />, accent: '#64748b', background: '#f8fafc' },
+  remove_strong: { label: '强力消痕', icon: <ToolOutlined />, accent: '#64748b', background: '#f8fafc' },
+  remove_strong_review: { label: '强力消痕·全文校对', icon: <ToolOutlined />, accent: '#64748b', background: '#f8fafc' },
 }
 
 const CATEGORY_ORDER = [
+  'inspiration_read',
+  'inspiration_consolidate',
+  'inspiration_outline',
   'chapter_outline',
   'review',
   'system_chain',
@@ -145,6 +145,8 @@ const CATEGORY_ORDER = [
   'chapter',
   'polish',
   'remove',
+  'remove_strong',
+  'remove_strong_review',
   'other',
 ] as const
 
@@ -209,8 +211,13 @@ function getCategoryMeta(category?: string) {
 function getBoundCategoryByPromptKey(promptKey?: string | null) {
   const key = String(promptKey || '').trim()
   if (!key) return null
+  if (key === 'inspiration.reader.v1') return 'inspiration_read'
+  if (key === 'inspiration.consolidate.v1') return 'inspiration_consolidate'
+  if (key === 'inspiration.outline.v1') return 'inspiration_outline'
   if (key === 'volume.chapter_outline.next_batch.json.v2') return 'chapter_outline'
   if (key === 'editing.trace_removal.system') return 'remove'
+  if (key === 'editing.trace_removal.strong.v1') return 'remove_strong'
+  if (key === 'editing.trace_removal.review.v1') return 'remove_strong_review'
   if (key === 'editing.manuscript_review.system') return 'review'
   if (SYSTEM_CHAIN_PROMPT_KEYS.has(key)) return 'system_chain'
   if (key.startsWith('short_story.')) return 'short_story'
@@ -228,6 +235,12 @@ function getEffectiveCategory(template?: Pick<Template, 'category' | 'promptKey'
   const boundCategory = getBoundCategoryByPromptKey(template?.promptKey)
   if (boundCategory) return boundCategory
   return template?.category || 'other'
+}
+
+// Group both modes in AI 消痕 while preserving their distinct runtime categories.
+function getCategoryGroup(template: Pick<Template, 'category' | 'promptKey'>) {
+  const category = getEffectiveCategory(template)
+  return category === 'remove_strong' || category === 'remove_strong_review' ? 'remove' : category
 }
 
 function getScope(template: Template): Exclude<ScopeFilter, 'all'> {
@@ -402,11 +415,10 @@ const TemplateList = () => {
   const requiredTemplates = templates.filter((item) => getScope(item) === 'required')
   const officialTemplates = templates.filter((item) => getScope(item) === 'official')
   const customTemplates = templates.filter((item) => getScope(item) === 'custom')
-  const totalUsage = templates.reduce((sum, item) => sum + (item.usageCount || 0), 0)
 
   const categoryCounts = templates.reduce<Record<string, number>>((counts, item) => {
     if (item.isActive) {
-      const category = getEffectiveCategory(item)
+      const category = getCategoryGroup(item)
       counts[category] = (counts[category] || 0) + 1
     }
     return counts
@@ -418,7 +430,7 @@ const TemplateList = () => {
     if (rankDiff !== 0) return rankDiff
     return getCategoryMeta(a).label.localeCompare(getCategoryMeta(b).label, 'zh-CN')
   }
-  const categories = Array.from(new Set(['chapter_outline', 'remove', 'review', ...templates.map((item) => getEffectiveCategory(item))])).sort(compareCategories)
+  const categories = Array.from(new Set(['chapter_outline', 'remove', 'review', ...templates.map((item) => getCategoryGroup(item))])).sort(compareCategories)
 
   const searchText = keyword.trim().toLowerCase()
   const filteredTemplates = templates
@@ -427,7 +439,7 @@ const TemplateList = () => {
       if (scopeFilter !== 'all' && getScope(template) !== scopeFilter) return false
       if (statusFilter === 'active' && !template.isActive) return false
       if (statusFilter === 'inactive' && template.isActive) return false
-      if (categoryFilter !== 'all' && getEffectiveCategory(template) !== categoryFilter) return false
+      if (categoryFilter !== 'all' && getCategoryGroup(template) !== categoryFilter) return false
       if (!searchText) return true
       return [template.name, template.description, template.promptKey, template.variables, template.content].join(' ').toLowerCase().includes(searchText)
     })
@@ -435,7 +447,7 @@ const TemplateList = () => {
       const order = { required: 0, official: 1, custom: 2 }
       const scopeDiff = order[getScope(a)] - order[getScope(b)]
       if (scopeDiff !== 0) return scopeDiff
-      const categoryDiff = compareCategories(getEffectiveCategory(a), getEffectiveCategory(b))
+      const categoryDiff = compareCategories(getCategoryGroup(a), getCategoryGroup(b))
       if (categoryDiff !== 0) return categoryDiff
       const sortDiff = (a.sortOrder || 0) - (b.sortOrder || 0)
       if (sortDiff !== 0) return sortDiff
@@ -444,7 +456,10 @@ const TemplateList = () => {
 
   const editingScope = editingTemplate ? getScope(editingTemplate) : 'official'
   const promptKeyLocked = Boolean(editingTemplate?.promptKey) || (editingTemplate?.type || 'official') !== 'official'
-  const editingCategory = Form.useWatch('category', form)
+  // Form.useWatch is undefined during the first render before the drawer
+  // initializes its fields. Keep all category checks render-safe so the page
+  // can open even when no template has been selected yet.
+  const editingCategory = Form.useWatch<string>('category', form) || ''
   const variablePreview = parseVariables(Form.useWatch('variables', form))
 
   const columns: ColumnsType<Template> = [
@@ -540,7 +555,7 @@ const TemplateList = () => {
       fixed: 'right',
       render: (_, record) => {
         const scope = getScope(record)
-        const canSetDefault = record.type === 'official' && (scope !== 'required' || ['chapter_outline', 'remove', 'review'].includes(getEffectiveCategory(record))) && !record.isDefault
+        const canSetDefault = record.type === 'official' && (scope !== 'required' || ['chapter_outline', 'remove', 'review', 'inspiration_read', 'inspiration_consolidate', 'inspiration_outline'].includes(getEffectiveCategory(record))) && !record.isDefault
         const canDelete = scope !== 'required'
         return (
           <Space wrap size={6}>
@@ -583,21 +598,6 @@ const TemplateList = () => {
         </Space>
       }
     >
-      <HeroCard styles={{ body: { padding: 24 } }}>
-        <Space direction="vertical" size={14} style={{ display: 'flex' }}>
-          <Text style={{ color: designTokens.colors.primary, fontWeight: 700 }}>Prompt Governance</Text>
-          <Title level={3} style={{ margin: 0, fontSize: 30, letterSpacing: '-0.04em' }}>先看绑定关系，再改提示词内容</Title>
-          <Text style={{ color: designTokens.text.secondary, fontSize: 15, lineHeight: 1.8 }}>
-            带 <Text code>prompt_key</Text> 的模板属于系统必需项，后端会按固定场景直接读取。没有绑定键但属于 <Text code>official</Text> 的模板更适合做默认方案、候选版本和试验场。
-          </Text>
-          <ChipWrap>
-            <StatusTag status="default" text={`活跃模板 ${templates.filter((item) => item.isActive).length}`} showIcon={false} />
-            <StatusTag status="default" text={`总调用 ${totalUsage}`} showIcon={false} />
-            <StatusTag status="default" text={`业务分类 ${categories.length}`} showIcon={false} />
-          </ChipWrap>
-        </Space>
-      </HeroCard>
-
       <Row gutter={[20, 20]}>
         <Col xs={24} sm={12} xl={6}><StatCard title="模板总数" value={templates.length} icon={<FileTextOutlined />} gradient={['#2563eb', '#60a5fa']} loading={loading} /></Col>
         <Col xs={24} sm={12} xl={6}><StatCard title="系统必需" value={requiredTemplates.length} icon={<KeyOutlined />} gradient={['#2563eb', '#3b82f6']} loading={loading} /></Col>
@@ -703,7 +703,23 @@ const TemplateList = () => {
             <Space direction="vertical" size={14} style={{ display: 'flex' }}>
               <Text style={{ color: designTokens.text.primary, fontWeight: 700 }}>基本信息</Text>
               <Form.Item name="name" label="模板名称" rules={[{ required: true, message: '请输入模板名称' }]}><Input placeholder="例如：卷规划批量章纲 JSON 输出模板" /></Form.Item>
-              <Form.Item name="category" label="业务分类" rules={[{ required: true, message: '请选择业务分类' }]}><Select style={{ width: '100%' }} options={['chapter_outline', 'remove', 'review', 'system_chain', '创作设定·世界观', '创作设定·角色档案', '创作设定·爽点体系', '创作设定·第一卷蓝图', 'short_story', 'script', 'outline', 'volume', 'volume_split', 'writing', 'summary', 'agentic', 'editing'].map((category) => ({ label: getCategoryMeta(category).label, value: category }))} /></Form.Item>
+              <Form.Item name="category" label="业务分类" rules={[{ required: true, message: '请选择业务分类' }]}><Select style={{ width: '100%' }} options={['chapter_outline', 'inspiration_read', 'inspiration_consolidate', 'inspiration_outline', 'remove', 'remove_strong', 'remove_strong_review', 'review', 'system_chain', '创作设定·世界观', '创作设定·角色档案', '创作设定·爽点体系', '创作设定·第一卷蓝图', 'short_story', 'script', 'outline', 'volume', 'volume_split', 'writing', 'summary', 'agentic', 'editing'].map((category) => ({ label: getCategoryMeta(category).label, value: category }))} /></Form.Item>
+              {editingCategory === 'remove_strong' && (
+                <Alert type="info" showIcon message="AI 消痕 · 强力模式"
+                  description="v5第一阶段重组句法、转成普通白话，清理空套话，保留事实与设定；每批12段只返回正文，段数异常自动逐段重试。第二阶段对照全文修错漏，保留通顺白话。" />
+              )}
+              {editingCategory === 'remove_strong_review' && (
+                <Alert type="info" showIcon message="强力消痕 · 全文校对"
+                  description={'v5对照 i/src/out（编号/原稿/初改稿）检查人名、设定、数字、动作和对白，清除残留空套话与重复，保留初稿通顺白话。仅输出修改段落：{"i":1,"out":"修订后的完整自然段"}，无修改输出 {"none":true}。不统一压缩，不合并或删除自然段。'} />
+              )}
+              {editingCategory.startsWith('inspiration_') && (
+                <Alert type="info" showIcon message="自动使用本分类的默认官方模板"
+                  description={editingCategory === 'inspiration_read'
+                    ? '每章正文保存后独立调用，只提供该章完整正文；输出 candidates，最多三条，每条包含原文 evidence、expectation、possibilities、entities。'
+                    : editingCategory === 'inspiration_consolidate'
+                      ? '生成章纲前单独调用。输入候选、相关旧条目和近期真实账本证据，输出 actions 和 resolutions；不要整份改写灵感池。'
+                      : '追加到章纲系统提示词，不额外调用模型。规定事实、世界观、灵感、卷蓝图的关系，以及每章 inspirationUses 的采用记录。'} />
+              )}
               {editingCategory === 'volume_split' && (
                 <Alert
                   type="info"

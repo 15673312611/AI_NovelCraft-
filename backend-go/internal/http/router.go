@@ -16,7 +16,7 @@ import (
 
 func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 	router := gin.New()
-	router.Use(middleware.Recovery(), middleware.CORS(), gin.Logger(), middleware.SecurityRequestLogger(services.DB, cfg.Server.APIPrefix))
+	router.Use(ApplicationErrorLogger(services), middleware.Recovery(), middleware.CORS(), middleware.SecurityRequestLogger(services.DB, cfg.Server.APIPrefix))
 
 	api := router.Group(cfg.Server.APIPrefix)
 	api.GET("/health", func(c *gin.Context) {
@@ -80,6 +80,9 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.PUT("/novels/:novelId/foundation/:asset", foundationHandler.UpdateAsset)
 		protected.PUT("/novels/:novelId/foundation/characters/:profileId", foundationHandler.UpdateCharacter)
 		protected.POST("/novels/:novelId/import/finalize", compatHandler.FinalizeImportedNovel)
+		protected.POST("/novels/:novelId/import/finalize-stream", compatHandler.FinalizeImportedNovelStream)
+		protected.POST("/novels/:novelId/import/prepare", compatHandler.PrepareImportedNovel)
+		protected.GET("/novels/:novelId/import/status", compatHandler.ImportedNovelStatus)
 		protected.GET("/novels/:novelId/ai-history", compatHandler.AIHistoryList)
 		protected.DELETE("/novels/:novelId/ai-history/:id", compatHandler.AIHistoryDelete)
 		protected.DELETE("/novels/:novelId/ai-history", compatHandler.AIHistoryClear)
@@ -109,6 +112,8 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.POST("/documents/:documentId/auto-save", documentHandler.AutoSave)
 		protected.DELETE("/documents/:documentId", documentHandler.Delete)
 		protected.GET("/novels/:novelId/documents/search", documentHandler.Search)
+		protected.GET("/novels/:novelId/writing/search", documentHandler.SearchWriting)
+		protected.POST("/novels/:novelId/writing/replace-all", documentHandler.ReplaceWriting)
 		protected.POST("/novels/:novelId/init-folders", documentHandler.InitDefaultFolders)
 
 		protected.GET("/outline/novel/:novelId", outlineHandler.GetByNovelID)
@@ -124,6 +129,7 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.GET("/volumes/chapter-outline", volumeHandler.GetChapterOutline)
 		protected.GET("/volumes/:volumeId/chapter-outlines", volumeHandler.ListChapterOutlines)
 		protected.PUT("/volumes/chapter-outline/:outlineId", volumeHandler.UpdateChapterOutline)
+		protected.DELETE("/volumes/chapter-outline/:outlineId", volumeHandler.DeleteChapterOutline)
 		protected.POST("/volumes/chapter-outline", volumeHandler.CreateChapterOutline)
 		protected.POST("/volumes/:volumeId/chapter-outlines/generate", volumeHandler.GenerateChapterOutlines)
 		protected.POST("/volumes/:volumeId/chapter-outlines/regenerate", volumeHandler.RegenerateChapterOutlines)
@@ -251,6 +257,13 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.PUT("/video-scripts/:id/config", compatHandler.VideoScriptAction)
 
 		protected.GET("/novels/:novelId/memory/status", compatHandler.StoryMemoryStatus)
+		protected.POST("/novels/:novelId/memory/migrate", compatHandler.MigrateLegacyGraphMemory)
+		protected.GET("/novels/:novelId/inspirations", compatHandler.GetInspirationPool)
+		protected.PATCH("/novels/:novelId/inspirations/:entryId", compatHandler.UpdateInspiration)
+		protected.POST("/novels/:novelId/inspirations/read", compatHandler.ReadInspirationChapter)
+		protected.POST("/novels/:novelId/inspirations/consolidate", compatHandler.ConsolidateInspirationPool)
+		protected.GET("/novels/:novelId/writing-extraction-settings", compatHandler.GetWritingExtractionSettings)
+		protected.PUT("/novels/:novelId/writing-extraction-settings", compatHandler.SaveWritingExtractionSettings)
 		protected.POST("/novels/:novelId/memory/rebuild", compatHandler.RebuildStoryMemory)
 		protected.POST("/novels/:novelId/context-preview", compatHandler.StoryContextPreview)
 		protected.POST("/novels/:novelId/continuity-check", compatHandler.StoryContinuityCheck)

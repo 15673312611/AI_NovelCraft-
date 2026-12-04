@@ -370,7 +370,8 @@ const PromptOptimizer = () => {
         model: model.model,
         messages,
         temperature: 0.7,
-        max_tokens: 2000,
+        max_tokens: 25000,
+        ...(model.model.toLowerCase().includes('gemini') && { reasoning: { max_tokens: 1000 } }),
       }),
       signal,
     })

@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // parseConfigFloat 解析浮点配置，失败返回默认值。
@@ -56,6 +58,58 @@ var inviteConfigFieldMap = map[string]string{
 	"maxBindPerIPPerDay":     "invite_max_bind_per_ip_per_day",
 }
 
+var inviteConfigDefaults = map[string]string{
+	"enabled": "true", "rewardMode": "BOTH", "registerInviterCredits": "100000",
+	"rebatePercent": "10", "blockSameIP": "true", "blockSameDevice": "true",
+	"requireInviteeVerified": "true", "maxBindPerIPPerDay": "2",
+}
+
+// Validate the entire request before writing any key. Zero explicitly disables a reward/cap.
+func validateInviteConfig(body map[string]interface{}) (map[string]string, error) {
+	values := make(map[string]string, len(body))
+	for field, value := range body {
+		key, exists := inviteConfigFieldMap[field]
+		if !exists {
+			return nil, fmt.Errorf("未知邀请配置项: %s", field)
+		}
+		switch field {
+		case "enabled", "blockSameIP", "blockSameDevice", "requireInviteeVerified":
+			flag, ok := value.(bool)
+			if !ok {
+				return nil, fmt.Errorf("%s 必须是布尔值", field)
+			}
+			values[key] = strconv.FormatBool(flag)
+		case "rewardMode":
+			mode, ok := value.(string)
+			mode = strings.ToUpper(strings.TrimSpace(mode))
+			if !ok || (mode != "REGISTER_ONLY" && mode != "RECHARGE_ONLY" && mode != "BOTH") {
+				return nil, fmt.Errorf("奖励模式不合法")
+			}
+			values[key] = mode
+		default:
+			number, ok := value.(float64)
+			if !ok || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+				return nil, fmt.Errorf("%s 必须是非负数", field)
+			}
+			limit := 100000000.0
+			if field == "rebatePercent" || field == "inviteeBonusPercent" {
+				limit = 100
+			}
+			if number > limit {
+				return nil, fmt.Errorf("%s 不能超过 %g", field, limit)
+			}
+			if (field == "maxRewardedInvitees" || field == "maxBindPerIPPerDay") && number != math.Trunc(number) {
+				return nil, fmt.Errorf("%s 必须是整数", field)
+			}
+			if math.Abs(number*100-math.Round(number*100)) > 0.00001 {
+				return nil, fmt.Errorf("%s 最多保留两位小数", field)
+			}
+			values[key] = strconv.FormatFloat(number, 'f', -1, 64)
+		}
+	}
+	return values, nil
+}
+
 func (h *CreditHandler) GetInviteConfig(c *gin.Context) {
 	if !h.schema.TableExists("invite_relations") {
 		c.JSON(http.StatusOK, gin.H{"enabled": false, "uninitialized": true})
@@ -64,13 +118,16 @@ func (h *CreditHandler) GetInviteConfig(c *gin.Context) {
 	result := gin.H{}
 	for field, key := range inviteConfigFieldMap {
 		raw := h.getConfig(key)
+		if strings.TrimSpace(raw) == "" {
+			raw = inviteConfigDefaults[field]
+		}
 		switch field {
 		case "enabled", "blockSameIP", "blockSameDevice", "requireInviteeVerified":
 			result[field] = raw == "true" || raw == "1"
 		case "rewardMode":
 			mode := strings.ToUpper(strings.TrimSpace(raw))
 			if mode == "" {
-				mode = "RECHARGE_ONLY"
+				mode = "BOTH"
 			}
 			result[field] = mode
 		case "maxRewardedInvitees", "maxBindPerIPPerDay":
@@ -79,6 +136,8 @@ func (h *CreditHandler) GetInviteConfig(c *gin.Context) {
 			result[field] = parseConfigFloat(raw, 0)
 		}
 	}
+	result["rewardAsset"] = "CREDITS"
+	result["cashbackEnabled"] = false
 	c.JSON(http.StatusOK, result)
 }
 
@@ -88,27 +147,22 @@ func (h *CreditHandler) UpdateInviteConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "参数错误"})
 		return
 	}
-	if mode, ok := body["rewardMode"]; ok {
-		modeStr := strings.ToUpper(strings.TrimSpace(stringifyPaymentConfigValue(mode)))
-		switch modeStr {
-		case "REGISTER_ONLY", "RECHARGE_ONLY", "BOTH":
-			h.upsertConfig(inviteConfigFieldMap["rewardMode"], modeStr)
-		case "":
-			// skip empty
-		default:
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "奖励模式不合法"})
-			return
-		}
+	values, err := validateInviteConfig(body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
 	}
-	for field, key := range inviteConfigFieldMap {
-		if field == "rewardMode" {
-			continue
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		for key, value := range values {
+			if err := tx.Exec(`INSERT INTO system_ai_config (config_key, config_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE config_value = VALUES(config_value)`, key, value).Error; err != nil {
+				return err
+			}
 		}
-		value, exists := body[field]
-		if !exists {
-			continue
-		}
-		h.upsertConfig(key, stringifyPaymentConfigValue(value))
+		return nil
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "保存邀请配置失败"})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
@@ -120,9 +174,15 @@ func (h *CreditHandler) GetInviteRecords(c *gin.Context) {
 		return
 	}
 	page := queryIntDefault(c, "page", 0)
+	if page < 0 {
+		page = 0
+	}
 	size := queryIntDefault(c, "size", 20)
 	if size <= 0 {
 		size = 20
+	}
+	if size > 100 {
+		size = 100
 	}
 	keyword := strings.TrimSpace(c.Query("keyword"))
 
@@ -158,7 +218,7 @@ func (h *CreditHandler) GetInviteRecords(c *gin.Context) {
 		FROM invite_relations r
 		JOIN users u1 ON u1.id = r.inviter_id
 		JOIN users u2 ON u2.id = r.invitee_id
-		WHERE ` + where + `
+		WHERE `+where+`
 		ORDER BY r.id DESC
 		LIMIT ? OFFSET ?
 	`, append(selectArgs, size, page*size)...).Scan(&rows)

@@ -472,6 +472,7 @@ export const sourceService = {
     // 级联删除该作品的节奏模板、爽点链路
     write(PACING_KEY, pacingService.getAll().filter(p => p.sourceId !== id))
     write(CHAIN_KEY, chainService.getAll().filter(c => c.sourceId !== id))
+    write('bd_brainstorms_v1', read<{ sourceId: string }>('bd_brainstorms_v1').filter(b => b.sourceId !== id))
   },
 }
 

@@ -1,0 +1,9 @@
+{
+  "phase": "exploratory",
+  "champion": "v000",
+  "validated_champion": "v000",
+  "next_candidate": "v001",
+  "rounds_completed": 0,
+  "holdout_consumed": false,
+  "next_action": "保存候选的会话内样本并检查事实约束；不作检测收益或部署模型效果声明。"
+}

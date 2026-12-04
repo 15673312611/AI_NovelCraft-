@@ -144,6 +144,9 @@ func (s *AuthService) Register(input RegisterInput, context RegistrationContext)
 		if err := tx.Table("users").Omit("WechatOpenid").Create(&user).Error; err != nil {
 			return err
 		}
+		if err := s.initUserCreditsTx(tx, user.ID); err != nil {
+			return err
+		}
 		if err := s.invite.BindInvite(tx, user.ID, input.Email, input.InviteCode, InviteIdentity{
 			IP:          context.IP,
 			BrowserID:   context.BrowserID,
@@ -151,7 +154,7 @@ func (s *AuthService) Register(input RegisterInput, context RegistrationContext)
 		}); err != nil {
 			return err
 		}
-		return s.initUserCreditsTx(tx, user.ID)
+		return nil
 	})
 	if err != nil {
 		return nil, err

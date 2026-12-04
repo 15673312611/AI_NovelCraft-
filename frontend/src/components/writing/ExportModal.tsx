@@ -34,7 +34,6 @@ import {
   ChapterImportResult,
   getChaptersWithContentByNovel,
   importChaptersFromPreview,
-  postProcessImportedChapters,
   previewChapterImport,
   type Chapter,
 } from '@/services/chapterServiceForStudio'
@@ -245,69 +244,9 @@ const ExportModal: React.FC<ExportModalProps> = ({
       message.success(result.message || `已导入 ${result.importedCount} 章`)
       onCancel()
 
-      Modal.confirm({
-        title: '导入完成，是否继续建立图谱关系等 AI 抽取？',
-        width: 560,
-        okText: '继续抽取',
-        cancelText: '先不处理',
-        content: (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Alert
-              type="info"
-              showIcon
-              message={`本次已导入 ${result.importedCount} 章`}
-              description="继续后会执行章节摘要、记忆提取和图谱关系抽取，逻辑沿用你现有的生成后处理链路。"
-            />
-            <Alert
-              type="warning"
-              showIcon
-              message="该操作会调用 AI，并消耗字数点"
-              description="实际消耗取决于章节长度、模型输入输出与图谱抽取结果。"
-            />
-          </div>
-        ),
-        onOk: async () => {
-          const loadingKey = 'chapter-import-post-process'
-          message.loading({
-            key: loadingKey,
-            content: '正在执行导入后 AI 抽取...',
-            duration: 0,
-          })
-          try {
-            const postProcess = await postProcessImportedChapters(
-              novelId,
-              result.importedChapterIds,
-              {
-                buildMemory: true,
-                buildGraph: true,
-              }
-            )
-
-            message.success({
-              key: loadingKey,
-              content: `AI 抽取完成：摘要/记忆 ${postProcess.memoryProcessedCount} 章，图谱 ${postProcess.graphProcessedCount} 章`,
-            })
-
-            if (postProcess.warnings?.length) {
-              Modal.warning({
-                title: '部分处理未完成',
-                content: (
-                  <List
-                    size="small"
-                    dataSource={postProcess.warnings}
-                    renderItem={item => <List.Item>{item}</List.Item>}
-                  />
-                ),
-              })
-            }
-          } catch (error: any) {
-            console.error('Post process import failed:', error)
-            message.error({
-              key: loadingKey,
-              content: error.message || '导入后 AI 抽取失败',
-            })
-          }
-        },
+      Modal.info({
+        title: '导入完成',
+        content: '请在写作工作台同步故事记忆，完成后即可继续写作。同步会调用 AI 并消耗字数点。',
       })
     } catch (error: any) {
       console.error('Import failed:', error)

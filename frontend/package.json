@@ -7,6 +7,8 @@
     "dev": "vite --port 3200",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "check:writing": "node scripts/check-writing-utils.cjs",
+    "check:writing-state": "node scripts/check-writing-state.cjs",
     "preview": "vite preview",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "lint:fix": "eslint . --ext ts,tsx --fix"

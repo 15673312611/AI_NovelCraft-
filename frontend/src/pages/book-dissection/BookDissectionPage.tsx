@@ -26,18 +26,24 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
+  ArrowLeftOutlined,
   CheckCircleOutlined,
+  ClockCircleOutlined,
   DeleteOutlined,
   EyeOutlined,
   FileTextOutlined,
+  FireOutlined,
   FolderOpenOutlined,
+  InboxOutlined,
   PlusOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
   ScissorOutlined,
+  SearchOutlined,
   StopOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
+import { ArrowRightIcon, BookOpenIcon } from '@heroicons/react/24/outline'
 import { creditService, AIModel } from '@/services/creditService'
 import { getPromptTemplateByKey } from '@/services/promptTemplateService'
 import {
@@ -54,6 +60,12 @@ import {
   pacingService,
   chainService,
 } from '@/services/bookDissectionService'
+import {
+  type DissectionBrainstormSession,
+  brainstormService,
+  streamChatPrompt,
+} from '@/services/bookDissectionBrainstormService'
+import BenchmarkWorkshop from '@/components/book-dissection/BenchmarkWorkshop'
 import './BookDissectionPage.css'
 
 const { TextArea } = Input
@@ -438,45 +450,7 @@ const streamPrompt = async (
   onChunk: (delta: string) => void,
   signal?: AbortSignal,
 ) => {
-  const response = await fetch('/api/ai/chat-stream', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${localStorage.getItem('token')}`,
-    },
-    body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: prompt }] }),
-    signal,
-  })
-  if (!response.ok) throw new Error(`请求失败 ${response.status}`)
-
-  const reader = response.body?.getReader()
-  if (!reader) return
-
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const processLine = (line: string) => {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('data:')) return
-    const data = trimmed.slice(5).trim()
-    if (data === '[DONE]') return
-    try {
-      const json = JSON.parse(data)
-      const delta = json.choices?.[0]?.delta?.content || json.content || ''
-      if (delta) onChunk(delta)
-    } catch {
-      // Ignore partial SSE frames.
-    }
-  }
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    lines.forEach(processLine)
-  }
-  if (buffer.trim()) processLine(buffer)
+  await streamChatPrompt(prompt, modelId, delta => onChunk(delta), signal)
 }
 
 const formatStatus = (status: DissectionChapter['dissectionStatus']) => {
@@ -508,12 +482,21 @@ const ResultText: React.FC<{ text: string }> = ({ text }) => {
   )
 }
 
+const formatCompactWords = (count: number) => {
+  if (count >= 10000) return `${(count / 10000).toFixed(1)}万字`
+  return `${count.toLocaleString()} 字`
+}
+
 const BookDissectionPage: React.FC = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const { sourceId: routeSourceId } = useParams<{ sourceId: string }>()
   const [sources, setSources] = useState<DissectionSource[]>([])
+  const [sourceKeyword, setSourceKeyword] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'done' | 'pending'>('all')
   const [chaptersMap, setChaptersMap] = useState<Record<string, DissectionChapter[]>>({})
+  const [documentsMap, setDocumentsMap] = useState<Record<string, DissectionDocument[]>>({})
+  const [isDraggingFile, setIsDraggingFile] = useState(false)
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null)
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([])
   const [selectedOptionKeys, setSelectedOptionKeys] = useState<string[]>(DEFAULT_OPTION_KEYS)
@@ -531,6 +514,7 @@ const BookDissectionPage: React.FC = () => {
   const [units, setUnits] = useState<PlotUnit[]>([])
   const [pacingList, setPacingList] = useState<PacingTemplate[]>([])
   const [chainList, setChainList] = useState<SatisfactionChain[]>([])
+  const [brainstormsMap, setBrainstormsMap] = useState<Record<string, DissectionBrainstormSession[]>>({})
   const abortRef = useRef<AbortController | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const docContentRef = useRef<HTMLElement | null>(null)
@@ -555,13 +539,62 @@ const BookDissectionPage: React.FC = () => {
     + chainList.filter(c => c.confirmStatus === 'REFERENCE_POOL').length
   const isListPage = !routeSourceId
   const isDocumentsPage = !!routeSourceId && location.pathname.endsWith('/documents')
+  const isBrainstormPage = !!routeSourceId && location.pathname.endsWith('/brainstorm')
+  const librarySummary = useMemo(() => {
+    let totalChapters = 0
+    let dissectedChapters = 0
+    let totalWords = 0
+    let doneBooks = 0
+    let doneDocs = 0
+
+    for (const source of sources) {
+      const chList = chaptersMap[source.id] ?? []
+      const docList = documentsMap[source.id] ?? []
+      totalChapters += chList.length
+      const sourceDissected = chList.filter(ch => ch.dissectionStatus !== 'PENDING').length
+      dissectedChapters += sourceDissected
+      if (sourceDissected > 0) doneBooks += 1
+      for (const ch of chList) totalWords += ch.wordCount || 0
+      doneDocs += docList.filter(doc => doc.status === 'DONE').length
+    }
+
+    return {
+      totalBooks: sources.length,
+      doneBooks,
+      pendingBooks: Math.max(0, sources.length - doneBooks),
+      totalChapters,
+      dissectedChapters,
+      totalWords,
+      doneDocs,
+    }
+  }, [chaptersMap, documentsMap, sources])
+
+  const filteredSources = useMemo(() => {
+    const keyword = sourceKeyword.trim().toLowerCase()
+    return sources.filter(item => {
+      const chList = chaptersMap[item.id] ?? []
+      const hasDissected = chList.some(ch => ch.dissectionStatus !== 'PENDING')
+      if (sourceFilter === 'done' && !hasDissected) return false
+      if (sourceFilter === 'pending' && hasDissected) return false
+      if (!keyword) return true
+      return item.title.toLowerCase().includes(keyword)
+    })
+  }, [chaptersMap, sourceFilter, sourceKeyword, sources])
 
   const reload = (nextSelectedId?: string | null) => {
     const nextSources = sourceService.getAll()
     const map: Record<string, DissectionChapter[]> = {}
-    nextSources.forEach(source => { map[source.id] = chapterService.getBySource(source.id) })
+    const docMap: Record<string, DissectionDocument[]> = {}
+    const bsMap: Record<string, DissectionBrainstormSession[]> = {}
+    nextSources.forEach(source => {
+      map[source.id] = chapterService.getBySource(source.id)
+      docMap[source.id] = dissectionDocumentService.getBySource(source.id)
+      bsMap[source.id] = brainstormService.getBySource(source.id)
+    })
     setSources(nextSources)
     setChaptersMap(map)
+    setDocumentsMap(docMap)
+    setBrainstormsMap(bsMap)
     setUnits(unitService.getAll())
     setPacingList(pacingService.getAll())
     setChainList(chainService.getAll())
@@ -901,6 +934,32 @@ const BookDissectionPage: React.FC = () => {
     setSelectedRowKeys([])
     resetResults()
     if (routeSourceId === sourceId) navigate('/book-dissection')
+    message.success('已删除拆书作品')
+  }
+
+  const confirmDeleteSource = (source: DissectionSource) => {
+    Modal.confirm({
+      title: `确认删除「${source.title}」？`,
+      content: '删除后将同步移除该作品导入的章节与拆解文档，已入池的剧情单元不受影响。',
+      okText: '确认删除',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => deleteSource(source.id),
+    })
+  }
+
+  const handleLibraryDrop = (event: React.DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setIsDraggingFile(false)
+    const files = Array.from(event.dataTransfer.files ?? []).filter(file =>
+      /\.(txt|md)$/i.test(file.name) || file.type.startsWith('text/'),
+    )
+    if (files.length === 0) {
+      message.warning('请拖入 TXT 或 Markdown (.md) 格式的小说文件')
+      return
+    }
+    void importFiles(files)
   }
 
   const deleteChapter = (chapterId: string) => {
@@ -1055,21 +1114,81 @@ const BookDissectionPage: React.FC = () => {
     <div className={`bd-page ${isListPage ? 'bd-page-list' : 'bd-page-detail'}`}>
       {isListPage && (
         <header className="bd-header">
-          <div>
-            <h1>拆书作品库</h1>
-            <p>先导入或选择一本作品，再进入详情做章节拆解。</p>
+          <div className="bd-header-top">
+            <div className="bd-header-title">
+              <div className="bd-title-row">
+                <h1 className="bd-workshop-title">
+                  <span>拆书研究</span>
+                  <span className="bd-count-chip">{sources.length}</span>
+                </h1>
+              </div>
+              <p className="bd-workshop-subtitle">
+                导入参考小说并智能分章，从 13 个叙事维度拆解结构，再演化对标脑洞一键开书。
+                {sources.length > 0 && (
+                  <span className="bd-subtitle-stats">
+                    <span>{librarySummary.totalChapters} 章</span>
+                    <span>{formatCompactWords(librarySummary.totalWords)}</span>
+                    <span>已拆 {librarySummary.dissectedChapters} 章</span>
+                    {librarySummary.doneDocs > 0 && <span>{librarySummary.doneDocs} 份报告</span>}
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="bd-header-actions">
+              <button
+                type="button"
+                className="bd-asset-trigger"
+                onClick={() => setAssetDrawerOpen(true)}
+              >
+                <FolderOpenOutlined />
+                <span>拆书资产库</span>
+                {(pooledCount > 0 || units.length > 0) && (
+                  <span className="bd-asset-badge">{pooledCount > 0 ? pooledCount : units.length}</span>
+                )}
+              </button>
+              <Button
+                type="primary"
+                className="bd-primary-btn bd-import-btn"
+                icon={<UploadOutlined />}
+                loading={importing}
+                onClick={() => fileRef.current?.click()}
+              >
+                导入小说
+              </Button>
+            </div>
           </div>
-          <Space>
-            <Button icon={<FolderOpenOutlined />} onClick={() => setAssetDrawerOpen(true)}>资产库 {pooledCount}</Button>
-            <Button
-              type="primary"
-              icon={<UploadOutlined />}
-              loading={importing}
-              onClick={() => fileRef.current?.click()}
-            >
-              导入小说
-            </Button>
-          </Space>
+
+          <div className="bd-filter-row">
+            <div className="bd-filter-pills" role="tablist" aria-label="作品状态筛选">
+              {[
+                { key: 'all', label: '全部作品', count: librarySummary.totalBooks },
+                { key: 'done', label: '已拆解', count: librarySummary.doneBooks },
+                { key: 'pending', label: '待拆解', count: librarySummary.pendingBooks },
+              ].map(tab => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  className={`bd-filter-pill ${sourceFilter === tab.key ? 'active' : ''}`}
+                  onClick={() => setSourceFilter(tab.key as 'all' | 'done' | 'pending')}
+                >
+                  <span>{tab.label}</span>
+                  <span className="bd-pill-count">{tab.count}</span>
+                </button>
+              ))}
+            </div>
+
+            {sources.length > 0 && (
+              <Input
+                allowClear
+                prefix={<SearchOutlined className="bd-search-icon" />}
+                placeholder="搜索作品名称..."
+                value={sourceKeyword}
+                onChange={event => setSourceKeyword(event.target.value)}
+                className="bd-library-search"
+              />
+            )}
+          </div>
         </header>
       )}
       <input
@@ -1082,38 +1201,196 @@ const BookDissectionPage: React.FC = () => {
       />
 
       {isListPage ? (
-        <main className="bd-library-page">
+        <main
+          className={`bd-library-page ${isDraggingFile ? 'is-drag-over' : ''}`}
+          onDragOver={event => {
+            event.preventDefault()
+            setIsDraggingFile(true)
+          }}
+          onDragLeave={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+              setIsDraggingFile(false)
+            }
+          }}
+          onDrop={handleLibraryDrop}
+        >
+          {isDraggingFile && (
+            <div className="bd-drop-overlay" aria-hidden="true">
+              <div className="bd-drop-overlay-card">
+                <InboxOutlined />
+                <strong>松开即可导入小说</strong>
+                <span>支持 TXT / Markdown (.md) 文件自动分章</span>
+              </div>
+            </div>
+          )}
+
           {sources.length === 0 ? (
             <section className="bd-library-empty">
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有导入拆书作品">
-                <Button type="primary" icon={<UploadOutlined />} onClick={() => fileRef.current?.click()}>导入第一本小说</Button>
-              </Empty>
+              <div className="bd-empty-visual">
+                <BookOpenIcon className="bd-empty-svg" />
+              </div>
+              <h3>还没有导入拆书作品</h3>
+              <p>支持上传或拖入 TXT / Markdown 小说文本，系统将自动识别章节并生成结构化拆解报告。</p>
+              <div className="bd-empty-steps">
+                <span>1. 导入 TXT / MD</span>
+                <span>2. 智能切分章节</span>
+                <span>3. 13 维结构拆解</span>
+                <span>4. 沉淀可复用资产</span>
+              </div>
+              <Button type="primary" className="bd-primary-btn bd-import-btn" icon={<UploadOutlined />} onClick={() => fileRef.current?.click()}>
+                导入第一本小说
+              </Button>
+            </section>
+          ) : filteredSources.length === 0 ? (
+            <section className="bd-library-empty">
+              <div className="bd-empty-visual">
+                <SearchOutlined />
+              </div>
+              <h3>没有找到匹配的作品</h3>
+              <p>切换上方筛选状态，或清空搜索关键词再看看。</p>
+              <Button className="bd-secondary-btn" onClick={() => { setSourceFilter('all'); setSourceKeyword('') }}>
+                显示全部作品
+              </Button>
             </section>
           ) : (
             <div className="bd-library-grid">
-              {sources.map(source => {
-                const count = chaptersMap[source.id]?.length ?? 0
+              {filteredSources.map(source => {
+                const chList = chaptersMap[source.id] ?? []
+                const docList = documentsMap[source.id] ?? []
+                const bsList = brainstormsMap[source.id] ?? []
+                const linkedNovelSession = bsList.find(item => item.createdNovelId)
+                const count = chList.length
+                const totalWords = chList.reduce((sum, ch) => sum + (ch.wordCount || 0), 0)
+                const dissectedCount = chList.filter(ch => ch.dissectionStatus !== 'PENDING').length
+                const doneDocsCount = docList.filter(doc => doc.status === 'DONE').length
+                const progressPercent = count > 0 ? Math.round((dissectedCount / count) * 100) : 0
                 const sourceUnits = units.filter(unit => unit.name.startsWith(source.title)).length
+                const isStarted = dissectedCount > 0
+                const isCompleted = count > 0 && dissectedCount === count
+                const statusInfo = isCompleted
+                  ? { label: '已完成拆解', cls: 'is-complete' }
+                  : isStarted
+                  ? { label: '拆解进行中', cls: 'is-progress' }
+                  : { label: '待开始拆解', cls: 'is-pending' }
+
                 return (
-                  <section key={source.id} className="bd-library-card" onClick={() => selectSource(source.id)}>
-                    <header>
-                      <FileTextOutlined />
-                      <Button
-                        type="text"
-                        danger
-                        size="small"
-                        icon={<DeleteOutlined />}
-                        onClick={event => { event.stopPropagation(); deleteSource(source.id) }}
-                      />
-                    </header>
-                    <h2>{source.title}</h2>
-                    <div className="bd-library-meta">
-                      <span>{count} 章</span>
-                      <span>{sourceUnits} 个结构资产</span>
-                      <span>{new Date(source.createdAt).toLocaleDateString()}</span>
+                  <article
+                    key={source.id}
+                    className="bd-library-card"
+                    onClick={() => selectSource(source.id)}
+                  >
+                    <div className="bd-library-card-inner">
+                      <div className="bd-card-visual">
+                        <div className="bd-card-visual-left">
+                          <span className={`bd-status-pill ${statusInfo.cls}`}>
+                            <span className="bd-status-dot" />
+                            {statusInfo.label}
+                          </span>
+                          {linkedNovelSession ? (
+                            <button
+                              type="button"
+                              className="bd-linked-chip"
+                              onClick={event => {
+                                event.stopPropagation()
+                                navigate(`/novels/${linkedNovelSession.createdNovelId}/volumes`)
+                              }}
+                              title={`进入已关联新书《${linkedNovelSession.createdNovelTitle}》`}
+                            >
+                              已开新书 ↗
+                            </button>
+                          ) : bsList.length > 0 ? (
+                            <span className="bd-muted-tag">{bsList.length} 组脑洞</span>
+                          ) : null}
+                          {sourceUnits > 0 && (
+                            <span className="bd-muted-tag">{sourceUnits} 资产</span>
+                          )}
+                        </div>
+
+                        <div className="bd-card-visual-right" onClick={event => event.stopPropagation()}>
+                          <Tooltip title="删除作品">
+                            <Button
+                              type="text"
+                              danger
+                              size="small"
+                              className="bd-library-delete"
+                              icon={<DeleteOutlined />}
+                              onClick={() => confirmDeleteSource(source)}
+                            />
+                          </Tooltip>
+                        </div>
+                      </div>
+
+                      <div className="bd-library-body">
+                        <h2 title={source.title}>{source.title}</h2>
+
+                        <div className="bd-book-metrics">
+                          <div className="bd-metric-cell">
+                            <span>章节规模</span>
+                            <strong>{count} 章</strong>
+                          </div>
+                          <div className="bd-metric-cell">
+                            <span>文本体量</span>
+                            <strong>{formatCompactWords(totalWords)}</strong>
+                          </div>
+                          <div className="bd-metric-cell">
+                            <span>拆解报告</span>
+                            <strong>{doneDocsCount} 份</strong>
+                          </div>
+                        </div>
+
+                        <div className="bd-book-progress-box">
+                          <div className="bd-book-progress-head">
+                            <span className="bd-book-progress-label">
+                              {isStarted ? `已拆解 ${dissectedCount} / ${count} 章` : '待选取章节'}
+                            </span>
+                            <span className="bd-book-progress-pct">{progressPercent}%</span>
+                          </div>
+                          <Progress
+                            percent={progressPercent}
+                            showInfo={false}
+                            strokeWidth={3}
+                            strokeColor={isCompleted ? '#059669' : '#0f172a'}
+                            trailColor="#e2e8f0"
+                          />
+                        </div>
+                      </div>
+
+                      <footer className="bd-library-footer">
+                        <span className="bd-library-date">
+                          <ClockCircleOutlined />
+                          {new Date(source.createdAt).toLocaleDateString('zh-CN')}
+                        </span>
+                        <div className="bd-library-footer-actions">
+                          {doneDocsCount > 0 && (
+                            <button
+                              type="button"
+                              className="bd-library-docs-btn"
+                              onClick={event => {
+                                event.stopPropagation()
+                                navigate(`/book-dissection/${source.id}/documents`)
+                              }}
+                            >
+                              报告
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="bd-library-docs-btn is-brainstorm"
+                            onClick={event => {
+                              event.stopPropagation()
+                              navigate(`/book-dissection/${source.id}/brainstorm`)
+                            }}
+                          >
+                            改写开书
+                          </button>
+                          <span className="bd-library-enter">
+                            <span>拆书</span>
+                            <ArrowRightIcon className="bd-enter-svg" />
+                          </span>
+                        </div>
+                      </footer>
                     </div>
-                    <Button type="primary" block>进入拆书</Button>
-                  </section>
+                  </article>
                 )
               })}
             </div>
@@ -1123,52 +1400,138 @@ const BookDissectionPage: React.FC = () => {
         <main className="bd-library-page">
           <section className="bd-library-empty">
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到这本拆书作品">
-              <Button type="primary" onClick={() => navigate('/book-dissection')}>返回作品列表</Button>
+              <Button type="primary" className="bd-primary-btn" onClick={() => navigate('/book-dissection')}>返回作品列表</Button>
             </Empty>
           </section>
         </main>
-      ) : isDocumentsPage ? (
+      ) : isDocumentsPage || isBrainstormPage ? (
         <>
           <div className="bd-detail-topbar">
-            <Button onClick={() => navigate(`/book-dissection/${selectedSource.id}`)}>返回拆书</Button>
-            <strong>{selectedSource.title} · 拆解文档</strong>
+            <Button className="bd-back-btn" icon={<ArrowLeftOutlined />} onClick={() => navigate('/book-dissection')}>
+              作品库
+            </Button>
+            <div className="bd-topbar-title">
+              <strong>{selectedSource.title}</strong>
+              <div className="bd-workspace-tabs" role="tablist" aria-label="拆书工作区模式">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/book-dissection/${selectedSource.id}`)}
+                >
+                  <span>章节拆解</span>
+                </button>
+                <button
+                  type="button"
+                  className={isDocumentsPage ? 'active' : ''}
+                  onClick={() => navigate(`/book-dissection/${selectedSource.id}/documents`)}
+                >
+                  <FileTextOutlined />
+                  <span>拆解报告{documents.length > 0 ? ` (${documents.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  className={isBrainstormPage ? 'active' : ''}
+                  onClick={() => navigate(`/book-dissection/${selectedSource.id}/brainstorm`)}
+                >
+                  <FireOutlined />
+                  <span>改写与开书</span>
+                </button>
+              </div>
+            </div>
             <Space>
-              <Button onClick={() => navigate('/book-dissection')}>返回列表</Button>
-              <Button disabled={documents.length === 0} onClick={saveUnitFromResults}>提炼为剧情单元</Button>
+              {isDocumentsPage ? (
+                <>
+                  <Button className="bd-secondary-btn" disabled={documents.length === 0} onClick={saveUnitFromResults}>
+                    提炼为单元
+                  </Button>
+                  <Button
+                    type="primary"
+                    className="bd-primary-btn"
+                    onClick={() => navigate(`/book-dissection/${selectedSource.id}/brainstorm`)}
+                  >
+                    去改写开书
+                  </Button>
+                </>
+              ) : (
+                <Button className="bd-secondary-btn" icon={<FolderOpenOutlined />} onClick={() => setAssetDrawerOpen(true)}>
+                  资产库{pooledCount > 0 ? ` (${pooledCount})` : ''}
+                </Button>
+              )}
             </Space>
           </div>
-          <main className="bd-document-layout">
-            {renderResultWorkspace()}
+          <main className={isBrainstormPage ? 'bd-brainstorm-layout' : 'bd-document-layout'}>
+            {isBrainstormPage ? (
+              <BenchmarkWorkshop
+                source={selectedSource}
+                chapters={chapters}
+                documents={documents}
+                models={models}
+                modelId={modelId}
+                onModelChange={setModelId}
+                onGoDissect={() => navigate(`/book-dissection/${selectedSource.id}`)}
+                onSessionsUpdated={() => reload(selectedSource.id)}
+              />
+            ) : (
+              renderResultWorkspace()
+            )}
           </main>
         </>
       ) : (
         <>
           <div className="bd-detail-topbar">
-            <Button onClick={() => navigate('/book-dissection')}>返回列表</Button>
-            <strong>{selectedSource.title}</strong>
+            <Button className="bd-back-btn" icon={<ArrowLeftOutlined />} onClick={() => navigate('/book-dissection')}>
+              作品库
+            </Button>
+            <div className="bd-topbar-title">
+              <strong>{selectedSource.title}</strong>
+              <div className="bd-workspace-tabs" role="tablist" aria-label="拆书工作区模式">
+                <button type="button" className="active">
+                  <span>章节拆解 ({chapters.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/book-dissection/${selectedSource.id}/documents`)}
+                >
+                  <FileTextOutlined />
+                  <span>拆解报告{documents.length > 0 ? ` (${documents.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/book-dissection/${selectedSource.id}/brainstorm`)}
+                >
+                  <FireOutlined />
+                  <span>改写与开书</span>
+                </button>
+              </div>
+            </div>
             <Space>
-              <Button icon={<FolderOpenOutlined />} onClick={() => setAssetDrawerOpen(true)}>资产库 {pooledCount}</Button>
-              <Button icon={<UploadOutlined />} loading={importing} onClick={() => fileRef.current?.click()}>导入小说</Button>
+              <Button className="bd-secondary-btn" icon={<FolderOpenOutlined />} onClick={() => setAssetDrawerOpen(true)}>
+                资产库{pooledCount > 0 ? ` (${pooledCount})` : ''}
+              </Button>
+              <Button type="primary" className="bd-primary-btn" icon={<UploadOutlined />} loading={importing} onClick={() => fileRef.current?.click()}>
+                导入小说
+              </Button>
             </Space>
           </div>
           <main className="bd-detail-layout">
             <section className="bd-chapters">
               <div className="bd-panel-title">
-                <span>章节与结构</span>
-                {selectedSource && <Button size="small" icon={<PlusOutlined />} onClick={() => setManualOpen(true)}>单章</Button>}
-              </div>
-              <div className="bd-stats">
-                <div><span>已选</span><strong>{selectedChapters.length}</strong><em>章</em></div>
-                <div><span>字数</span><strong>{selectedWordCount}</strong><em>字</em></div>
-                <div><span>请求</span><strong>{selectedOptions.length}</strong><em>次</em></div>
+                <div className="bd-panel-title-meta">
+                  <span>章节列表</span>
+                  <em>已选 {selectedChapters.length} 章 · {selectedWordCount.toLocaleString()} 字</em>
+                </div>
+                {selectedSource && (
+                  <Button size="small" className="bd-mini-btn" icon={<PlusOutlined />} onClick={() => setManualOpen(true)}>
+                    单章导入
+                  </Button>
+                )}
               </div>
               <div className="bd-toolbar">
-                <Button size="small" onClick={() => selectFirst(3)}>黄金三章</Button>
-                <Button size="small" onClick={() => selectFirst(10)}>前 10 章</Button>
-                <Button size="small" onClick={() => addNext(10)}>增量 +10</Button>
-                <Button size="small" onClick={() => addNext(50)}>增量 +50</Button>
-                <Button size="small" onClick={() => setSelectedRowKeys(chapters.map(ch => ch.id))}>全选</Button>
-                <Button size="small" onClick={() => setSelectedRowKeys([])}>清空</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => selectFirst(3)}>黄金三章</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => selectFirst(10)}>前 10 章</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => addNext(10)}>+10 章</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => addNext(50)}>+50 章</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => setSelectedRowKeys(chapters.map(ch => ch.id))}>全选</Button>
+                <Button size="small" className="bd-pill-btn" onClick={() => setSelectedRowKeys([])}>清空</Button>
               </div>
               <Table
                 rowKey="id"
@@ -1176,7 +1539,7 @@ const BookDissectionPage: React.FC = () => {
                 columns={chapterColumns}
                 dataSource={chapters}
                 pagination={false}
-                scroll={{ y: 'calc(100vh - 420px)' }}
+                scroll={{ y: 'calc(100vh - 280px)' }}
                 rowSelection={{
                   selectedRowKeys,
                   onChange: keys => {
@@ -1190,30 +1553,11 @@ const BookDissectionPage: React.FC = () => {
 
             <aside className="bd-settings">
               <div className="bd-panel-title">
-                <span>拆解设置</span>
-              </div>
-              <div className="bd-start-panel">
-                {totalCount > 0 && <Progress percent={percent} size="small" />}
-                {running ? (
-                  <Button danger block size="large" icon={<StopOutlined />} onClick={stopDissection}>停止拆解</Button>
-                ) : (
-                  <Button
-                    type="primary"
-                    block
-                    size="large"
-                    icon={<RocketOutlined />}
-                    disabled={!selectedSource || selectedChapters.length === 0 || selectedOptions.length === 0}
-                    onClick={startDissection}
-                  >
-                    开始拆解
-                  </Button>
-                )}
-                <div className="bd-start-hint">
-                  已选 {selectedChapters.length} 章，{selectedOptions.length} 类拆解内容
-                </div>
+                <span>拆解配置</span>
+                <em>{selectedOptions.length} 项维度</em>
               </div>
               <div className="bd-setting-block">
-                <label>模型</label>
+                <label>分析模型</label>
                 <Select
                   value={modelId}
                   onChange={setModelId}
@@ -1223,32 +1567,53 @@ const BookDissectionPage: React.FC = () => {
               </div>
               <div className="bd-setting-block bd-options-block">
                 <div className="bd-check-head">
-                  <label>拆解内容</label>
+                  <label>拆解维度（建议选 3~6 项）</label>
                   <Space size={6}>
-                    <Button size="small" onClick={() => setSelectedOptionKeys(OPTIONS.map(item => item.key))}>全选</Button>
-                    <Button size="small" onClick={() => setSelectedOptionKeys([])}>清空</Button>
+                    <Button size="small" className="bd-mini-btn" onClick={() => setSelectedOptionKeys(OPTIONS.map(item => item.key))}>全选</Button>
+                    <Button size="small" className="bd-mini-btn" onClick={() => setSelectedOptionKeys([])}>清空</Button>
                   </Space>
                 </div>
                 <Checkbox.Group value={selectedOptionKeys} onChange={keys => setSelectedOptionKeys(keys.map(String))} className="bd-option-list">
-                  {OPTIONS.map(option => (
-                    <label key={option.key} className="bd-option">
-                      <Checkbox value={option.key} />
-                      <span>
-                        <strong>{option.label}</strong>
-                        <em>{option.description}</em>
-                      </span>
-                    </label>
-                  ))}
+                  {OPTIONS.map(option => {
+                    const checked = selectedOptionKeys.includes(option.key)
+                    return (
+                      <Tooltip key={option.key} title={option.description} placement="left">
+                        <label className={`bd-option ${checked ? 'selected' : ''}`}>
+                          <Checkbox value={option.key} />
+                          <strong>{option.label}</strong>
+                        </label>
+                      </Tooltip>
+                    )
+                  })}
                 </Checkbox.Group>
               </div>
-              <Alert
-                type="info"
-                showIcon
-                message="按拆解内容生成文档"
-                description={`选中章节先合并为一个整体上下文，最多约 ${MAX_CONTEXT_TOKENS.toLocaleString()} token；勾选几类就生成几份拆解文档。`}
-              />
-              <div className="bd-run-card">
-                <Button block disabled={documents.length === 0} onClick={() => navigate(`/book-dissection/${selectedSource.id}/documents`)}>查看拆解文档</Button>
+              <div className="bd-start-panel">
+                {totalCount > 0 && (
+                  <Progress
+                    percent={percent}
+                    size="small"
+                    strokeColor="#0f172a"
+                    trailColor="#e2e8f0"
+                  />
+                )}
+                {running ? (
+                  <Button danger block size="large" className="bd-stop-btn" icon={<StopOutlined />} onClick={stopDissection}>停止拆解</Button>
+                ) : (
+                  <Button
+                    type="primary"
+                    block
+                    size="large"
+                    className="bd-primary-btn"
+                    icon={<RocketOutlined />}
+                    disabled={!selectedSource || selectedChapters.length === 0 || selectedOptions.length === 0}
+                    onClick={startDissection}
+                  >
+                    开始拆解（{selectedChapters.length} 章 · {selectedOptions.length} 项）
+                  </Button>
+                )}
+                <p className="bd-settings-note">
+                  所选章节将作为连续上下文统一分析，生成后可直接进入「改写与开书」。
+                </p>
               </div>
             </aside>
           </main>

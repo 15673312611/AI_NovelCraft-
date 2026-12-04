@@ -845,6 +845,7 @@ const CreditsPage = () => {
           RECHARGE: { status: 'success', text: '充值' },
           CONSUME: { status: 'error', text: '消费' },
           GIFT: { status: 'processing', text: '赠送' },
+          INVITE_REWARD: { status: 'success', text: '邀请奖励' },
           REFUND: { status: 'warning', text: '退款' },
           ADMIN_ADJUST: { status: 'default', text: '调整' },
         }
@@ -1106,6 +1107,7 @@ const CreditsPage = () => {
                 <Select.Option value="CONSUME">消费</Select.Option>
                 <Select.Option value="GIFT">赠送</Select.Option>
                 <Select.Option value="REDEEM_CODE">兑换码</Select.Option>
+                <Select.Option value="INVITE_REWARD">邀请奖励</Select.Option>
                 <Select.Option value="REFUND">退款</Select.Option>
                 <Select.Option value="ADMIN_ADJUST">调整</Select.Option>
               </Select>
@@ -1305,11 +1307,11 @@ const CreditsPage = () => {
         <SectionStack>
           <InfoCard
             title="邀请奖励配置"
-            description="配置邀请注册奖励与充值返利规则。总开关关闭时用户注册填写邀请码将被忽略。"
+            description="默认每成功邀请一人赠送邀请人 100,000 字，好友每次充值返套餐字数的 10%。只返平台字数；关闭总开关后停止绑定与发奖。"
             icon={<TeamOutlined />}
             iconGradient="linear-gradient(135deg, #667eea, #764ba2)"
           >
-            <Form form={inviteForm} layout="vertical" disabled={inviteConfigLoading}>
+            <Form form={inviteForm} layout="vertical" disabled={inviteConfigLoading} initialValues={{ enabled: true, rewardMode: 'BOTH', registerInviterCredits: 100000, registerInviteeCredits: 0, rebatePercent: 10, inviteeBonusPercent: 0, rechargeMinAmount: 0, rebateMaxPerOrder: 0, maxRewardedInvitees: 0, dailyRewardCap: 0, blockSameIP: true, blockSameDevice: true, requireInviteeVerified: true, maxBindPerIPPerDay: 2 }}>
               <Row gutter={16}>
                 <Col span={8}>
                   <Form.Item name="enabled" label="启用邀请功能" valuePropName="checked">
@@ -1320,8 +1322,8 @@ const CreditsPage = () => {
                   <Form.Item name="rewardMode" label="奖励模式" rules={[{ required: true, message: '请选择奖励模式' }]}>
                     <Select>
                       <Select.Option value="REGISTER_ONLY">仅注册奖励</Select.Option>
-                      <Select.Option value="RECHARGE_ONLY">仅充值返利</Select.Option>
-                      <Select.Option value="BOTH">注册奖励 + 充值返利</Select.Option>
+                      <Select.Option value="RECHARGE_ONLY">仅充值返字数</Select.Option>
+                      <Select.Option value="BOTH">注册奖励 + 充值返字数</Select.Option>
                     </Select>
                   </Form.Item>
                 </Col>
@@ -1335,7 +1337,7 @@ const CreditsPage = () => {
               <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>注册奖励</Divider>
               <Row gutter={16}>
                 <Col span={8}>
-                  <Form.Item name="registerInviterCredits" label="邀请人注册奖励(字)" rules={[{ required: true, message: '请输入字数' }]}>
+                  <Form.Item name="registerInviterCredits" label="每成功邀请一人奖励(字)" extra="发给邀请人，默认 10 万字；0 表示不发放。" rules={[{ required: true, message: '请输入字数' }]}>
                     <InputNumber min={0} max={1000000} step={1000} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
@@ -1351,16 +1353,16 @@ const CreditsPage = () => {
                 </Col>
               </Row>
 
-              <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>充值返利</Divider>
+              <Divider style={{ margin: '4px 0 16px', borderColor: '#eef2f7' }}>充值返字数（每笔付费订单）</Divider>
               <Row gutter={16}>
                 <Col span={6}>
-                  <Form.Item name="rebatePercent" label="邀请人返利比例(%)" rules={[{ required: true, message: '请输入比例' }]}>
-                    <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
+                  <Form.Item name="rebatePercent" label="邀请人返字数比例(%)" extra="按套餐字数计算，赠送和兑换码不计入。" rules={[{ required: true, message: '请输入比例' }]}>
+                    <InputNumber min={0} max={100} precision={2} step={0.5} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
                 <Col span={6}>
                   <Form.Item name="inviteeBonusPercent" label="被邀请人充值加成(%)" rules={[{ required: true, message: '请输入比例' }]}>
-                    <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
+                    <InputNumber min={0} max={100} precision={2} step={0.5} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
                 <Col span={6}>
@@ -1388,12 +1390,12 @@ const CreditsPage = () => {
                   </Form.Item>
                 </Col>
                 <Col span={6}>
-                  <Form.Item name="maxBindPerIPPerDay" label="同IP每日被邀请绑定上限" rules={[{ required: true, message: '请输入上限' }]}>
-                    <InputNumber min={1} max={100} step={1} style={{ width: '100%' }} />
+                  <Form.Item name="maxBindPerIPPerDay" label="同IP 24小时绑定上限(0=不限)" rules={[{ required: true, message: '请输入上限' }]}>
+                    <InputNumber min={0} max={100} precision={0} step={1} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
                 <Col span={6}>
-                  <Form.Item name="dailyRewardCap" label="邀请人单日奖励上限(0=不限)" rules={[{ required: true, message: '请输入上限' }]}>
+                  <Form.Item name="dailyRewardCap" label="邀请人单日奖励上限(0=不限)" extra="注册奖励与充值返字数共用上限，超出部分不补发。" rules={[{ required: true, message: '请输入上限' }]}>
                     <InputNumber min={0} max={100000000} step={1000} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>

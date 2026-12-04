@@ -22,9 +22,27 @@ if ([string]::IsNullOrWhiteSpace($PackageName)) {
 }
 
 $outputRootFull = [System.IO.Path]::GetFullPath($OutputRoot)
+if ($PackageName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
+  throw 'PackageName must be a simple directory name (letters, numbers, dots, underscores or hyphens).'
+}
 $packageDir = Join-Path $outputRootFull $PackageName
 $binaryPath = Join-Path $packageDir 'novel-backend-go'
 $archivePath = Join-Path $outputRootFull "$PackageName.tar.gz"
+
+function Remove-BuildDirectory([string]$Path, [string]$ParentPath) {
+  $fullPath = [System.IO.Path]::GetFullPath($Path)
+  $parentFull = [System.IO.Path]::GetFullPath($ParentPath)
+  if ([System.IO.Path]::GetDirectoryName($fullPath) -ne $parentFull) {
+    throw "Refusing to remove a directory outside its expected parent: $fullPath"
+  }
+  if (Test-Path -LiteralPath $fullPath) {
+    $item = Get-Item -LiteralPath $fullPath -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+      throw "Build directory must be an ordinary directory: $fullPath"
+    }
+    Remove-Item -LiteralPath $fullPath -Recurse -Force
+  }
+}
 
 if (!(Test-Path (Join-Path $frontendDir 'package.json'))) {
   throw "frontend package.json was not found: $frontendDir"
@@ -34,8 +52,23 @@ if (!(Get-Command npm -ErrorAction SilentlyContinue)) {
   throw 'npm is required to build the frontend before packaging.'
 }
 
+if (!(Get-Command go -ErrorAction SilentlyContinue)) {
+  throw 'Go is required to build the Linux executable.'
+}
+
+# esbuild exchanges large transforms through temporary files. A dedicated
+# directory avoids access-denied failures in the shared Windows temp folder.
+New-Item -ItemType Directory -Force -Path $outputRootFull | Out-Null
+$buildTempDir = Join-Path $outputRootFull ('.tmp-linux-build-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $buildTempDir | Out-Null
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$oldTmpdir = $env:TMPDIR
 Push-Location $frontendDir
 try {
+  $env:TEMP = $buildTempDir
+  $env:TMP = $buildTempDir
+  $env:TMPDIR = $buildTempDir
   $tscPath = Join-Path $frontendDir 'node_modules\.bin\tsc.cmd'
   $tscUnixPath = Join-Path $frontendDir 'node_modules\.bin\tsc'
   if (!(Test-Path $tscPath) -and !(Test-Path $tscUnixPath)) {
@@ -58,7 +91,11 @@ try {
     throw "frontend build failed with exit code $LASTEXITCODE"
   }
 } finally {
+  $env:TEMP = $oldTemp
+  $env:TMP = $oldTmp
+  $env:TMPDIR = $oldTmpdir
   Pop-Location
+  Remove-BuildDirectory $buildTempDir $outputRootFull
 }
 
 $frontendIndexPath = Join-Path $frontendDistDir 'index.html'
@@ -67,28 +104,27 @@ if (!(Test-Path $frontendIndexPath)) {
 }
 
 New-Item -ItemType Directory -Force -Path $outputRootFull | Out-Null
-if (Test-Path $packageDir) {
-  Remove-Item -LiteralPath $packageDir -Recurse -Force
-}
+Remove-BuildDirectory $packageDir $outputRootFull
 New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
 
-if (Test-Path $embeddedFrontendDir) {
-  Remove-Item -LiteralPath $embeddedFrontendDir -Recurse -Force
-}
+Remove-BuildDirectory $embeddedFrontendDir (Join-Path $backendDir 'internal\web')
 New-Item -ItemType Directory -Force -Path $embeddedFrontendDir | Out-Null
 Copy-Item -Path (Join-Path $frontendDistDir '*') -Destination $embeddedFrontendDir -Recurse -Force
 
 try {
   Push-Location $backendDir
+  $oldGoos = $env:GOOS
+  $oldGoarch = $env:GOARCH
+  $oldCgo = $env:CGO_ENABLED
   try {
+    # Tests must run on the build host even if the caller set GOOS=linux.
+    $env:GOOS = $null
+    $env:GOARCH = $null
+    $env:CGO_ENABLED = '0'
     go test -tags embedded_frontend ./internal/web
     if ($LASTEXITCODE -ne 0) {
       throw "embedded frontend test failed with exit code $LASTEXITCODE"
     }
-
-    $oldGoos = $env:GOOS
-    $oldGoarch = $env:GOARCH
-    $oldCgo = $env:CGO_ENABLED
 
     $env:GOOS = 'linux'
     $env:GOARCH = $Arch
@@ -107,14 +143,12 @@ try {
 } finally {
   # The frontend is embedded in the binary; do not leave a second copy in the
   # source tree after packaging.
-  if (Test-Path $embeddedFrontendDir) {
-    Remove-Item -LiteralPath $embeddedFrontendDir -Recurse -Force
-  }
+  Remove-BuildDirectory $embeddedFrontendDir (Join-Path $backendDir 'internal\web')
 }
 
 Copy-Item -LiteralPath (Join-Path $backendDir '.env.example') -Destination (Join-Path $packageDir '.env') -Force
 
-Set-Content -LiteralPath (Join-Path $packageDir 'run.sh') -Encoding UTF8 -Value @'
+$runScript = @'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -122,6 +156,10 @@ cd "$(dirname "$0")"
 chmod +x ./novel-backend-go 2>/dev/null || true
 exec ./novel-backend-go
 '@
+# Windows PowerShell 5 writes UTF-8 with a BOM and CRLF via Set-Content.
+# Linux needs the shebang at byte zero and LF line endings.
+[System.IO.File]::WriteAllText((Join-Path $packageDir 'run.sh'),
+  ($runScript.Replace("`r`n", "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 Set-Content -LiteralPath (Join-Path $packageDir 'README-LINUX.txt') -Encoding UTF8 -Value @"
 novel-backend-go Linux package

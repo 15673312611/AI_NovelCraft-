@@ -1,7 +1,7 @@
 // Note: 本组件已从原旧版离散图谱全面升级为「叙事状态账本」（Narrative Ledger）。
 // 旧版图谱（graph_character_state, graph_relationship_state 等多表）已弃用，
 // 现在统一对接后端 chapter_narrative_states 单章状态快照与滚动审计数据。
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Modal,
   Tabs,
@@ -22,6 +22,7 @@ import {
   Col,
   Typography,
   Tooltip,
+  Alert,
 } from 'antd'
 import {
   BookOutlined,
@@ -48,6 +49,9 @@ export interface GraphDataModalProps {
   novelId: number | null
   novelTitle: string
   onClose: () => void
+  model?: string
+  proseSaving?: boolean
+  beforeSync?: () => Promise<boolean>
 }
 
 export interface ProtagonistState {
@@ -102,6 +106,8 @@ export interface ChapterItem {
   chapterNumber: number
   title: string
   updatedAt?: string
+  memoryState?: string
+  lastError?: string
 }
 
 const defaultLedger: NarrativeLedgerData = {
@@ -124,12 +130,27 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
   novelId,
   novelTitle,
   onClose,
+  model = '',
+  proseSaving = false,
+  beforeSync,
 }) => {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [chapters, setChapters] = useState<ChapterItem[]>([])
   const [selectedChapter, setSelectedChapter] = useState<number>(1)
   const [ledger, setLedger] = useState<NarrativeLedgerData>(defaultLedger)
+  const [memoryState, setMemoryState] = useState<string>('missing')
+  const [memoryError, setMemoryError] = useState('')
+  const [legacyThrough, setLegacyThrough] = useState(0)
+  const [graphMigration, setGraphMigration] = useState<{ status: string; throughChapter: number; message: string } | null>(null)
+  const [rebuildingMemory, setRebuildingMemory] = useState(false)
+  const [syncError, setSyncError] = useState('')
+  const rebuildingRef = useRef(false)
+  const loadVersionRef = useRef(0)
+  const loadActiveRef = useRef(false)
+  const rebuildVersionRef = useRef(0)
+  const viewRef = useRef({ novelId, visible })
+  viewRef.current = { novelId, visible }
 
   // Sub-modal states for adding/editing items
   const [charModalVisible, setCharModalVisible] = useState(false)
@@ -148,21 +169,46 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
   const [cardInput, setCardInput] = useState('')
 
   useEffect(() => {
+    setSyncError('')
+    setMemoryError('')
+    setMemoryState('missing')
+    setChapters([])
+    setLedger(defaultLedger)
+    setRebuildingMemory(false)
+    rebuildingRef.current = false
     if (visible && novelId) {
-      loadLedger(novelId)
+      void loadLedger(novelId)
+    }
+    return () => {
+      // 切换小说或关闭弹窗后，旧请求仍可在服务端完成，但不能覆盖新视图。
+      loadVersionRef.current += 1
+      loadActiveRef.current = false
+      rebuildVersionRef.current += 1
+      rebuildingRef.current = false
     }
   }, [visible, novelId])
 
-  const loadLedger = async (nId: number, chNum?: number) => {
-    setLoading(true)
+  const loadLedger = async (nId: number, chNum?: number, quiet = false): Promise<any | null> => {
+    const version = ++loadVersionRef.current
+    loadActiveRef.current = true
+    const isCurrent = () => version === loadVersionRef.current && viewRef.current.visible && viewRef.current.novelId === nId
+    if (!quiet) setLoading(true)
     try {
       const url = `/agentic/narrative-ledger/${nId}${chNum ? `?chapterNumber=${chNum}` : ''}`
       const resp: any = await api.get(url)
+      if (!isCurrent()) return null
       if (resp && resp.status === 'success') {
         const chList: ChapterItem[] = resp.chapters || []
         setChapters(chList)
         const curCh = resp.currentChapter || (chList.length > 0 ? chList[chList.length - 1].chapterNumber : 1)
         setSelectedChapter(curCh)
+        const state = resp.memoryState || (resp.ledger ? 'ready' : 'missing')
+        // ready 标记必须同时有可读取快照，避免展示空账本并允许保存。
+        const missingSnapshot = state === 'ready' && !resp.ledger
+        setMemoryState(missingSnapshot ? 'missing' : state)
+        setMemoryError(missingSnapshot ? '账本快照无法读取，请重新同步' : resp.memoryError || '')
+        setLegacyThrough(resp.legacyThrough || 0)
+        setGraphMigration(resp.graphMigration || null)
         if (resp.ledger) {
           setLedger({
             protagonist: resp.ledger.protagonist || { name: '主角', publicIdentity: '', revealedSkills: [], hiddenCards: [] },
@@ -176,16 +222,34 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
         } else {
           setLedger(defaultLedger)
         }
+        return missingSnapshot ? { ...resp, memoryState: 'missing', memoryError: '账本快照无法读取，请重新同步' } : resp
       } else {
-        message.warning(resp?.message || '未获取到账本数据')
+        throw new Error(resp?.message || '未获取到账本数据')
       }
     } catch (err: any) {
+      if (!isCurrent()) return null
       console.error('加载叙事账本失败:', err)
-      message.error('加载叙事账本失败')
+      setMemoryState('unavailable')
+      setMemoryError(err?.message || '加载叙事账本失败，请刷新后重试')
+      setLedger(defaultLedger)
+      if (!quiet) message.error(err?.message || '加载叙事账本失败')
+      return null
     } finally {
-      setLoading(false)
+      if (isCurrent()) {
+        loadActiveRef.current = false
+        setLoading(false)
+      }
     }
   }
+
+  useEffect(() => {
+    if (!visible || !novelId || memoryState !== 'running' || rebuildingMemory) return
+    // 此处只查询状态，不重新调用 AI；已有任务完成后自动更新当前章节。
+    const timer = window.setInterval(() => {
+      if (!loadActiveRef.current) void loadLedger(novelId, selectedChapter, true)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [visible, novelId, selectedChapter, memoryState, rebuildingMemory])
 
   const handleChapterChange = (val: number) => {
     if (!novelId) return
@@ -194,7 +258,11 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
   }
 
   const handleSave = async () => {
-    if (!novelId || selectedChapter <= 0) return
+    if (!novelId || selectedChapter <= 0 || loading || rebuildingRef.current) return
+    if (memoryState !== 'ready') {
+      message.warning('当前章节账本尚未同步，请先重试记忆同步')
+      return
+    }
     setSaving(true)
     try {
       const resp: any = await api.put(`/agentic/narrative-ledger/${novelId}`, {
@@ -212,6 +280,54 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
       message.error('保存账本异常')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleRebuildMemory = async (refreshChapter?: number) => {
+    if (!novelId || rebuildingRef.current || memoryState === 'running') return
+    if (proseSaving) {
+      message.warning('请等待正文保存完成后再同步账本')
+      return
+    }
+    rebuildingRef.current = true
+    const version = ++rebuildVersionRef.current
+    const isCurrent = () => version === rebuildVersionRef.current && viewRef.current.visible && viewRef.current.novelId === novelId
+    setRebuildingMemory(true)
+    setSyncError('')
+    try {
+      // 写作页先落库待保存正文，防止提取旧正文后立即被自动保存作废。
+      if (beforeSync && !await beforeSync()) return
+      if (!isCurrent()) return
+      // 页面模型只是备用：用户点击后，仍先用基础模型，失败才允许切换。
+      const result: any = await api.post(`/novels/${novelId}/memory/rebuild`, { model, retry: true, ...(refreshChapter ? { refreshChapter } : {}) })
+      if (!isCurrent()) return
+      if (result && result.status === 'error') throw new Error(result.message || '故事记忆同步失败')
+      const latest = await loadLedger(novelId, selectedChapter)
+      if (!isCurrent()) return
+      if (!latest) {
+        setSyncError('同步请求已结束，但未能读取最新账本，请刷新后查看')
+        return
+      }
+      const pending = (latest.chapters as ChapterItem[]).find(chapter => chapter.memoryState !== 'ready' && chapter.memoryState !== 'legacy')
+      if (pending) {
+        message.warning(`已同步一批；第${pending.chapterNumber}章起仍待同步，可继续重试`)
+      } else if ((latest.memoryState === 'ready' && latest.ledger) || latest.memoryState === 'legacy') {
+        message.success('故事记忆已同步')
+      } else {
+        setSyncError(latest.memoryError || '尚未取得有效账本，请确认正文已保存后重试')
+      }
+    } catch (error: any) {
+      if (!isCurrent()) return
+      const reason = error?.message || '故事记忆同步失败'
+      setSyncError(reason)
+      message.error(reason)
+      // 批次可能已有前几章成功。失败也重读，避免把后续章的失败显示成当前章失败。
+      await loadLedger(novelId, selectedChapter, true)
+    } finally {
+      if (isCurrent()) {
+        rebuildingRef.current = false
+        setRebuildingMemory(false)
+      }
     }
   }
 
@@ -449,15 +565,21 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
     {
       key: 'protagonist',
       label: (
-        <span>
-          <UserOutlined /> 主角底牌与身份
+        <span className="ledger-tab-label">
+          <UserOutlined /> 主角档案
         </span>
       ),
       children: (
-        <div style={{ padding: '8px 0' }}>
+        <div className="ledger-section">
+          <div className="ledger-section-heading">
+            <div>
+              <h3>身份与信息差</h3>
+              <p>区分公开身份、已暴露能力与隐藏底牌，保持后续剧情的信息差。</p>
+            </div>
+          </div>
           <Row gutter={[16, 16]}>
-            <Col span={8}>
-              <Card title="主角姓名" size="small">
+            <Col xs={24} md={8}>
+              <Card title="主角姓名" size="small" className="ledger-card ledger-identity-card">
                 <Input
                   value={ledger.protagonist?.name || ''}
                   onChange={(e) =>
@@ -470,8 +592,8 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 />
               </Card>
             </Col>
-            <Col span={16}>
-              <Card title="外界表面身份与公开定位" size="small">
+            <Col xs={24} md={16}>
+              <Card title="公开身份" size="small" className="ledger-card ledger-identity-card">
                 <Input
                   value={ledger.protagonist?.publicIdentity || ''}
                   onChange={(e) =>
@@ -484,13 +606,15 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 />
               </Card>
             </Col>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <Card
-                title="已暴露能力与公开表现"
+                title={<span className="ledger-card-title"><SafetyCertificateOutlined />已暴露能力</span>}
                 size="small"
-                extra={<Text type="secondary">外界亲眼见识过的实力</Text>}
+                className="ledger-card ledger-card--public"
+                extra={<span className="ledger-card-hint">外界已知</span>}
               >
-                <div style={{ marginBottom: 12, minHeight: 48 }}>
+                <p className="ledger-card-description">已被他人亲眼见识的实力与公开表现。</p>
+                <div className="ledger-tag-list">
                   {(ledger.protagonist?.revealedSkills || []).map((skill) => (
                     <Tag
                       key={skill}
@@ -506,7 +630,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                     <Text type="secondary">暂无已暴露能力记录</Text>
                   )}
                 </div>
-                <Space style={{ width: '100%' }}>
+                <Space className="ledger-add-row">
                   <Input
                     size="small"
                     placeholder="输入能力并回车添加"
@@ -520,13 +644,15 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 </Space>
               </Card>
             </Col>
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <Card
-                title="尚未暴露的隐藏底牌与秘密"
+                title={<span className="ledger-card-title"><SafetyCertificateOutlined />隐藏底牌</span>}
                 size="small"
-                extra={<Text type="danger">核心装逼打脸筹码</Text>}
+                className="ledger-card ledger-card--secret"
+                extra={<span className="ledger-card-hint">尚未公开</span>}
               >
-                <div style={{ marginBottom: 12, minHeight: 48 }}>
+                <p className="ledger-card-description">尚未暴露的能力与秘密，为后续转折保留空间。</p>
+                <div className="ledger-tag-list">
                   {(ledger.protagonist?.hiddenCards || []).map((card) => (
                     <Tag
                       key={card}
@@ -542,7 +668,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                     <Text type="secondary">暂无隐藏底牌记录</Text>
                   )}
                 </div>
-                <Space style={{ width: '100%' }}>
+                <Space className="ledger-add-row">
                   <Input
                     size="small"
                     placeholder="输入隐藏底牌并回车添加"
@@ -563,23 +689,27 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
     {
       key: 'characters',
       label: (
-        <span>
-          <TeamOutlined /> 配角知情度与生命周期 ({characterList.length})
+        <span className="ledger-tab-label">
+          <TeamOutlined /> 配角认知 <span className="ledger-tab-count">{characterList.length}</span>
         </span>
       ),
       children: (
-        <div style={{ padding: '8px 0' }}>
-          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text type="secondary">
-              💡 核心配角终生常驻；场外人物休眠待命；纯路人连续 8 章未登场自动休眠淘汰。点击 <strong>⭐</strong> 可为任意角色授予免死金牌。
-            </Text>
+        <div className="ledger-section">
+          <div className="ledger-section-heading">
+            <div>
+              <h3>人物认知与去向</h3>
+              <p>记录配角的态度、知情程度与在场状态。点击星标可锁定核心人物。</p>
+            </div>
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openAddCharacter}>
               新增配角
             </Button>
           </div>
+          <div className="ledger-notice"><BulbOutlined /><span>核心配角长期保留；场外人物休眠待命；临时过客连续 8 章未登场会自动休眠淘汰。</span></div>
           <Table
             size="small"
-            bordered
+            className="ledger-table"
+            scroll={{ x: 980 }}
+            locale={{ emptyText: <Empty description="暂无配角档案，添加人物以记录认知与去向" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
             pagination={false}
             dataSource={characterList}
             rowKey="name"
@@ -597,7 +727,8 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                         <Button
                           type="text"
                           size="small"
-                          icon={isCore ? <StarFilled style={{ color: '#faad14' }} /> : <StarOutlined />}
+                          aria-label={isCore ? `取消${record.name}核心锁定` : `锁定${record.name}为核心人物`}
+                          icon={isCore ? <StarFilled style={{ color: '#c4933b' }} /> : <StarOutlined />}
                           onClick={() => handleToggleCoreRole(record.name, record.roleType)}
                         />
                       </Tooltip>
@@ -635,7 +766,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 width: 200,
               },
               {
-                title: '对主角底细的真实知情度（核心信息差）',
+                title: '真实知情度 · 信息差',
                 dataIndex: 'knownTruth',
                 key: 'knownTruth',
                 render: (val: string) => {
@@ -676,7 +807,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                       title={`确定删除角色「${record.name}」在账本中的记录吗？`}
                       onConfirm={() => handleDeleteCharacter(record.name)}
                     >
-                      <Button type="link" danger size="small" icon={<DeleteOutlined />} />
+                      <Button type="link" danger size="small" icon={<DeleteOutlined />} aria-label={`删除角色${record.name}`} />
                     </Popconfirm>
                   </Space>
                 ),
@@ -689,21 +820,28 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
     {
       key: 'crises_milestones',
       label: (
-        <span>
-          <AlertOutlined /> 危机与定局事实
+        <span className="ledger-tab-label">
+          <AlertOutlined /> 危机与事实 <span className="ledger-tab-count">{(ledger.crises || []).length}</span>
         </span>
       ),
       children: (
-        <div style={{ padding: '8px 0' }}>
+        <div className="ledger-section">
+          <div className="ledger-section-heading">
+            <div>
+              <h3>悬而未决，与已经发生</h3>
+              <p>追踪需要解决的冲突，沉淀不可逆的剧情事实。</p>
+            </div>
+          </div>
           {/* 上方：未决危机 */}
           <Card
             title={
               <Space>
-                <span>未决危机 (Crises，当前头上悬着的雷，上限 3 条)</span>
+                <span className="ledger-card-title"><AlertOutlined />未决危机</span>
                 <Tag color="red">{(ledger.crises || []).length}/3</Tag>
               </Space>
             }
             size="small"
+            className="ledger-card ledger-crisis-card"
             style={{ marginBottom: 16 }}
             extra={
               <Button
@@ -722,20 +860,11 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
               (ledger.crises || []).map((crisis) => (
                 <div
                   key={crisis.id}
-                  style={{
-                    padding: '8px 12px',
-                    marginBottom: 8,
-                    background: '#fff7e6',
-                    border: '1px solid #ffd591',
-                    borderRadius: 4,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                  }}
+                  className="ledger-record ledger-record--crisis"
                 >
                   <div>
                     <Tag color={crisis.urgency === 'HIGH' ? 'red' : crisis.urgency === 'MEDIUM' ? 'orange' : 'blue'}>
-                      {crisis.urgency}
+                      {crisis.urgency === 'HIGH' ? '紧急' : crisis.urgency === 'MEDIUM' ? '关注' : crisis.urgency === 'LOW' ? '潜在' : crisis.urgency}
                     </Tag>
                     <Text strong>{crisis.description}</Text>
                     <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>
@@ -755,31 +884,23 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
           {/* 下方：双层事实架构 */}
           <Row gutter={[16, 16]}>
             {/* 本卷核心定局基石 */}
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <Card
                 title={
                   <Space>
-                    <SafetyCertificateOutlined style={{ color: '#1677ff' }} />
-                    <span>本卷核心定局大事实 (Volume Anchors)</span>
+                    <SafetyCertificateOutlined />
+                    <span>本卷核心事实</span>
                   </Space>
                 }
                 size="small"
-                extra={<Tag color="blue">整卷常驻·绝不淘汰</Tag>}
+                className="ledger-card"
+                extra={<span className="ledger-card-hint">整卷保留 · 最多 6 条</span>}
               >
                 <div style={{ marginBottom: 12 }}>
                   {(ledger.volumeAnchors || []).map((anchor, idx) => (
                     <div
                       key={idx}
-                      style={{
-                        padding: '6px 10px',
-                        marginBottom: 6,
-                        background: '#e6f4ff',
-                        border: '1px solid #91caff',
-                        borderRadius: 4,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
+                      className="ledger-record ledger-record--anchor"
                     >
                       <Text strong>{anchor}</Text>
                       <Button
@@ -787,6 +908,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                         type="text"
                         danger
                         icon={<DeleteOutlined />}
+                        aria-label={`删除核心事实${idx + 1}`}
                         onClick={() => handleDeleteAnchor(idx)}
                       />
                     </div>
@@ -795,7 +917,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                     <Empty description="暂无本卷核心事实" image={Empty.PRESENTED_IMAGE_SIMPLE} />
                   )}
                 </div>
-                <Space style={{ width: '100%' }}>
+                <Space className="ledger-add-row">
                   <Input
                     size="small"
                     placeholder="如：第1章：偶得神秘残戒，立下三年复仇之誓"
@@ -811,25 +933,18 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
             </Col>
 
             {/* 近期落地事实 */}
-            <Col span={12}>
+            <Col xs={24} md={12}>
               <Card
-                title="近期阶段落地事实 (Recent Milestones)"
+                title="近期落地事实"
                 size="small"
-                extra={<Tag color="cyan">滚动保留最新 4 条</Tag>}
+                className="ledger-card"
+                extra={<span className="ledger-card-hint">最新 4 条</span>}
               >
                 <div style={{ marginBottom: 12 }}>
                   {(ledger.recentMilestones || []).map((ms, idx) => (
                     <div
                       key={idx}
-                      style={{
-                        padding: '6px 10px',
-                        marginBottom: 6,
-                        background: '#f5f5f5',
-                        borderRadius: 4,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
+                      className="ledger-record"
                     >
                       <Text>{ms}</Text>
                       <Button
@@ -837,6 +952,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                         type="text"
                         danger
                         icon={<DeleteOutlined />}
+                        aria-label={`删除近期事实${idx + 1}`}
                         onClick={() => handleDeleteRecent(idx)}
                       />
                     </div>
@@ -845,7 +961,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                     <Empty description="暂无近期微观落点" image={Empty.PRESENTED_IMAGE_SIMPLE} />
                   )}
                 </div>
-                <Space style={{ width: '100%' }}>
+                <Space className="ledger-add-row">
                   <Input
                     size="small"
                     placeholder="如：第8章：主角扣下赵管家账本并重伤其随从"
@@ -866,23 +982,26 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
     {
       key: 'seedBank',
       label: (
-        <span>
-          <BulbOutlined /> 草蛇灰线·伏笔种子池 ({((ledger.seedBank as any[]) || []).length})
+        <span className="ledger-tab-label">
+          <BulbOutlined /> 伏笔种子 <span className="ledger-tab-count">{(ledger.seedBank || []).length}</span>
         </span>
       ),
       children: (
-        <div style={{ padding: '8px 0' }}>
-          <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text type="secondary">
-              🌿 伏笔种子库：正文中随手埋下的微小线索、奇异道具或反常细节，规划后续批次章纲时会提示 AI 伺机引动回收。
-            </Text>
+        <div className="ledger-section">
+          <div className="ledger-section-heading">
+            <div>
+              <h3>让每条线索，都有回响</h3>
+              <p>记录微小线索、奇异道具与反常细节，在后续章纲规划时寻找呼应与回收的时机。</p>
+            </div>
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openAddSeed}>
               手动埋设伏笔
             </Button>
           </div>
           <Table
             size="small"
-            bordered
+            className="ledger-table"
+            scroll={{ x: 680 }}
+            locale={{ emptyText: <Empty description="暂无伏笔种子，记录一条等待呼应的线索" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
             pagination={false}
             dataSource={ledger.seedBank || []}
             rowKey="id"
@@ -930,7 +1049,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 width: 80,
                 render: (_: any, record: SeedState) => (
                   <Popconfirm title="确定移除此伏笔种子吗？" onConfirm={() => handleDeleteSeed(record.id)}>
-                    <Button type="link" danger size="small" icon={<DeleteOutlined />} />
+                    <Button type="link" danger size="small" icon={<DeleteOutlined />} aria-label="删除伏笔种子" />
                   </Popconfirm>
                 ),
               },
@@ -945,57 +1064,99 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
     <>
       <Modal
         title={
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 32 }}>
-            <Space>
-              <BookOutlined style={{ color: '#1677ff', fontSize: 18 }} />
-              <span style={{ fontSize: 16, fontWeight: 600 }}>叙事状态账本 - 《{novelTitle}》</span>
-            </Space>
-            <Space>
-              <span style={{ fontSize: 13, color: '#595959' }}>查看章节快照：</span>
-              <Select
-                value={selectedChapter}
-                onChange={handleChapterChange}
-                style={{ width: 180 }}
-                size="small"
-              >
-                {chapters.map((ch) => (
-                  <Select.Option key={ch.chapterNumber} value={ch.chapterNumber}>
-                    第 {ch.chapterNumber} 章 ({ch.title || '未命名'})
-                  </Select.Option>
-                ))}
-                {chapters.length === 0 && (
-                  <Select.Option value={1}>第 1 章 (初始)</Select.Option>
-                )}
-              </Select>
-              <Button size="small" icon={<ReloadOutlined />} onClick={() => loadLedger(novelId || 0, selectedChapter)}>
-                刷新
-              </Button>
-              <Button
-                type="primary"
-                size="small"
-                icon={<SaveOutlined />}
-                loading={saving}
-                onClick={handleSave}
-              >
-                保存平账数据
-              </Button>
-            </Space>
+          <div className="ledger-heading">
+            <span className="ledger-heading-icon"><BookOutlined /></span>
+            <div className="ledger-heading-copy">
+              <div className="ledger-heading-title">叙事状态账本</div>
+              <div className="ledger-heading-subtitle">《{novelTitle}》 · 人物、冲突与伏笔的章节记忆</div>
+            </div>
           </div>
         }
         open={visible}
         onCancel={onClose}
-        footer={null}
+        footer={
+          <div className="ledger-footer">
+            <span className="ledger-footer-hint"><SafetyCertificateOutlined />修改后请保存至当前章节快照</span>
+            <Space>
+              <Button onClick={onClose}>关闭</Button>
+              <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={memoryState !== 'ready' || loading || rebuildingMemory} onClick={handleSave}>
+                保存账本
+              </Button>
+            </Space>
+          </div>
+        }
         width={1150}
+        centered
         className="graph-data-modal"
       >
-        {loading ? (
-          <div style={{ textAlign: 'center', padding: '60px 0' }}>
-            <Spin size="large" />
-            <p style={{ marginTop: 16, color: '#999' }}>加载第 {selectedChapter} 章叙事账本中...</p>
+        <div className="ledger-toolbar">
+          <div className="ledger-snapshot-control">
+            <span className="ledger-toolbar-label">章节快照</span>
+            <Select
+              aria-label="查看章节快照"
+              value={selectedChapter}
+              onChange={handleChapterChange}
+              className="ledger-chapter-select"
+            >
+              {chapters.map((ch) => (
+                <Select.Option key={ch.chapterNumber} value={ch.chapterNumber}>
+                  第 {ch.chapterNumber} 章 · {ch.title || '未命名'}{ch.memoryState && ch.memoryState !== 'ready' ? ` · ${ch.memoryState === 'legacy' ? '已由迁移账本覆盖' : ch.memoryState === 'failed' ? '同步失败' : ch.memoryState === 'running' ? '同步中' : '待同步'}` : ''}
+                </Select.Option>
+              ))}
+              {chapters.length === 0 && (
+                <Select.Option value={1}>第 1 章 · 初始</Select.Option>
+              )}
+            </Select>
+            <Button icon={<ReloadOutlined />} onClick={() => loadLedger(novelId || 0, selectedChapter)}>
+              刷新
+            </Button>
           </div>
-        ) : (
-          <Tabs items={tabItems} defaultActiveKey="protagonist" />
-        )}
+          <span className="ledger-snapshot-caption">以当前章节为准，回看故事状态</span>
+        </div>
+        <div className="ledger-content">
+          {loading ? (
+            <div className="ledger-loading">
+              <Spin size="large" />
+              <p>正在读取第 {selectedChapter} 章的故事记忆…</p>
+            </div>
+          ) : (
+            <>
+              {syncError && <Alert type="error" showIcon message={syncError} style={{ marginBottom: 16 }} />}
+              {graphMigration && memoryState !== 'legacy' && (memoryState !== 'ready' || graphMigration.status === 'migrated') && (
+                <Alert
+                  type={graphMigration.status === 'migrated' ? 'info' : 'warning'}
+                  showIcon
+                  message={graphMigration.status === 'migrated' ? `旧图谱已迁移至第 ${graphMigration.throughChapter} 章` : '旧图谱未自动迁移'}
+                  description={graphMigration.message}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+              {memoryState === 'legacy' && (
+                <Alert
+                  type="info"
+                  showIcon
+                  message={`旧图谱已迁移至第 ${legacyThrough} 章`}
+                  description={<>
+                    <p>{memoryError}</p>
+                    <Space wrap>
+                      {legacyThrough > 0 && <Button size="small" type="primary" onClick={() => novelId && loadLedger(novelId, legacyThrough)}>查看第 {legacyThrough} 章接续账本</Button>}
+                      <Button size="small" loading={rebuildingMemory} onClick={() => handleRebuildMemory(selectedChapter)}>按正文重建历史快照（调用 AI）</Button>
+                    </Space>
+                  </>}
+                  style={{ marginBottom: 16 }}
+                />
+              )}
+              {chapters.length === 0 && memoryState !== 'unavailable' && <Empty description="暂无已保存正文，无需同步账本" />}
+              {memoryState !== 'ready' && memoryState !== 'legacy' && (chapters.length > 0 || memoryState === 'unavailable') && (
+                <div className="ledger-memory-warning" role="status">
+                  <span>{`第 ${selectedChapter} 章账本${memoryState === 'running' ? '正在同步' : memoryState === 'failed' ? '同步失败' : '尚未同步'}。${memoryState === 'running' ? '请稍候，完成后会自动刷新。' : memoryError || '当前章节尚无可用账本，请重试同步。'}`}</span>
+                  <Button size="small" loading={rebuildingMemory} disabled={memoryState === 'running' || proseSaving || loading} onClick={() => handleRebuildMemory()}>重试同步</Button>
+                </div>
+              )}
+              {memoryState === 'ready' && <Tabs items={tabItems} defaultActiveKey="protagonist" />}
+            </>
+          )}
+        </div>
       </Modal>
 
       {/* 新增/编辑角色知情度与生命周期弹窗 */}
@@ -1005,10 +1166,15 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
         onCancel={() => setCharModalVisible(false)}
         onOk={handleSaveCharacter}
         width={520}
+        className="graph-ledger-editor"
+        centered
+        okText="确认档案"
+        cancelText="取消"
       >
+        <p className="ledger-editor-description">明确人物的认知边界，让态度与行动有据可循。</p>
         <Form form={charForm} layout="vertical">
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item
                 label="角色姓名"
                 name="name"
@@ -1017,7 +1183,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 <Input placeholder="如：龙五" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item label="角色级别" name="roleType" initialValue="ACTIVE">
                 <Select>
                   <Select.Option value="CORE">CORE - 核心骨架（终生免死）</Select.Option>
@@ -1029,7 +1195,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
           </Row>
 
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item label="当前在场状态" name="status" initialValue="ACTIVE">
                 <Select>
                   <Select.Option value="ACTIVE">ACTIVE - 当前在场活跃</Select.Option>
@@ -1038,7 +1204,7 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
                 </Select>
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item label="场外去向/当前位置" name="location">
                 <Input placeholder="如：镇守北境、在后山闭关" />
               </Form.Item>
@@ -1076,12 +1242,17 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
 
       {/* 新增危机弹窗 */}
       <Modal
-        title="添加未决危机 (Crises)"
+        title="添加未决危机"
         open={crisisModalVisible}
         onCancel={() => setCrisisModalVisible(false)}
         onOk={handleSaveCrisis}
         width={480}
+        className="graph-ledger-editor"
+        centered
+        okText="添加危机"
+        cancelText="取消"
       >
+        <p className="ledger-editor-description">记录尚待解决的冲突，以及它开始影响故事的章节。</p>
         <Form form={crisisForm} layout="vertical">
           <Form.Item
             label="危机描述"
@@ -1105,12 +1276,17 @@ const GraphDataModal: React.FC<GraphDataModalProps> = ({
 
       {/* 新增伏笔种子弹窗 */}
       <Modal
-        title="埋入伏笔种子 (SeedBank)"
+        title="埋入伏笔种子"
         open={seedModalVisible}
         onCancel={() => setSeedModalVisible(false)}
         onOk={handleSaveSeed}
         width={480}
+        className="graph-ledger-editor"
+        centered
+        okText="埋入伏笔"
+        cancelText="取消"
       >
+        <p className="ledger-editor-description">留下值得回看的细节，为后续剧情准备一次呼应。</p>
         <Form form={seedForm} layout="vertical">
           <Form.Item
             label="伏笔线索 / 异常细节"

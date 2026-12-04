@@ -1,0 +1,59 @@
+{
+  "verified_raw_response": true,
+  "har_http_requests": 1,
+  "duration_ms": 27180.50399996346,
+  "text_chunks_not_model_calls": 12,
+  "review_rounds": [
+    {
+      "round": 1,
+      "records": 0,
+      "changed": 0
+    },
+    {
+      "round": 2,
+      "records": 30,
+      "changed": 29
+    },
+    {
+      "round": 3,
+      "records": 7,
+      "changed": 7
+    }
+  ],
+  "stats": {
+    "source": {
+      "paragraphs": 119,
+      "non_whitespace_chars": 2248,
+      "mean_source_similarity": 1.0,
+      "unchanged_from_source": 119,
+      "的": 84,
+      "了": 24
+    },
+    "peer-initial": {
+      "paragraphs": 119,
+      "non_whitespace_chars": 2306,
+      "mean_source_similarity": 0.6715,
+      "unchanged_from_source": 5,
+      "的": 113,
+      "了": 46
+    },
+    "peer-final": {
+      "paragraphs": 119,
+      "non_whitespace_chars": 2319,
+      "mean_source_similarity": 0.7472,
+      "unchanged_from_source": 18,
+      "的": 107,
+      "了": 45
+    },
+    "user": {
+      "paragraphs": 119,
+      "non_whitespace_chars": 2146,
+      "mean_source_similarity": 0.8233,
+      "unchanged_from_source": 35,
+      "的": 67,
+      "了": 37
+    }
+  },
+  "source_sha256": "bd3e6e9586d4f95af1f97265116bb49603bbbf249175d88e0a4a8705580df19e",
+  "model_calls_invisible": true
+}

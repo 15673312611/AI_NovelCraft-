@@ -11,6 +11,7 @@ export interface AdminNotificationListItem {
   summary: string
   category: string
   priority: number
+  popupType?: 'NONE' | 'ONCE' | 'DAILY'
   receiverType: 'ALL' | 'USER'
   status: 'DRAFT' | 'PUBLISHED' | 'REVOKED'
   actionText?: string
@@ -38,6 +39,7 @@ export interface AdminNotificationPayload {
   content: string
   category: string
   priority: number
+  popupType?: 'NONE' | 'ONCE' | 'DAILY'
   receiverType: 'ALL' | 'USER'
   actionText?: string
   actionUrl?: string

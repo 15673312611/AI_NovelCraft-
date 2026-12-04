@@ -72,8 +72,24 @@ func TestGeneratedHeadingIsSavedBeforeMemoryAndReloadDoesNotInvalidate(t *testin
 		t.Fatal(err)
 	}
 	status, err := s.StoryMemoryStatus(1, 2)
+	if err != nil || status.PendingCount != 0 || requireReadyStoryMemory(status) != nil {
+		t.Fatalf("manual edit blocked writing: %+v, %v", status, err)
+	}
+	prepared, err := h.buildStoryContext(1, 2, "writing", nil)
+	if err != nil || prepared == nil || prepared.Memory.PendingCount != 0 {
+		t.Fatalf("manual edit could not continue writing: %+v, %v", prepared, err)
+	}
+	// AI regeneration remains a new story draft and must refresh its ledger.
+	revision, err := service.StoryMemoryRevision(s.DB, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.saveAgenticGeneratedChapter(1, 1, "第1章 渡口\n\n秦烈把玉佩藏在了渡口。", revision, service.ContentHash("秦烈没有交出玉佩，反而将它卖给了敌人。")); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.StoryMemoryStatus(1, 2)
 	if err != nil || status.PendingFrom != 1 || requireReadyStoryMemory(status) == nil {
-		t.Fatalf("real prose change failed to invalidate: %+v, %v", status, err)
+		t.Fatalf("AI regeneration failed to invalidate: %+v, %v", status, err)
 	}
 }
 

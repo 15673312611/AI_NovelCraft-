@@ -337,9 +337,18 @@ func TestLedgerDeltaValidationIsAtomicAndAcceptsNoChanges(t *testing.T) {
 	valid.Character = &LedgerCharacterChange{Name: "苏棠", Location: ledgerTestString("渡口")}
 	invalid := valid
 	invalid.Character = &LedgerCharacterChange{Name: "苏棠", LifeState: ledgerTestString("INVALID")}
-	_, err := applyLedgerDelta(before, LedgerDelta{SchemaVersion: 2, ChapterSummary: "渡口", Changes: []LedgerChange{valid, invalid}}, 8, valid.Evidence)
-	if err == nil {
-		t.Fatal("invalid life state accepted")
+	// A single invalid item in a multi-item batch is isolated and skipped so it
+	// never corrupts state or blocks the chapter.
+	partial, err := applyLedgerDelta(before, LedgerDelta{SchemaVersion: 2, ChapterSummary: "渡口", Changes: []LedgerChange{valid, invalid}}, 8, valid.Evidence)
+	if err != nil {
+		t.Fatalf("expected valid item to commit while skipping invalid item: %v", err)
+	}
+	if partial.Characters["苏棠"].Location != "渡口" || partial.Characters["苏棠"].LifeState != "ALIVE" {
+		t.Fatalf("invalid item corrupted state or valid item was lost: %+v", partial.Characters["苏棠"])
+	}
+	// An all-invalid batch must still fail atomically without mutating prior state.
+	if _, err := applyLedgerDelta(before, LedgerDelta{SchemaVersion: 2, ChapterSummary: "渡口", Changes: []LedgerChange{invalid}}, 8, valid.Evidence); err == nil {
+		t.Fatal("all-invalid batch accepted")
 	}
 	after, _ := json.Marshal(before)
 	if string(original) != string(after) {

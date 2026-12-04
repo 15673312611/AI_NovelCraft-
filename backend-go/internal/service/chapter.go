@@ -240,6 +240,9 @@ func (s *ChapterService) Update(id int64, payload map[string]any) (*model.Chapte
 				return err
 			}
 			existing.Content, existing.ChapterNumber = persisted.Content, persisted.ChapterNumber
+			if expected, ok := payload["expectedContent"].(string); ok && expected != persisted.Content {
+				return fmt.Errorf("正文在润色期间已变化，请重新载入后应用结果")
+			}
 			if content, ok := payload["content"].(string); ok {
 				contentRewrite = content != persisted.Content
 			}
@@ -273,13 +276,19 @@ func (s *ChapterService) Update(id int64, payload map[string]any) (*model.Chapte
 			}
 		}
 		if contentRewrite && s.schema.TableExists("chapter_memory_jobs") {
-			if number, moved := toInt(updates["chapter_number"]); !moved || number == existing.ChapterNumber {
+			if number, moved := toInt(updates["chapter_number"]); (!moved || number == existing.ChapterNumber) && asString(payload["expectedMemoryRevision"]) == "" {
 				if content, ok := payload["content"].(string); ok {
+					// Manual saves record the new prose version without rebuilding
+					// valid ledgers. Generated replacements carry a memory revision
+					// and still invalidate memory through the normal path below.
 					reused, err := reuseEditorialStoryMemory(tx, existing.NovelID, existing.ChapterNumber, existing.Content, content)
 					if err != nil {
 						return err
 					}
 					if reused {
+						if s.schema.TableExists("novel_inspiration_pools") {
+							return reuseEditorialInspirations(tx, existing.NovelID, existing.ChapterNumber, existing.Content, content)
+						}
 						return nil
 					}
 				}

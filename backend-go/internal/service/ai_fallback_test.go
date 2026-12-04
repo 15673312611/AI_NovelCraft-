@@ -14,8 +14,13 @@ func TestFallbackRouteKey(t *testing.T) {
 		{"chapter-memory-extraction", "ai_route.chapter_memory_extraction.fallback_model"},
 		{"core_settings_extraction", "ai_route.core_state_extraction.fallback_model"},
 		{"entity_extraction", "ai_route.entity_extraction.fallback_model"},
+		{"trace_removal_strong", "ai_route.trace_removal_strong.fallback_model"},
 		{"chapter_writing", "ai_fallback_model"},
-		{"ledger_consolidate", ""},
+		{"narrative_ledger_roll", "ai_route.narrative_ledger_roll.fallback_model"},
+		{"import_story_memory", "ai_route.narrative_ledger_roll.fallback_model"},
+		{"ledger_consolidate", "ai_route.ledger_consolidate.fallback_model"},
+		{"inspiration_read", "ai_route.inspiration_read.fallback_model"},
+		{"inspiration_consolidate", "ai_route.inspiration_consolidate.fallback_model"},
 	}
 	for _, tt := range tests {
 		if got := fallbackRouteKey(tt.task); got != tt.want {

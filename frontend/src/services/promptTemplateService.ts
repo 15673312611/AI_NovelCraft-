@@ -3,7 +3,7 @@ import api from './api'
 export interface PromptTemplate {
   id: number
   name: string
-  // 列表接口不返回提示词正文；仅在读取本人自定义模板详情时可能存在。
+  // 列表接口不返回提示词正文；仅在读取本人自定义模板详情时存在。
   content?: string
   type: string
   category: string
@@ -18,16 +18,11 @@ export interface PromptTemplate {
   isFavorited?: boolean
 }
 
-/**
- * 获取公开的写作风格模板（章节生成模板）
- */
-export const getWritingStyleTemplates = async (category?: string): Promise<PromptTemplate[]> => {
-  const response = await api.get('/prompt-templates/public', {
-    params: {
-      category,
-    },
-  })
-  return response.data
+export interface CustomPromptPayload {
+  name: string
+  content: string
+  category: string
+  description?: string
 }
 
 const unwrapTemplates = (response: any): PromptTemplate[] => {
@@ -36,22 +31,73 @@ const unwrapTemplates = (response: any): PromptTemplate[] => {
   return []
 }
 
+const unwrapTemplate = (response: any): PromptTemplate => {
+  if (response?.data && typeof response.data === 'object') {
+    return response.data
+  }
+  return response
+}
+
+/**
+ * 获取公开的模板列表（用于写作/任务配置下拉框选用系统官方模板）
+ */
+export const getWritingStyleTemplates = async (category?: string): Promise<PromptTemplate[]> => {
+  const response = await api.get('/prompt-templates/public', {
+    params: {
+      category,
+    },
+  })
+  return unwrapTemplates(response)
+}
+
 export const getPromptTemplateByKey = async (promptKey: string): Promise<PromptTemplate | null> => {
-  const response = await api.get('/prompt-templates/public')
+  const response = await api.get('/prompt-templates/public', {
+    params: {
+      promptKey,
+    },
+  })
   const templates = unwrapTemplates(response)
   return templates.find(template => template.promptKey === promptKey) ?? null
 }
 
 /**
- * 获取用户自定义模板
+ * 获取用户个人自定义提示词列表
  */
 export const getUserCustomTemplates = async (category?: string): Promise<PromptTemplate[]> => {
   const response = await api.get('/prompt-templates/custom', {
-    params: {
-      category,
-    },
+    params: category ? { category } : undefined,
   })
-  return response.data
+  return unwrapTemplates(response)
+}
+
+/**
+ * 获取本人自定义提示词详情（含正文内容）
+ */
+export const getPromptTemplateDetail = async (id: number): Promise<PromptTemplate> => {
+  const response = await api.get(`/prompt-templates/${id}`)
+  return unwrapTemplate(response)
+}
+
+/**
+ * 创建个人提示词
+ */
+export const createCustomPromptTemplate = async (payload: CustomPromptPayload): Promise<PromptTemplate> => {
+  const response = await api.post('/prompt-templates', payload)
+  return unwrapTemplate(response)
+}
+
+/**
+ * 更新个人提示词
+ */
+export const updateCustomPromptTemplate = async (id: number, payload: CustomPromptPayload): Promise<void> => {
+  await api.put(`/prompt-templates/${id}`, payload)
+}
+
+/**
+ * 删除个人提示词
+ */
+export const deleteCustomPromptTemplate = async (id: number): Promise<void> => {
+  await api.delete(`/prompt-templates/${id}`)
 }
 
 /**
@@ -63,7 +109,7 @@ export const getUserFavoriteTemplates = async (category?: string): Promise<Promp
       category,
     },
   })
-  return response.data
+  return unwrapTemplates(response)
 }
 
 /**
@@ -79,4 +125,3 @@ export const favoriteTemplate = async (id: number): Promise<void> => {
 export const unfavoriteTemplate = async (id: number): Promise<void> => {
   await api.delete(`/prompt-templates/${id}/favorite`)
 }
-

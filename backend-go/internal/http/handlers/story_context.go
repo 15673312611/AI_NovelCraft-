@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"novel-backend-go/internal/service"
@@ -73,6 +74,11 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 	result.LedgerSelection = brief.Stats
 	memoryMessages := []service.AIMessage{{Role: "system", Content: brief.Header}}
 	memoryResources := map[string]StoryContextResource{}
+	if summaries := recentStoryChapterSummaries(h.services.DB, h.services.Schema, novelID, number, 4); len(summaries) >= 2 {
+		rolling := formatRecentChapterSummariesBlock(summaries)
+		memoryMessages = append(memoryMessages, service.AIMessage{Role: "system", Content: rolling})
+		memoryResources[rolling] = StoryContextResource{"近期剧情脉络", rolling, "最近连续章节滚动摘要", summaries[len(summaries)-1].ChapterNumber}
+	}
 	for _, item := range brief.Items {
 		text := renderProseMemoryItem(item)
 		memoryMessages = append(memoryMessages, service.AIMessage{Role: "system", Content: text})
@@ -89,7 +95,7 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 			filtered = append(filtered, service.AIMessage{Role: "system", Content: "【本书文风参考】仅采用下面的语言与表达偏好；其中生成整章的任务描述不适用于本次编辑，输出格式以最后的编辑任务为准。\n" + base[0].Content})
 		}
 		for _, msg := range base {
-			if strings.Contains(msg.Content, "【全书大纲】") || strings.Contains(msg.Content, "【本卷人设卡】") || strings.Contains(msg.Content, "【前情核心账本】") || strings.Contains(msg.Content, "【历史资料：") || strings.Contains(msg.Content, "上一章剧情回顾") || strings.Contains(msg.Content, "【当前章节细纲") || strings.Contains(msg.Content, "【作者提供的关联素材】") || strings.Contains(msg.Content, "【关联") || strings.Contains(msg.Content, "【参考") {
+			if strings.Contains(msg.Content, "【全书大纲】") || strings.Contains(msg.Content, "【本卷人设卡】") || strings.Contains(msg.Content, "【前情核心账本】") || strings.Contains(msg.Content, "【近期剧情脉络") || strings.Contains(msg.Content, "【历史资料：") || strings.Contains(msg.Content, "上一章剧情回顾") || strings.Contains(msg.Content, "【当前章节细纲") || strings.Contains(msg.Content, "【作者提供的关联素材】") || strings.Contains(msg.Content, "【关联") || strings.Contains(msg.Content, "【参考") {
 				filtered = append(filtered, msg)
 			}
 		}
@@ -121,17 +127,75 @@ func (h *CompatHandler) buildStoryContext(novelID int64, number int, task string
 }
 
 func (h *CompatHandler) storyRecallBlock(id int64, before int, query string) string {
+	return h.storyRecallBlockExcluding(id, before, query, "")
+}
+
+func (h *CompatHandler) storyRecallBlockExcluding(id int64, before int, query, alreadyIncluded string) string {
 	rows, err := h.services.StoryRecallArchives(id, before)
 	if err != nil {
 		return ""
 	}
-	if policy, err := h.services.LedgerPolicy(id); err == nil {
+	policy, policyErr := h.services.LedgerPolicy(id)
+	if policyErr != nil {
+		policy = service.DefaultLedgerPolicy()
+	}
+	budget := policy.Budget("outline").MaxCharacters
+	if budget <= 0 {
+		budget = 20000
+	}
+	if policyErr == nil {
 		if row, err := h.services.LatestLedgerCompaction(id, before, ledgerPolicyHash(policy)); err == nil && row != nil {
 			if archive, err := storyArchiveFromRows(rows); err == nil {
 				if records, err := h.ledgerRecordsForTask(id, before, archive, policy); err == nil {
-					var b strings.Builder
+					expanded := expandLedgerQuery(archive, query)
+					scored := make([]struct {
+						record LedgerReadRecord
+						score  int
+					}, 0, len(records))
 					for _, record := range records {
-						b.WriteString(fmt.Sprintf("第%d章来源[%s]：%s\n", record.SourceChapter, record.ID, record.Value))
+						if alreadyIncluded != "" && record.Value != "" && strings.Contains(alreadyIncluded, record.Value) {
+							continue
+						}
+						matched := strings.TrimSpace(expanded) == "" || ledgerTextMatches(expanded, record.Entity, record.RelatedEntities) || ledgerTextMatches(expanded, record.Value, nil)
+						activeGlobal := (record.MemoryType == "CONSTRAINT" || record.MemoryType == "ANCHOR") && record.Persistence == "PERSISTENT" && !enumLedgerValue(record.Status, "RESOLVED", "ABANDONED")
+						isHistoryGroup := record.Slot == "history" || len(record.SourceIDs) > 0
+						if record.Persistence == "RESOLVED" && !matched {
+							continue
+						}
+						if !matched && !activeGlobal && !isHistoryGroup {
+							continue
+						}
+						score := 50
+						if matched {
+							score += 100
+						}
+						if activeGlobal {
+							score += 80
+						}
+						if isHistoryGroup {
+							score += 40
+						}
+						scored = append(scored, struct {
+							record LedgerReadRecord
+							score  int
+						}{record, score})
+					}
+					sort.SliceStable(scored, func(i, j int) bool {
+						if scored[i].score != scored[j].score {
+							return scored[i].score > scored[j].score
+						}
+						return scored[i].record.SourceChapter > scored[j].record.SourceChapter
+					})
+					var b strings.Builder
+					used := 0
+					for _, item := range scored {
+						line := fmt.Sprintf("第%d章来源[%s]：%s\n", item.record.SourceChapter, item.record.ID, item.record.Value)
+						cost := utf8.RuneCountInString(line)
+						if used > 0 && used+cost > budget {
+							continue
+						}
+						b.WriteString(line)
+						used += cost
 					}
 					return b.String()
 				}
@@ -141,9 +205,18 @@ func (h *CompatHandler) storyRecallBlock(id int64, before int, query string) str
 	items := recallStoryItems(rows, query)
 	sortRecalledStoryItems(items, query)
 	var b strings.Builder
+	used := 0
 	for _, item := range items {
+		if alreadyIncluded != "" && item.Content != "" && strings.Contains(alreadyIncluded, item.Content) {
+			continue
+		}
 		text := fmt.Sprintf("第%d章来源：%s\n来源摘录（模型提取，可能有省略或文字差异）：%s\n", item.SourceChapter, item.Content, item.Evidence)
+		cost := utf8.RuneCountInString(text)
+		if used > 0 && used+cost > budget {
+			break
+		}
 		b.WriteString(text)
+		used += cost
 	}
 	return b.String()
 }

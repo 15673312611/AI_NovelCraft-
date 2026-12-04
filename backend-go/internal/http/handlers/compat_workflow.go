@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
+	"novel-backend-go/internal/service"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ func (h *CompatHandler) VolumeNextGuidance(c *gin.Context) {
 	var payload map[string]any
 	_ = c.ShouldBindJSON(&payload)
 	prompt := "请基于当前卷设定和已写内容，给出下一章写作指导，包含剧情目标、人物行动、冲突推进和注意事项。\n\n" + buildContentContext(payload)
-	result, err := h.services.AI.CallWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModel(payload), aiRequestConfig(payload), optionalInt(payload["maxTokens"]), nil, "volume_next_guidance")
+	result, err := h.services.AI.CallWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModel(payload), aiRequestConfig(payload), generationMaxTokens(payload), nil, "volume_next_guidance")
 	if err != nil {
 		resultError(c, "生成失败: "+result.ErrorMessage)
 		return
@@ -612,6 +613,7 @@ func (h *CompatHandler) runShortStoryWorkflowJob(ctx context.Context, id, userID
 		return
 	}
 	if err := h.runShortStoryWorkflowCore(ctx, id, userID, novel); err != nil {
+		h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "type": "ERROR", "content": service.SanitizeErrorLog(err.Error(), 2000)})
 		_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": err.Error(), "updated_at": time.Now()}).Error
 	}
 }
@@ -816,6 +818,7 @@ func (h *CompatHandler) runVideoScriptWorkflowJob(ctx context.Context, id, userI
 		return
 	}
 	if err := h.runVideoScriptWorkflowCore(ctx, id, userID, script); err != nil {
+		h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "type": "ERROR", "content": service.SanitizeErrorLog(err.Error(), 2000)})
 		_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": err.Error(), "updated_at": time.Now()}).Error
 	}
 }
@@ -961,6 +964,9 @@ func workflowContext(row map[string]any) string {
 }
 
 func (h *CompatHandler) insertWorkflowLog(table string, record map[string]any) {
+	if kind := strings.ToUpper(asString(record["type"])); kind != "ERROR" && kind != "FAILED" {
+		return
+	}
 	if !h.services.Schema.TableExists(table) {
 		return
 	}

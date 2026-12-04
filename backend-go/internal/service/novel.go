@@ -33,6 +33,7 @@ func (s *NovelService) ListByAuthor(userID int64, page, size int) (model.PageRes
 	authorIDSelect, createdBySelect, ownerExpr := s.novelAuthorSQL("n")
 	ownerWhere, ownerArgs := s.novelOwnerWhere("n.", userID)
 	countOwnerWhere, countOwnerArgs := s.novelOwnerWhere("", userID)
+	outlineSelect := s.novelOutlineSelect("n")
 
 	rows := make([]model.NovelOverview, 0, size)
 	err := s.db.Raw(fmt.Sprintf(`
@@ -59,7 +60,7 @@ func (s *NovelService) ListByAuthor(userID int64, page, size int) (model.PageRes
 			COALESCE(n.total_word_target, 0) AS total_word_target,
 			COALESCE(n.rating, 0) AS rating,
 			COALESCE(n.rating_count, 0) AS rating_count,
-			COALESCE(n.outline, '') AS outline,
+			%s AS outline,
 			n.started_at,
 			n.completed_at,
 			n.estimated_completion,
@@ -70,7 +71,7 @@ func (s *NovelService) ListByAuthor(userID int64, page, size int) (model.PageRes
 		WHERE %s
 		ORDER BY n.updated_at DESC, n.id DESC
 		LIMIT ? OFFSET ?
-	`, authorIDSelect, createdBySelect, ownerExpr, ownerWhere), append(ownerArgs, size, offset)...).Scan(&rows).Error
+	`, authorIDSelect, createdBySelect, outlineSelect, ownerExpr, ownerWhere), append(ownerArgs, size, offset)...).Scan(&rows).Error
 	if err != nil {
 		return model.PageResult{}, err
 	}
@@ -93,6 +94,7 @@ func (s *NovelService) ListByAuthor(userID int64, page, size int) (model.PageRes
 func (s *NovelService) GetByID(id int64) (*model.NovelOverview, error) {
 	var row model.NovelOverview
 	authorIDSelect, createdBySelect, ownerExpr := s.novelAuthorSQL("n")
+	outlineSelect := s.novelOutlineSelect("n")
 	err := s.db.Raw(fmt.Sprintf(`
 		SELECT
 			n.id,
@@ -117,7 +119,7 @@ func (s *NovelService) GetByID(id int64) (*model.NovelOverview, error) {
 			COALESCE(n.total_word_target, 0) AS total_word_target,
 			COALESCE(n.rating, 0) AS rating,
 			COALESCE(n.rating_count, 0) AS rating_count,
-			COALESCE(n.outline, '') AS outline,
+			%s AS outline,
 			n.started_at,
 			n.completed_at,
 			n.estimated_completion,
@@ -126,7 +128,7 @@ func (s *NovelService) GetByID(id int64) (*model.NovelOverview, error) {
 		FROM novels n
 		LEFT JOIN users u ON u.id = %s
 		WHERE n.id = ?
-	`, authorIDSelect, createdBySelect, ownerExpr), id).Scan(&row).Error
+	`, authorIDSelect, createdBySelect, outlineSelect, ownerExpr), id).Scan(&row).Error
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +139,16 @@ func (s *NovelService) GetByID(id int64) (*model.NovelOverview, error) {
 		return nil, err
 	}
 	return &row, nil
+}
+
+// novelOutlineSelect returns the canonical outline first and keeps the legacy
+// novels.outline column as a read fallback for old deployments/data.
+func (s *NovelService) novelOutlineSelect(alias string) string {
+	legacy := "COALESCE(" + alias + ".outline, '')"
+	if s.schema == nil || !s.schema.TableExists("novel_outlines") {
+		return legacy
+	}
+	return "COALESCE((SELECT NULLIF(no.plot_structure, '') FROM novel_outlines no WHERE no.novel_id = " + alias + ".id ORDER BY CASE WHEN no.status = 'CONFIRMED' THEN 0 ELSE 1 END, no.updated_at DESC, no.id DESC LIMIT 1), " + legacy + ")"
 }
 
 func (s *NovelService) CreateSimple(userID int64, payload map[string]any) (*model.NovelOverview, error) {

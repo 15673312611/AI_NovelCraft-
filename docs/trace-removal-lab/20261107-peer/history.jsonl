@@ -1,0 +1,2 @@
+{"version": "v000", "parent": null, "samples": 8, "method": "current-session,self-review", "detector_requests": 0, "eligible": null, "adopted_as_champion": false, "reason": "探索样例和约束核对完成；未作部署模型与检测比较。"}
+{"version": "v001", "parent": "v000", "samples": 8, "method": "current-session,self-review", "detector_requests": 0, "eligible": null, "adopted_as_champion": false, "reason": "探索样例和约束核对完成；未作部署模型与检测比较。"}

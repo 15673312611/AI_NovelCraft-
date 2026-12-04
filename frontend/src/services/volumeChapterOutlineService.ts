@@ -92,6 +92,10 @@ export const updateChapterOutline = async (
   return res as VolumeChapterOutline
 }
 
+export const deleteChapterOutline = async (outlineId: number): Promise<void> => {
+  await api.delete(`/volumes/chapter-outline/${outlineId}`)
+}
+
 /**
  * 创建单章章纲
  */
@@ -126,6 +130,7 @@ export const generateVolumeChapterOutlines = async (
   volumeId: number
   novelId: number
   count: number
+  message?: string
 }> => {
   const body: any = {}
   if (typeof count === 'number' && Number.isFinite(count)) {
@@ -148,7 +153,8 @@ export const generateVolumeChapterOutlines = async (
     return {
       volumeId: Number(vid ?? volumeId),
       novelId: Number(nid ?? 0),
-      count: Number(c ?? 0)
+      count: Number(c ?? 0),
+      message: typeof res.message === 'string' ? res.message : undefined,
     }
   }
 

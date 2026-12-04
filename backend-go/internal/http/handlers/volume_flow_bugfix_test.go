@@ -85,6 +85,14 @@ func TestCurrentVolumeBlueprintWritingContextWithChineseNumerals(t *testing.T) {
 	}
 }
 
+func TestCurrentVolumeBlueprintWritingContextDoesNotTruncateUnmatchedBlueprint(t *testing.T) {
+	blueprint := "## 卷内单元规划\n" + strings.Repeat("完整设计内容。", 500)
+	got := currentVolumeBlueprintWritingContext(blueprint, 1, 1)
+	if got != blueprint {
+		t.Fatalf("unmatched blueprint was changed: got %d runes, want %d", len([]rune(got)), len([]rune(blueprint)))
+	}
+}
+
 func TestPreviousOutlinesContextFormatting(t *testing.T) {
 	h := &VolumeHandler{}
 	outlines := []map[string]any{
@@ -109,6 +117,24 @@ func TestPreviousOutlinesContextFormatting(t *testing.T) {
 	}
 }
 
+func TestPreviousOutlinesContextSkipsAbandonedAndContinuesPlannedProgress(t *testing.T) {
+	h := &VolumeHandler{}
+	got := h.previousOutlinesContext(1, []map[string]any{
+		{"novel_id": 1, "chapter_in_volume": 1, "global_chapter_number": 81, "direction": "本卷首章计划"},
+		{"novel_id": 1, "chapter_in_volume": 2, "global_chapter_number": 82, "direction": "上一批已规划的推进落点"},
+		{"novel_id": 1, "chapter_in_volume": 99, "global_chapter_number": 179, "status": "ABANDONED", "direction": "已废弃的旧卷后续剧情"},
+		{"novel_id": 2, "chapter_in_volume": 3, "global_chapter_number": 83, "direction": "其他小说内容"},
+	}, 3, 83)
+	if !strings.Contains(got, "上一批已规划的推进落点") {
+		t.Fatalf("next batch should continue prior outline progress: %s", got)
+	}
+	for _, excluded := range []string{"已废弃的旧卷后续剧情", "其他小说内容"} {
+		if strings.Contains(got, excluded) {
+			t.Fatalf("invalid prior outline leaked into context (%q): %s", excluded, got)
+		}
+	}
+}
+
 func TestListCharacterProfilesNoAutoReseedWhenEmpty(t *testing.T) {
 	// Ensure that when result count is 0, ListCharacterProfiles does not silently reseed.
 	// We verify that VolumeHandler has SyncCharacterProfilesFromArchive and ListCharacterProfiles
@@ -118,5 +144,3 @@ func TestListCharacterProfilesNoAutoReseedWhenEmpty(t *testing.T) {
 		t.Fatal("handler is nil")
 	}
 }
-
-

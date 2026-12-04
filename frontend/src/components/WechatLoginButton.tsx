@@ -60,8 +60,8 @@ const WechatLoginButton: React.FC<WechatLoginButtonProps> = ({
         
         window.history.replaceState({}, document.title, window.location.pathname)
         
-        onSuccess?.()
-        navigate('/')
+        if (onSuccess) onSuccess()
+        else navigate('/')
       } catch (error: any) {
         message.error(error.message || '微信登录失败')
       }

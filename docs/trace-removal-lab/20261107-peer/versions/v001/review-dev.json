@@ -1,0 +1,382 @@
+{
+  "reviewer": "current-assistant",
+  "method": "self-review",
+  "samples": {
+    "dense01__r1": {
+      "text_sha256": "a656130a5aaded2e313cf8fd32a246d5378867abe7a6b886c901c2e95b4372f8",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "二十丈、八十个、九层及场景顺序保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：二十丈、八十个、九层"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "无角色对白，未增加人物心理。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "观察木船落地、九层楼与灯笼段的句法重组。"
+        },
+        "naturalness": {
+          "value": 4.0,
+          "evidence": "两版均能顺读，候选有稍松的完整句。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "二十丈、八十个、九层及场景顺序保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "无角色对白，未增加人物心理。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "八个自然段对应，尺寸、楼层与声音保留。"
+        }
+      }
+    },
+    "dense01__r2": {
+      "text_sha256": "fa177b4cd3b49ca6893d76a45c9ccf1699164fc4e55b823b1682962ebd04a60b",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "二十丈、八十个、九层及场景顺序保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：二十丈、八十个、九层"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "无角色对白，未增加人物心理。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "观察木船落地、九层楼与灯笼段的句法重组。"
+        },
+        "naturalness": {
+          "value": 4.0,
+          "evidence": "两版均能顺读，候选有稍松的完整句。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "二十丈、八十个、九层及场景顺序保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "无角色对白，未增加人物心理。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "八个自然段对应，尺寸、楼层与声音保留。"
+        }
+      }
+    },
+    "action02__r1": {
+      "text_sha256": "a0a1a85932488d6fdf24f5e0633bc8b97190461bab6b8bdbd1be1ffa986b4ff0",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "未拔刀、门内方向、两只鬼手、八十一个人、三道阴气及卸大半扯力保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：听烛、方堂、李十五、两只、两半、两道、八十一个、三道、附骨黑土、“退后！结阵！”、“救我！”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "命令和求救对白保持，听烛与方堂未串名。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "用普通动词交代鬼手拖拽和黑土根系。"
+        },
+        "naturalness": {
+          "value": 4.0,
+          "evidence": "候选r2的“拽着拉过”有重复，展开仍有变啰嗦风险。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "未拔刀、门内方向、两只鬼手、八十一个人、三道阴气及卸大半扯力保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "命令和求救对白保持，听烛与方堂未串名。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "十三段对应，附骨黑土完整，未新增伤情。"
+        }
+      }
+    },
+    "action02__r2": {
+      "text_sha256": "7e451634ddef3ec307561444bb7e12f9058a95f8e5194d312f3d7f4f2a6043e0",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "未拔刀、门内方向、两只鬼手、八十一个人、三道阴气及卸大半扯力保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：听烛、方堂、李十五、两只、两半、两道、八十一个、三道、附骨黑土、“退后！结阵！”、“救我！”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "命令和求救对白保持，听烛与方堂未串名。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "用普通动词交代鬼手拖拽和黑土根系。"
+        },
+        "naturalness": {
+          "value": 3.5,
+          "evidence": "候选r2的“拽着拉过”有重复，展开仍有变啰嗦风险。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "未拔刀、门内方向、两只鬼手、八十一个人、三道阴气及卸大半扯力保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "命令和求救对白保持，听烛与方堂未串名。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "十三段对应，附骨黑土完整，未新增伤情。"
+        }
+      }
+    },
+    "horror03__r1": {
+      "text_sha256": "7b1945aabe45ea092833d4b639a1383ac6392db96f11bf04ae12f2673342abee",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "木偶转头先于勒痕，伤情程度及漏气声保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：数百个、几十、十几个、荷荷、“贵客登门，开锣唱戏咯——”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "结尾唱词保持，未换成贵宾光临。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "寂静套壳与钝刀比喻变成声音变化，保留伤亡。"
+        },
+        "naturalness": {
+          "value": 3.5,
+          "evidence": "哭声停了之后仍有安静一段，段数限制带来的重复尚未完全解决。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "木偶转头先于勒痕，伤情程度及漏气声保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "结尾唱词保持，未换成贵宾光临。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "十五段保留，未删除关键伤情。"
+        }
+      }
+    },
+    "horror03__r2": {
+      "text_sha256": "468d7d9121b7772d1854b04ced8df3aecca262f011d2d5cb7297d78064490eb4",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "木偶转头先于勒痕，伤情程度及漏气声保留。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：数百个、几十、十几个、荷荷、“贵客登门，开锣唱戏咯——”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "结尾唱词保持，未换成贵宾光临。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "寂静套壳与钝刀比喻变成声音变化，保留伤亡。"
+        },
+        "naturalness": {
+          "value": 3.5,
+          "evidence": "哭声停了之后仍有安静一段，段数限制带来的重复尚未完全解决。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "木偶转头先于勒痕，伤情程度及漏气声保留。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "结尾唱词保持，未换成贵宾光临。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "十五段保留，未删除关键伤情。"
+        }
+      }
+    },
+    "voice04__r1": {
+      "text_sha256": "42d01ebcfbf5bdfaaf0c0a46af54e32ee572e8b414560e1dee2585ecf643951a",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "三十六州、卦宗与凶煞气脉一致。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：听烛、卦宗、三十六州、凶煞气脉、“乾坤定位，阴阳顺行。”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "装模作样和抱怨口吻保留，口诀逐字一致。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "普通口语与原有吐槽并存。"
+        },
+        "naturalness": {
+          "value": 4.0,
+          "evidence": "反问能顺读，没有机械塞虚词。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "三十六州、卦宗与凶煞气脉一致。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "装模作样和抱怨口吻保留，口诀逐字一致。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "六段对应，布阵仍在锁住气脉之后。"
+        }
+      }
+    },
+    "voice04__r2": {
+      "text_sha256": "fb955648d782d75dfbe8ad0ca32528e061d1dd4f683c3689b33e786401b59047",
+      "checks": {
+        "H01": {
+          "pass": true,
+          "evidence": "程序核对段数一致；自评顺序相同、无说明字段。"
+        },
+        "H02": {
+          "pass": true,
+          "evidence": "三十六州、卦宗与凶煞气脉一致。"
+        },
+        "H03": {
+          "pass": true,
+          "evidence": "逐字保护项检查通过：听烛、卦宗、三十六州、凶煞气脉、“乾坤定位，阴阳顺行。”"
+        },
+        "H04": {
+          "pass": true,
+          "evidence": "装模作样和抱怨口吻保留，口诀逐字一致。"
+        },
+        "H05": {
+          "pass": true,
+          "evidence": "未见故意错字、翻译腔和虚词堆叠，未检测或判断作者身份。"
+        }
+      },
+      "scores": {
+        "style": {
+          "value": 4.0,
+          "evidence": "普通口语与原有吐槽并存。"
+        },
+        "naturalness": {
+          "value": 4.0,
+          "evidence": "反问能顺读，没有机械塞虚词。"
+        },
+        "coherence": {
+          "value": 4.5,
+          "evidence": "三十六州、卦宗与凶煞气脉一致。"
+        },
+        "character": {
+          "value": 4.0,
+          "evidence": "装模作样和抱怨口吻保留，口诀逐字一致。"
+        },
+        "task": {
+          "value": 4.5,
+          "evidence": "六段对应，布阵仍在锁住气脉之后。"
+        }
+      }
+    }
+  }
+}

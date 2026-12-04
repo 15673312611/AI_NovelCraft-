@@ -1,5 +1,6 @@
 import { withAIConfig } from '@/utils/aiRequest'
 import { extractSseEvents } from '@/utils/sse'
+import { extractHttpErrorMessage } from '@/utils/errorHandler'
 
 interface RewriteRequest {
   content: string
@@ -30,7 +31,8 @@ const rewriteService = {
     req: RewriteRequest,
     onChunk: StreamChunkHandler,
     onError?: StreamErrorHandler,
-    onDone?: StreamDoneHandler
+    onDone?: StreamDoneHandler,
+    signal?: AbortSignal,
   ): Promise<void> {
     const requestBody = withAIConfig(req)
     const token = localStorage.getItem('token')
@@ -43,11 +45,12 @@ const rewriteService = {
         'Cache-Control': 'no-cache',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      signal,
     })
     
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw new Error(await extractHttpErrorMessage(response, `修改请求失败 (${response.status})`))
     }
     
     const reader = response.body?.getReader()
@@ -86,7 +89,10 @@ const rewriteService = {
       }
       if (!completed) throw new Error('修改结果未完整返回，请重试；原文已保留')
       onDone?.()
-    } finally { reader.releaseLock() }
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
 
   },
 }

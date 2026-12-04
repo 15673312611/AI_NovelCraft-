@@ -7,6 +7,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Modal,
   Popconfirm,
   Radio,
   Select,
@@ -17,6 +18,7 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
+  EyeOutlined,
   NotificationOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -77,6 +79,15 @@ const NotificationPage = () => {
   const [total, setTotal] = useState(0)
   const [targetUserOptions, setTargetUserOptions] = useState<NotificationTargetUserOption[]>([])
   const [targetUserLoading, setTargetUserLoading] = useState(false)
+  const [previewModalOpen, setPreviewModalOpen] = useState(false)
+  const [previewData, setPreviewData] = useState<{
+    title: string
+    category: string
+    summary?: string
+    content: string
+    actionText?: string
+    actionUrl?: string
+  } | null>(null)
 
   const columns = useMemo<ColumnsType<AdminNotificationListItem>>(
     () => [
@@ -100,6 +111,18 @@ const NotificationPage = () => {
         key: 'category',
         width: 110,
         render: (value: string) => <Tag color="blue">{value}</Tag>,
+      },
+      {
+        title: '弹窗提醒',
+        dataIndex: 'popupType',
+        key: 'popupType',
+        width: 130,
+        render: (value?: string) => {
+          const type = value || 'ONCE'
+          if (type === 'ONCE') return <Tag color="purple">首次未读弹窗</Tag>
+          if (type === 'DAILY') return <Tag color="orange">每日弹窗提醒</Tag>
+          return <Tag color="default">仅站内信</Tag>
+        },
       },
       {
         title: '接收范围',
@@ -199,6 +222,7 @@ const NotificationPage = () => {
       content: '',
       category: 'SYSTEM',
       priority: 0,
+      popupType: 'ONCE',
       receiverType: 'ALL',
       actionText: '',
       actionUrl: '',
@@ -220,6 +244,7 @@ const NotificationPage = () => {
       content: detail.content,
       category: detail.category,
       priority: detail.priority,
+      popupType: detail.popupType || 'ONCE',
       receiverType: detail.receiverType,
       actionText: detail.actionText,
       actionUrl: detail.actionUrl,
@@ -248,6 +273,19 @@ const NotificationPage = () => {
     }
   }
 
+  const handleOpenPreview = () => {
+    const values = form.getFieldsValue()
+    setPreviewData({
+      title: values.title?.trim() || '通知预览标题',
+      category: values.category || 'SYSTEM',
+      summary: values.summary?.trim() || '',
+      content: values.content?.trim() || '这里将展示通知正文内容...',
+      actionText: values.actionText?.trim() || '',
+      actionUrl: values.actionUrl?.trim() || '',
+    })
+    setPreviewModalOpen(true)
+  }
+
   const buildPayload = async (): Promise<AdminNotificationPayload> => {
     const values = await form.validateFields()
     return {
@@ -256,6 +294,7 @@ const NotificationPage = () => {
       content: values.content.trim(),
       category: values.category,
       priority: values.priority ?? 0,
+      popupType: values.popupType || 'ONCE',
       receiverType: values.receiverType,
       actionText: values.actionText?.trim() || '',
       actionUrl: values.actionUrl?.trim() || '',
@@ -368,6 +407,9 @@ const NotificationPage = () => {
         onClose={() => setDrawerOpen(false)}
         extra={
           <Space>
+            <Button icon={<EyeOutlined />} onClick={handleOpenPreview}>
+              弹窗效果预览
+            </Button>
             <Button onClick={() => setDrawerOpen(false)}>取消</Button>
             <Button type="primary" loading={saving} onClick={() => void handleSave()}>
               保存
@@ -397,6 +439,21 @@ const NotificationPage = () => {
               <InputNumber min={0} max={9} style={{ width: '100%' }} />
             </Form.Item>
           </Space>
+
+          <Form.Item
+            label="弹窗提醒策略"
+            name="popupType"
+            initialValue="ONCE"
+            extra="【首次未读弹窗】：用户登录后若未读或后台更新此条通知时，自动居中弹出公告卡片；【每日弹窗】：有效期内每天弹窗提醒一次；【仅站内信】：仅在右上角铃铛及跑马灯显示，不弹窗。"
+          >
+            <Radio.Group
+              options={[
+                { label: '首次未读弹窗 (更新时再弹)', value: 'ONCE' },
+                { label: '每日弹窗提醒', value: 'DAILY' },
+                { label: '仅站内信 (不弹窗)', value: 'NONE' },
+              ]}
+            />
+          </Form.Item>
 
           <Form.Item label="接收范围" name="receiverType" initialValue="ALL">
             <Radio.Group
@@ -446,6 +503,72 @@ const NotificationPage = () => {
           </Space>
         </Form>
       </Drawer>
+
+      {/* 用户端弹窗效果实时模拟预览 */}
+      <Modal
+        open={previewModalOpen}
+        onCancel={() => setPreviewModalOpen(false)}
+        footer={null}
+        width={580}
+        centered
+        title={null}
+        destroyOnClose
+      >
+        <div style={{ padding: '24px 20px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <Tag color="processing" style={{ borderRadius: 999, padding: '2px 10px', fontWeight: 600 }}>
+              {previewData?.category || '系统通知'}
+            </Tag>
+            <span style={{ fontSize: 12, color: '#94a3b8' }}>预览效果（当前时间）</span>
+          </div>
+
+          <h3 style={{ fontSize: 18, fontWeight: 700, color: '#0f172a', margin: '0 0 10px 0', lineHeight: 1.4 }}>
+            {previewData?.title || '通知标题预览'}
+          </h3>
+
+          {previewData?.summary && (
+            <p style={{ fontSize: 13, color: '#64748b', background: '#f8fafc', padding: '8px 12px', borderRadius: 8, margin: '0 0 14px 0' }}>
+              {previewData.summary}
+            </p>
+          )}
+
+          <div
+            style={{
+              maxHeight: 320,
+              overflowY: 'auto',
+              fontSize: 14,
+              lineHeight: 1.8,
+              color: '#334155',
+              padding: '12px 14px',
+              border: '1px solid #e2e8f0',
+              borderRadius: 12,
+              background: '#ffffff',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {previewData?.content}
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 20 }}>
+            {previewData?.actionText && (
+              <Button type="default" style={{ borderRadius: 8 }}>
+                {previewData.actionText}
+              </Button>
+            )}
+            <Button
+              type="primary"
+              style={{
+                borderRadius: 8,
+                background: 'linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)',
+                borderColor: '#4f46e5',
+              }}
+              onClick={() => setPreviewModalOpen(false)}
+            >
+              我知道了
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </PageContainer>
   )
 }

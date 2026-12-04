@@ -16,6 +16,8 @@ type VolumeService struct {
 	schema *store.SchemaInspector
 }
 
+var ErrDeleteWrittenChapterOutline = errors.New("该章已有正文，不能删除细纲；如需调整请使用重新生成")
+
 func NewVolumeService(db *gorm.DB, schema *store.SchemaInspector) *VolumeService {
 	return &VolumeService{db: db, schema: schema}
 }
@@ -123,6 +125,7 @@ func (s *VolumeService) GetChapterOutlines(volumeID int64, novelID int64, summar
 		FROM volume_chapter_outlines
 		WHERE volume_id = ?
 		  AND (? <= 0 OR novel_id = ?)
+		  AND COALESCE(status, '') <> 'ABANDONED'
 		  AND EXISTS (
 			SELECT 1 FROM novel_volumes v
 			WHERE v.id = volume_chapter_outlines.volume_id
@@ -130,7 +133,22 @@ func (s *VolumeService) GetChapterOutlines(volumeID int64, novelID int64, summar
 		  )
 		ORDER BY global_chapter_number ASC, chapter_in_volume ASC, id ASC
 	`, volumeID, novelID, novelID).Scan(&result).Error
-	return result, err
+	if err != nil || len(result) == 0 {
+		return result, err
+	}
+	volume, err := s.GetDetail(volumeID)
+	if err != nil {
+		return nil, err
+	}
+	active := result[:0]
+	for _, item := range result {
+		item.ChapterInVolume = ResolveChapterInVolume(item.GlobalChapterNumber, item.ChapterInVolume, volume.ChapterStart)
+		globalChapter := volume.ChapterStart + item.ChapterInVolume - 1
+		if item.ChapterInVolume > 0 && (volume.Status != "COMPLETED" || globalChapter <= volume.ChapterEnd) {
+			active = append(active, item)
+		}
+	}
+	return active, nil
 }
 
 func (s *VolumeService) GetChapterOutlineByNovelChapter(novelID int64, chapterNumber int) (map[string]any, error) {
@@ -150,6 +168,7 @@ func (s *VolumeService) GetChapterOutlineByNovelChapter(novelID int64, chapterNu
 		INNER JOIN novel_volumes v
 			ON v.id = o.volume_id AND v.novel_id = o.novel_id
 		WHERE o.novel_id = ? AND o.global_chapter_number = ?
+		  AND COALESCE(o.status, '') <> 'ABANDONED'
 		ORDER BY o.id DESC
 		LIMIT 1
 	`, novelID, chapterNumber).Scan(&outline).Error
@@ -159,6 +178,11 @@ func (s *VolumeService) GetChapterOutlineByNovelChapter(novelID int64, chapterNu
 	if outline.ID == 0 {
 		return map[string]any{"hasOutline": false}, nil
 	}
+	volume, err := s.GetDetail(outline.VolumeID)
+	if err != nil {
+		return nil, err
+	}
+	outline.ChapterInVolume = ResolveChapterInVolume(outline.GlobalChapterNumber, outline.ChapterInVolume, volume.ChapterStart)
 	return map[string]any{"hasOutline": true, "outline": outline}, nil
 }
 
@@ -202,6 +226,21 @@ func (s *VolumeService) CreateChapterOutline(payload map[string]any) (*model.Vol
 	if volume.NovelID != novelID {
 		return nil, errors.New("卷不属于该小说")
 	}
+	chapterInVolume := ResolveChapterInVolume(globalChapter, 0, volume.ChapterStart)
+	if chapterInVolume <= 0 || (volume.Status == "COMPLETED" && globalChapter > volume.ChapterEnd) {
+		return nil, errors.New("章节不在当前卷范围内")
+	}
+	var nextVolumeStart int
+	if err := s.db.Raw(`
+		SELECT COALESCE(MIN(chapter_start), 0)
+		FROM novel_volumes
+		WHERE novel_id = ? AND id <> ? AND chapter_start > ?
+	`, novelID, volumeID, volume.ChapterStart).Scan(&nextVolumeStart).Error; err != nil {
+		return nil, err
+	}
+	if nextVolumeStart > 0 && globalChapter >= nextVolumeStart {
+		return nil, errors.New("章节属于后续卷，不能添加到当前卷")
+	}
 	var existingID int64
 	_ = s.db.Raw(`
 		SELECT o.id
@@ -217,7 +256,7 @@ func (s *VolumeService) CreateChapterOutline(payload map[string]any) (*model.Vol
 		"novel_id":              novelID,
 		"volume_id":             volumeID,
 		"volume_number":         volume.VolumeNumber,
-		"chapter_in_volume":     pickInt(payload["chapterInVolume"], 0),
+		"chapter_in_volume":     chapterInVolume,
 		"global_chapter_number": globalChapter,
 		"direction":             asString(payload["direction"]),
 		"key_plot_points":       normalizeJSONColumn(payload["keyPlotPoints"]),
@@ -236,6 +275,51 @@ func (s *VolumeService) CreateChapterOutline(payload map[string]any) (*model.Vol
 		return nil, err
 	}
 	return s.getChapterOutlineByID(id)
+}
+
+// Deleting a plan never changes prose, story memory, or volume boundaries.
+// Serialize with chapter/outline writes so inspiration reservations are released
+// in the same transaction as the outline itself.
+func (s *VolumeService) DeleteChapterOutline(outlineID int64) error {
+	existing, err := s.getChapterOutlineByID(outlineID)
+	if err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, existing.NovelID); err != nil {
+			return err
+		}
+		if s.schema.TableExists("chapters") && s.schema.ColumnExists("chapters", "chapter_number") && s.schema.ColumnExists("chapters", "content") {
+			chapterNumber := existing.GlobalChapterNumber
+			if chapterNumber <= 0 {
+				var volumeStart int
+				if err := tx.Table("novel_volumes").Select("chapter_start").Where("id = ? AND novel_id = ?", existing.VolumeID, existing.NovelID).Scan(&volumeStart).Error; err != nil {
+					return err
+				}
+				chapterNumber = volumeStart + existing.ChapterInVolume - 1
+			}
+			if chapterNumber > 0 {
+				var written int64
+				if err := tx.Table("chapters").Where("novel_id = ? AND chapter_number = ? AND CHAR_LENGTH(TRIM(COALESCE(content, ''))) > 0", existing.NovelID, chapterNumber).Count(&written).Error; err != nil {
+					return err
+				}
+				if written > 0 {
+					return ErrDeleteWrittenChapterOutline
+				}
+			}
+		}
+		if err := tx.Table("volume_chapter_outlines").Where("id = ? AND novel_id = ? AND volume_id = ?", outlineID, existing.NovelID, existing.VolumeID).Delete(nil).Error; err != nil {
+			return err
+		}
+		if s.schema.TableExists("novel_inspiration_pools") {
+			// Hydration removes plans whose outline hash no longer exists and
+			// reconciles ACTIVE/UNUSED while retaining facts from written prose.
+			if err := MutateInspirationTx(tx, existing.NovelID, func(_ *gorm.DB, _ *InspirationState) error { return nil }); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func assignOptionalJSON(updates map[string]any, payload map[string]any, jsonKey, column string) {
@@ -457,6 +541,11 @@ func (s *VolumeService) getChapterOutlineByID(outlineID int64) (*model.VolumeCha
 	if result.ID == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
+	volume, err := s.GetDetail(result.VolumeID)
+	if err != nil {
+		return nil, err
+	}
+	result.ChapterInVolume = ResolveChapterInVolume(result.GlobalChapterNumber, result.ChapterInVolume, volume.ChapterStart)
 	return &result, nil
 }
 

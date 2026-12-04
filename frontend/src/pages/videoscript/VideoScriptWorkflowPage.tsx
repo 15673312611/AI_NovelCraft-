@@ -1,3 +1,4 @@
+import { safeJsonParse, extractData, clamp } from '@/features/workflow/workflowData'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Input, Spin, Tag, Tooltip, message } from 'antd';
@@ -77,21 +78,9 @@ const STATUS_TAG_COLOR: Record<WorkflowStepStatus, string> = {
   FAILED: 'error',
 };
 
-function safeJsonParse<T>(raw?: string | null): T | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
 
-function extractData(res: any) {
-  if (!res) return res;
-  if (res.data && typeof res.data === 'object' && !Array.isArray(res)) return res.data;
-  if (Array.isArray(res.data)) return res.data;
-  return res;
-}
+
+
 
 function parseEpisodeStage(key: string): { episodeNumber: number; stage: string } | null {
   const m = key.match(/^EPISODE_(\d+)_(GENERATE|REVIEW|ANALYZE|DECIDE|COMMIT)$/);
@@ -99,9 +88,7 @@ function parseEpisodeStage(key: string): { episodeNumber: number; stage: string 
   return { episodeNumber: Number(m[1]), stage: m[2] };
 }
 
-function clamp(n: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, n));
-}
+
 
 const VideoScriptWorkflowPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();

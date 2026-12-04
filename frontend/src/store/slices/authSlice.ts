@@ -39,7 +39,7 @@ const initialState: AuthState = {
 
 export const login = createAsyncThunk(
   'auth/login',
-  async (credentials: { usernameOrEmail: string; password: string }) => {
+  async (credentials: { usernameOrEmail: string; password: string; rememberMe?: boolean }) => {
     const response = await authService.login(credentials)
     return response
   }

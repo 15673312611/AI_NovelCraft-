@@ -1,12 +1,12 @@
 import React, { useEffect } from 'react'
-import { Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { Routes, Route, useLocation } from 'react-router-dom'
 import { Layout, App as AntdApp } from 'antd'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 // 新版组件
 import ModernLayout from '@/components/layout/ModernLayout'
 import ModernDashboard from '@/components/dashboard/ModernDashboard'
 import ProtectedRoute from '@/components/ProtectedRoute'
-import { AppDispatch } from '@/store'
+import { AppDispatch, RootState } from '@/store'
 import { clearAuth } from '@/store/slices/authSlice'
 import { onAuthExpired } from '@/services/authSession'
 import '@/styles/modern-theme.css'
@@ -29,6 +29,7 @@ import PromptLibraryPage from '@/pages/PromptLibraryPage'
 import WelcomeGuide from '@/pages/WelcomeGuide'
 import AIChatPage from '@/pages/AIChatPage'
 import GeneratorListPage from '@/pages/GeneratorListPage'
+import GeneratorTraceRemovalPage from '@/pages/GeneratorTraceRemovalPage'
 import CoverGeneratorPage from '@/pages/CoverGeneratorPage'
 import WritingStudioPage from '@/pages/WritingStudioPage'
 import BookDissectionPage from '@/pages/book-dissection/BookDissectionPage'
@@ -43,34 +44,35 @@ import './App.new.css'
 
 const App: React.FC = () => {
   const location = useLocation()
-  const navigate = useNavigate()
   const dispatch = useDispatch<AppDispatch>()
+  const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated)
 
   useEffect(() => {
     return onAuthExpired(() => {
       dispatch(clearAuth())
-      if (location.pathname !== '/login' && location.pathname !== '/register') {
-        navigate('/login', { replace: true, state: { from: location } })
-      }
     })
-  }, [dispatch, location, navigate])
+  }, [dispatch])
   
   // 检查是否是写作页面(不显示导航栏和侧边栏)
   // 注意：/short-stories/create 不是写作页面，需要排除
   const isWritingPage = location.pathname.includes('/writing') || 
     (location.pathname.includes('/short-stories/') && !location.pathname.includes('/short-stories/create')) ||
     (location.pathname.includes('/video-scripts/') && !location.pathname.includes('/video-scripts/create')) ||
-    /^\/book-dissection\/[^/]+(?:\/documents)?$/.test(location.pathname)
+    /^\/book-dissection\/[^/]+(?:\/(?:documents|brainstorm))?$/.test(location.pathname)
 
   // 大纲规划使用独立的沉浸式工作台，避免外层导航分散注意力。
   const isOutlineWorkspace = /^\/novels\/[^/]+\/volumes$/.test(location.pathname)
   
-  // 检查是否是认证页面(登录/注册,不显示导航栏和侧边栏)
+  // 保留登录、注册直达链接，在工作台上展示认证弹窗。
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register'
   
   return (
     <AntdApp>
-      {isWritingPage || isOutlineWorkspace ? (
+      {!isAuthenticated || isAuthPage ? (
+        <ModernLayout>
+          {location.pathname === '/register' ? <RegisterPage /> : <LoginPage />}
+        </ModernLayout>
+      ) : isWritingPage || isOutlineWorkspace ? (
         // 写作和大纲规划页面：沉浸式模式，无导航栏和侧边栏。
         <Layout className="app-layout" style={isWritingPage ? { height: '100vh' } : { minHeight: '100vh' }}>
           <Routes>
@@ -81,14 +83,6 @@ const App: React.FC = () => {
             <Route path="/video-scripts/:id" element={<ProtectedRoute><VideoScriptWorkflowPage /></ProtectedRoute>} />
             <Route path="/book-dissection/:sourceId/*" element={<ProtectedRoute><BookDissectionPage /></ProtectedRoute>} />
             <Route path="/novels/:novelId/volumes" element={<ProtectedRoute><VolumeManagementPage /></ProtectedRoute>} />
-          </Routes>
-        </Layout>
-      ) : isAuthPage ? (
-        // 认证页面:全屏模式,无导航栏和侧边栏
-        <Layout className="app-layout" style={{ height: '100vh' }}>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
           </Routes>
         </Layout>
       ) : (
@@ -109,6 +103,7 @@ const App: React.FC = () => {
             <Route path="/prompt-library" element={<ProtectedRoute><PromptLibraryPage /></ProtectedRoute>} />
             {/* Skill Center 暂时不启用，先隐藏入口和路由。 */}
             <Route path="/ai-generators" element={<ProtectedRoute><GeneratorListPage /></ProtectedRoute>} />
+            <Route path="/ai-generators/trace-removal" element={<ProtectedRoute><GeneratorTraceRemovalPage /></ProtectedRoute>} />
             <Route path="/cover-generator" element={<ProtectedRoute><CoverGeneratorPage /></ProtectedRoute>} />
             <Route path="/ai-generators/cover-generator" element={<ProtectedRoute><CoverGeneratorPage /></ProtectedRoute>} />
             <Route path="/ai-chat" element={<ProtectedRoute><AIChatPage /></ProtectedRoute>} />

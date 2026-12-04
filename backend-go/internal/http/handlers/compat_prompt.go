@@ -1,12 +1,65 @@
 package handlers
 
 import (
+	"fmt"
 	"novel-backend-go/internal/http/middleware"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+var systemPromptCategories = []string{
+	"system_identity",
+	"system_chain",
+	"agentic",
+	"summary",
+	"import",
+	"narrative_ledger",
+	"inspiration_read",
+	"inspiration_consolidate",
+	"inspiration_outline",
+	"book_dissection",
+	"foundation_world",
+	"foundation_characters",
+	"foundation_satisfaction",
+	"foundation_blueprint",
+	"foundation_highlights",
+	"创作设定·世界观",
+	"创作设定·角色档案",
+	"创作设定·爽点体系",
+	"创作设定·第一卷蓝图",
+	"short_story",
+	"script",
+	"remove_strong_review",
+	"volume",
+	"volume_planning",
+}
+
+func appendSystemPromptExclusions(where []string, args []any, hasPromptKey, hasCategory bool) ([]string, []any) {
+	if hasPromptKey {
+		where = append(where, "COALESCE(prompt_key, '') = ''")
+	}
+	if hasCategory && len(systemPromptCategories) > 0 {
+		placeholders := strings.Repeat("?,", len(systemPromptCategories))
+		placeholders = strings.TrimSuffix(placeholders, ",")
+		where = append(where, "COALESCE(category, '') NOT IN ("+placeholders+")")
+		for _, cat := range systemPromptCategories {
+			args = append(args, cat)
+		}
+	}
+	return where, args
+}
+
+func shouldExcludeSystemPrompts(kind, category, promptKey string, excludeSystem bool) bool {
+	if kind != "public" && kind != "favorites" {
+		return false
+	}
+	if excludeSystem {
+		return true
+	}
+	return category == "" && promptKey == ""
+}
 
 func (h *CompatHandler) PromptPublic(c *gin.Context) {
 	h.promptList(c, "public")
@@ -32,9 +85,15 @@ func (h *CompatHandler) promptList(c *gin.Context, kind string) {
 	}
 
 	category := strings.TrimSpace(c.Query("category"))
+	promptKey := strings.TrimSpace(c.Query("promptKey"))
+	excludeSystemRaw := strings.TrimSpace(c.Query("excludeSystem"))
+	excludeSystem := strings.EqualFold(excludeSystemRaw, "true") || excludeSystemRaw == "1"
+	hasPromptKey := h.services.Schema.ColumnExists("prompt_templates", "prompt_key")
+	hasCategory := h.services.Schema.ColumnExists("prompt_templates", "category")
+
 	where := []string{"1 = 1"}
-	args := make([]any, 0, 4)
-	if h.services.Schema.ColumnExists("prompt_templates", "category") && category != "" {
+	args := make([]any, 0, 8)
+	if hasCategory && category != "" {
 		if category == "chapter" || category == "writing" {
 			where = append(where, "category IN (?, ?)")
 			args = append(args, "chapter", "writing")
@@ -42,6 +101,13 @@ func (h *CompatHandler) promptList(c *gin.Context, kind string) {
 			where = append(where, "category = ?")
 			args = append(args, category)
 		}
+	}
+	if hasPromptKey && promptKey != "" {
+		where = append(where, "prompt_key = ?")
+		args = append(args, promptKey)
+	}
+	if shouldExcludeSystemPrompts(kind, category, promptKey, excludeSystem) {
+		where, args = appendSystemPromptExclusions(where, args, hasPromptKey, hasCategory)
 	}
 	if h.services.Schema.ColumnExists("prompt_templates", "is_active") {
 		where = append(where, "is_active = 1")
@@ -149,6 +215,29 @@ func (h *CompatHandler) PromptGet(c *gin.Context) {
 	resultSuccess(c, row)
 }
 
+var allowedCustomPromptCategories = map[string]bool{
+	"chapter":         true,
+	"writing":         true,
+	"outline":         true,
+	"volume_split":    true,
+	"chapter_outline": true,
+	"review":          true,
+	"remove":          true,
+	"remove_strong":   true,
+}
+
+// normalizeCustomPromptCategory restricts personal prompts to user-editable stages and defaults empty values to chapter.
+func normalizeCustomPromptCategory(raw string) (string, error) {
+	category := strings.TrimSpace(raw)
+	if category == "" {
+		return "chapter", nil
+	}
+	if !allowedCustomPromptCategories[category] {
+		return "", fmt.Errorf("不支持的提示词分类: %s", category)
+	}
+	return category, nil
+}
+
 func (h *CompatHandler) PromptCreate(c *gin.Context) {
 	var payload map[string]any
 	_ = c.ShouldBindJSON(&payload)
@@ -160,11 +249,16 @@ func (h *CompatHandler) PromptCreate(c *gin.Context) {
 		resultError(c, "模板内容不能为空")
 		return
 	}
+	category, err := normalizeCustomPromptCategory(asString(payload["category"]))
+	if err != nil {
+		resultError(c, err.Error())
+		return
+	}
 	record := map[string]any{
-		"name":        payload["name"],
+		"name":        strings.TrimSpace(asString(payload["name"])),
 		"content":     payload["content"],
 		"type":        "custom",
-		"category":    "chapter",
+		"category":    category,
 		"description": payload["description"],
 		"user_id":     middleware.CurrentUserID(c),
 		"is_active":   true,
@@ -187,10 +281,25 @@ func (h *CompatHandler) PromptUpdate(c *gin.Context) {
 	}
 	var payload map[string]any
 	_ = c.ShouldBindJSON(&payload)
+	if rawName, exists := payload["name"]; exists && strings.TrimSpace(asString(rawName)) == "" {
+		resultError(c, "模板名称不能为空")
+		return
+	}
+	if rawContent, exists := payload["content"]; exists && strings.TrimSpace(asString(rawContent)) == "" {
+		resultError(c, "模板内容不能为空")
+		return
+	}
 	updates := map[string]any{h.promptTimeColumnName("updated"): time.Now()}
 	copyString(updates, payload, "name")
 	copyString(updates, payload, "content")
-	copyString(updates, payload, "category")
+	if rawCategory, exists := payload["category"]; exists {
+		category, err := normalizeCustomPromptCategory(asString(rawCategory))
+		if err != nil {
+			resultError(c, err.Error())
+			return
+		}
+		updates["category"] = category
+	}
 	copyString(updates, payload, "description")
 	if err := h.services.DB.Table("prompt_templates").Where("id = ?", id).Where("type = 'custom'").Where("user_id = ?", middleware.CurrentUserID(c)).Updates(updates).Error; err != nil {
 		resultError(c, "更新模板失败: "+err.Error())

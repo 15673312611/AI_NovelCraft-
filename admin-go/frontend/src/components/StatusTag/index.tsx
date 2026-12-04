@@ -57,22 +57,23 @@ const StyledTag = styled.span<{ $config: StatusConfig; $size: 'small' | 'default
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: ${({ $size }) => ($size === 'small' ? '3px 8px' : '5px 10px')};
-  border-radius: 999px;
-  background: ${({ $config }) => $config.background};
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
   color: ${({ $config }) => $config.color};
   font-size: ${({ $size }) => ($size === 'small' ? '11px' : '12px')};
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
+
+  &::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: ${({ $config }) => $config.color}; }
 `
 
-const StatusTag: FC<StatusTagProps> = ({ status, text, showIcon = true, size = 'default' }) => {
+const StatusTag: FC<StatusTagProps> = ({ status, text, size = 'default' }) => {
   const config = statusConfig[status] ?? statusConfig.default
 
   return (
     <StyledTag $config={config} $size={size}>
-      {showIcon && config.icon}
       {text || config.text}
     </StyledTag>
   )

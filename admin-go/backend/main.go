@@ -22,7 +22,7 @@ func main() {
 
 	// Init DB
 	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger: logger.Default.LogMode(logger.Error),
 	})
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

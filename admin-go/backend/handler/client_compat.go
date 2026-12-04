@@ -38,14 +38,10 @@ func (h *NovelHandler) UpdateOutlineByNovelID(c *gin.Context) {
 		return
 	}
 
-	if outlineText, ok := body["outline"].(string); ok && h.schema.TableExists("novels") {
-		h.db.Table("novels").Where("id = ?", novelID).Updates(map[string]interface{}{
-			"outline":    outlineText,
-			"updated_at": gorm.Expr("NOW()"),
-		})
-	}
-
 	if !h.schema.TableExists("novel_outlines") {
+		if outlineText, ok := body["outline"].(string); ok && h.schema.TableExists("novels") {
+			h.db.Table("novels").Where("id = ?", novelID).Updates(map[string]interface{}{"outline": outlineText, "updated_at": gorm.Expr("NOW()")})
+		}
 		novel, found := h.loadNovelOverview(novelID)
 		if !found {
 			c.JSON(http.StatusNotFound, gin.H{"message": "novel not found"})

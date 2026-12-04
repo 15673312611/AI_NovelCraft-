@@ -30,3 +30,20 @@ func TestPersistEnvValueAddsAndReplacesJWTSecret(t *testing.T) {
 		t.Fatalf("unexpected JWT_SECRET content: %q", value)
 	}
 }
+
+func TestStorageCleanupConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		enabled, days string
+		wantEnabled   bool
+		wantDays      int
+	}{
+		{"true", "30", true, 30}, {"false", "90", false, 90}, {"invalid", "-1", true, 30}, {"true", "0", true, 30}, {"true", "999999", true, 30},
+	} {
+		t.Setenv("STORAGE_CLEANUP_ENABLED", tc.enabled)
+		t.Setenv("ERROR_LOG_RETENTION_DAYS", tc.days)
+		got := loadStorageConfig()
+		if got.CleanupEnabled != tc.wantEnabled || got.ErrorLogDays != tc.wantDays {
+			t.Fatalf("%+v: %+v", tc, got)
+		}
+	}
+}

@@ -136,6 +136,42 @@ func TestProseLedgerDoesNotDiscardUnresolvedThreadsBasedOnAge(t *testing.T) {
 	}
 }
 
+func TestProseLedgerIncludesUnresolvedConstraintsOutsideTheCurrentScene(t *testing.T) {
+	ledger := NarrativeLedger{
+		SourceChapter: 11,
+		Protagonist:   ProtagonistLedger{Name: "Rhea"},
+		Characters: map[string]CharacterLedger{
+			"Rhea":  {ID: "char_rhea", LifeState: "ALIVE", LastAppearedChapter: 11},
+			"Kaito": {ID: "char_kaito", LifeState: "ALIVE", LastAppearedChapter: 2},
+		},
+		Entities: map[string]LedgerEntity{
+			"Nacre Station": {ID: "entity_nacre", Name: "Nacre Station"},
+		},
+		EndScenes: []LedgerEndScene{{ID: "clinic", Location: "Nacre Station", PresentEntities: []string{"Rhea"}, SourceChapter: 11}},
+		SeedBank: []SeedLedger{
+			{ID: "active-deadline", Clue: "The signed transfer executes at 15:00 today.", Status: "ACTIVATED", PlantedChapter: 2, LastChangedChapter: 5, RelatedEntities: []string{"Kaito"}},
+			{ID: "closed-thread", Clue: "A previously completed transfer.", Status: "RESOLVED", PlantedChapter: 1, LastChangedChapter: 6, RelatedEntities: []string{"Kaito"}},
+		},
+		Facts:         []StoryFact{{ID: "old-event", Entity: "Kaito", Kind: "route/past", Value: "Kaito crossed the north bridge.", MemoryType: "EVENT", Persistence: "EPISODIC", SourceChapter: 2}},
+		VolumeAnchors: []string{"Mira died at Pelagic Relay; subsequent recordings are not live appearances."},
+	}
+	brief := compileProseLedger(ledger, 12, "Rhea treats a patient at Nacre Station.")
+	text := brief.text()
+	for _, want := range []string{"The signed transfer executes at 15:00 today.", "Mira died at Pelagic Relay; subsequent recordings are not live appearances."} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("global unresolved constraint or anchor was omitted: %q", want)
+		}
+	}
+	for _, unwanted := range []string{"A previously completed transfer.", "Kaito crossed the north bridge."} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("unrelated closed/event memory expanded into the current scene: %q", unwanted)
+		}
+	}
+	if brief.Stats.RequiredRecords < 2 {
+		t.Fatalf("global constraints were not treated as required records: %+v", brief.Stats)
+	}
+}
+
 func TestLedgerExtractionIncludesRelatedTerminalThreadsBeyondProseCaps(t *testing.T) {
 	ledger := NarrativeLedger{Characters: map[string]CharacterLedger{"苏棠": {Aliases: []string{"青衣客"}}},
 		Facts: []StoryFact{{Entity: "铜镜", Kind: "持有者", Value: "苏棠", Condition: "暂存，所有权仍属林川", Certainty: "explicit"}},
@@ -178,10 +214,6 @@ func TestLedgerSlotCanonicalizationAndConditionsDoNotEraseDistinctFacts(t *testi
 			t.Fatalf("replacement lost conditions: %+v", fact)
 		}
 	}
-	change.PreviousValue = ledgerTestString("赵掌柜")
-	if _, err := applyLedgerDelta(ledger, LedgerDelta{SchemaVersion: 2, ChapterSummary: "交接", Changes: []LedgerChange{change}}, 50, change.Evidence); err == nil {
-		t.Fatal("stale/wrong property previousValue was allowed to overwrite current state")
-	}
 }
 
 func TestLedgerRepeatedObservationKeepsOriginalFactSource(t *testing.T) {
@@ -210,33 +242,35 @@ func TestLegacyLedgerFactsRetainTypedConstraintsAndOriginalSource(t *testing.T) 
 	}
 }
 
-func TestLedgerFactMetadataAndStaleReplacementCorrection(t *testing.T) {
+func TestLedgerFactConflictsDoNotBlockOtherChanges(t *testing.T) {
 	previous := NarrativeLedger{Facts: []StoryFact{{Entity: "玉佩", Kind: "持有者", Value: "林川", Certainty: "explicit"}}}
-	change := ledgerTestChange("fact", "林川把玉佩交给苏棠代管，仍不能出售。")
-	change.PreviousValue = ledgerTestString("赵掌柜")
-	change.Fact = &StoryFact{Entity: "玉佩", Kind: "持有者", Value: "苏棠", MemoryType: "STATE", RelatedEntities: []string{"林川", "苏棠"}, Condition: "代管，不能出售"}
+	staleValue := ledgerTestChange("fact", "林川把玉佩交给苏棠代管。")
+	staleValue.PreviousValue = ledgerTestString("赵掌柜")
+	staleValue.Fact = &StoryFact{Entity: "玉佩", Kind: "持有者", Value: "苏棠"}
+	staleHash := staleValue
+	staleHash.PreviousValue, staleHash.PreviousHash = nil, "stale-hash"
+	change := ledgerTestChange("fact", "苏棠收下钥匙代管，仍不能转卖。")
+	change.Fact = &StoryFact{Entity: "钥匙", Kind: "持有者", Value: "苏棠", MemoryType: "STATE", RelatedEntities: []string{"林川", "苏棠"}, Condition: "代管，不能转卖"}
 	calls := 0
-	updated, err := extractValidatedNarrativeLedger(context.Background(), previous, 10, "交接", change.Evidence, "custom legacy/admin template", func(_ int, prompt string) (string, error) {
+	updated, err := extractValidatedNarrativeLedger(context.Background(), previous, 10, "交接", staleValue.Evidence+change.Evidence, "custom legacy/admin template", func(_ int, prompt string) (string, error) {
 		calls++
 		for _, rule := range []string{"长期记忆准入", "previousValue", "关系余波", "condition"} {
 			if !strings.Contains(prompt, rule) {
 				t.Fatalf("custom template lost runtime rule %q", rule)
 			}
 		}
-		if calls == 2 {
-			if !strings.Contains(prompt, "previousValue 与有效旧状态不符") {
-				t.Fatal("correction did not receive the state mismatch")
-			}
-			change.PreviousValue = ledgerTestString("林川")
-		}
-		raw, _ := json.Marshal(LedgerDelta{SchemaVersion: 2, ChapterSummary: "玉佩交由苏棠代管", Changes: []LedgerChange{change}})
+		raw, _ := json.Marshal(LedgerDelta{SchemaVersion: 2, ChapterSummary: "苏棠接手代管", Changes: []LedgerChange{staleValue, staleHash, change}})
 		return string(raw), nil
 	})
-	if err != nil || calls != 2 || len(updated.Facts) != 1 || updated.Facts[0].MemoryType != "STATE" || updated.Facts[0].Condition != change.Fact.Condition || len(updated.Facts[0].RelatedEntities) != 2 {
-		t.Fatalf("metadata/compare-before-write failed: calls=%d ledger=%+v err=%v", calls, updated, err)
+	if err != nil || calls != 1 || len(updated.Facts) != 2 || len(updated.Changes) != 1 || updated.Changes[0].Fact.Entity != "钥匙" || updated.ChapterSummary != "苏棠接手代管" {
+		t.Fatalf("a stale fact blocked the chapter or entered the change log: calls=%d ledger=%+v err=%v", calls, updated, err)
 	}
-	if previous.Facts[0].Value != "林川" {
-		t.Fatal("failed candidate modified previous checkpoint")
+	facts := map[string]StoryFact{}
+	for _, fact := range updated.Facts {
+		facts[fact.Entity] = fact
+	}
+	if facts["玉佩"].Value != "林川" || facts["钥匙"].MemoryType != "STATE" || facts["钥匙"].Condition != change.Fact.Condition || len(facts["钥匙"].RelatedEntities) != 2 {
+		t.Fatalf("stale fact overwrote history or the valid fact lost metadata: %+v", facts)
 	}
 }
 
@@ -277,5 +311,55 @@ func TestStoryContextStatsMeasureFinalContentsBySection(t *testing.T) {
 	}
 	if total != stats.Characters || sum != total || stats.Messages != len(messages) || len(stats.Sections) != 4 {
 		t.Fatalf("bad final-message stats: %+v", stats)
+	}
+}
+
+func TestStructuredOutlineLedgerPreservesFactsEndScenesAllThreadsAndRollingSummaries(t *testing.T) {
+	ledger := normalizeLedger(NarrativeLedger{
+		SchemaVersion: 2, Complete: true, SourceChapter: 20,
+		Protagonist: ProtagonistLedger{Name: "林川", PublicIdentity: "杂役", HiddenCards: []string{"神磨"}},
+		Characters: map[string]CharacterLedger{
+			"张伯": {ID: "char_zhang", LifeState: "DEAD", Status: "EXITED", LastAppearedChapter: 5},
+			"苏棠": {ID: "char_su", RoleType: "CORE", LifeState: "ALIVE", Status: "ACTIVE", Location: "隔离棚", LastAppearedChapter: 20},
+		},
+		EndScenes: []LedgerEndScene{
+			{ID: "line_main", Location: "隔离棚后堆料场", PresentEntities: []string{"林川", "苏棠"}, OpenActionIDs: []string{"追踪脚印"}, SourceChapter: 20},
+		},
+		Facts: []StoryFact{
+			{ID: "f_jade", Entity: "玉佩", Kind: "持有者", Value: "苏棠", Certainty: "explicit", MemoryType: "STATE", Persistence: "PERSISTENT", SourceChapter: 15},
+			{ID: "f_injury", Entity: "林川", Kind: "伤势:左肩", Value: "左肩骨裂未愈", Condition: "不可发力", Certainty: "explicit", MemoryType: "CONSTRAINT", Persistence: "PERSISTENT", SourceChapter: 18},
+		},
+		VolumeAnchors: []string{"城门已彻底封锁"},
+	})
+	for i := 1; i <= 5; i++ {
+		ledger.Crises = append(ledger.Crises, CrisisLedger{ID: fmt.Sprintf("c%d", i), Description: fmt.Sprintf("未决危机%d", i), Urgency: "HIGH", Status: "OPEN", IntroducedChapter: i})
+	}
+	for i := 1; i <= 8; i++ {
+		ledger.SeedBank = append(ledger.SeedBank, SeedLedger{ID: fmt.Sprintf("s%d", i), Clue: fmt.Sprintf("未收伏笔%d", i), Status: "PENDING", PlantedChapter: i})
+	}
+	records := ledgerReadRecords(ledger, service.DefaultLedgerPolicy())
+	records = append(records, LedgerReadRecord{ID: "hist_1", Slot: "history", Value: "第1-15章两人在外市站稳脚跟。", MemoryType: "EVENT", Persistence: "EPISODIC", SourceChapter: 15, SourceIDs: []string{"e1", "e2"}})
+	summaries := []recentChapterSummary{
+		{ChapterNumber: 18, Summary: "林川左肩负伤。"},
+		{ChapterNumber: 19, Summary: "夜探破柴房发现异动。"},
+		{ChapterNumber: 20, Summary: "两人追至隔离棚堆料场。"},
+	}
+	rendered := renderStructuredLedgerForOutline(ledger, records, summaries, 20, service.DefaultLedgerPolicy().Budget("outline"))
+	for _, want := range []string{
+		"第18章：林川左肩负伤",
+		"第20章：两人追至隔离棚堆料场",
+		"隔离棚后堆料场",
+		"追踪脚印",
+		"玉佩（持有者）：苏棠",
+		"左肩骨裂未愈",
+		"未决危机5",
+		"未收伏笔8",
+		"张伯",
+		"DEAD",
+		"第1-15章两人在外市站稳脚跟",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("structured outline ledger missing %q:\n%s", want, rendered)
+		}
 	}
 }
