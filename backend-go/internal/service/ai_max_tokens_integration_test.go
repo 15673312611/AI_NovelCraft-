@@ -86,7 +86,7 @@ func TestClaudeOutputLimitIsSentToProviderOnEveryRequestPath(t *testing.T) {
 				}
 				for i := 0; i < expectedCalls; i++ {
 					request := <-requests
-					if request.MaxTokens != 30000 || request.Stream != stream {
+					if request.MaxTokens != MaxAIOutputTokens || request.Stream != stream {
 						t.Fatalf("incorrect outgoing provider request: %+v", request)
 					}
 				}

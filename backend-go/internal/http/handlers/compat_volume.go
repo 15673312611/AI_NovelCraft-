@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
+	"novel-backend-go/internal/lifecycle"
 	"novel-backend-go/internal/service"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (h *CompatHandler) GenerateVolumesFromOutline(c *gin.Context) {
@@ -73,13 +75,6 @@ func (h *CompatHandler) GenerateVolumesFromOutline(c *gin.Context) {
 	}
 
 	appendNext := boolFromAny(payload["appendNextVolume"]) || boolFromAny(payload["nextVolume"])
-	if appendNext && boolFromAny(payload["forceCloseCurrentVolume"]) {
-		volumeID := pickCompatInt64(firstNonNil(payload, "forceCloseVolumeId", "force_close_volume_id"), 0)
-		if err := h.forceCloseVolumeBeforeNextGeneration(novelID, volumeID); err != nil {
-			resultError(c, "提前结束当前卷失败: "+err.Error())
-			return
-		}
-	}
 	replaceVolumeID := pickCompatInt64(firstNonNil(payload, "replaceVolumeId", "replace_volume_id"), 0)
 	currentOnly := !appendNext && (h.useCurrentVolumeBlueprintMode(payload, outline) || replaceVolumeID > 0)
 	volumeCount := pickCompatInt(payload["volumeCount"], 0)
@@ -99,7 +94,10 @@ func (h *CompatHandler) GenerateVolumesFromOutline(c *gin.Context) {
 	taskID := h.createConfirmedOutlineVolumeTask(userID, novelID, volumeCount, payload)
 	payloadCopy := copyMap(payload)
 	outlineCopy := copyMap(outline)
-	go h.runConfirmedOutlineVolumeTask(context.Background(), taskID, userID, novelID, pickCompatInt64(outline["id"], 0), volumeCount, payloadCopy, outlineCopy)
+	savedOutlineID := pickCompatInt64(outline["id"], 0)
+	lifecycle.Start(func() {
+		h.runConfirmedOutlineVolumeTask(context.Background(), taskID, userID, novelID, savedOutlineID, volumeCount, payloadCopy, outlineCopy)
+	})
 
 	resultSuccess(c, gin.H{
 		"async":   true,
@@ -245,9 +243,12 @@ func (h *CompatHandler) ConfirmOutline(c *gin.Context) {
 		taskID := h.createConfirmedOutlineVolumeTask(userID, novelID, volumeCount, payload)
 		payloadCopy := copyMap(payload)
 		outlineCopy := copyMap(updated)
-		go h.runConfirmedOutlineVolumeTask(context.Background(), taskID, userID, novelID, id, volumeCount, payloadCopy, outlineCopy)
+		lifecycle.Start(func() {
+			h.runConfirmedOutlineVolumeTask(context.Background(), taskID, userID, novelID, id, volumeCount, payloadCopy, outlineCopy)
+		})
 	}
-	go h.extractCoreSettingsForOutline(context.Background(), middleware.CurrentUserID(c), id, requestedModelDeep(payload))
+	uidForSettings, modelForSettings := middleware.CurrentUserID(c), requestedModelDeep(payload)
+	lifecycle.Start(func() { h.extractCoreSettingsForOutline(context.Background(), uidForSettings, id, modelForSettings) })
 
 	c.JSON(http.StatusOK, updated)
 }
@@ -725,29 +726,64 @@ func currentVolumeBlueprintSection(blueprint, title string) string {
 	return content
 }
 
-func (h *CompatHandler) initOutlineRecord(novelID int64, payload map[string]any, userID int64) (map[string]any, error) {
-	if !h.services.Schema.TableExists("novels") {
-		return nil, errors.New("小说表不存在")
+type outlineGenerationSource struct {
+	ID                 int64
+	PlotStructure      string
+	BasicIdea          string
+	Status             string
+	TargetWordCount    int
+	TargetChapterCount int
+	UpdatedAt          time.Time
+	NovelOutline       string
+}
+
+func (h *CompatHandler) readOutlineGenerationSource(db *gorm.DB, novelID int64, lock bool) (outlineGenerationSource, error) {
+	var source outlineGenerationSource
+	novel := db.Table("novels").Where("id = ?", novelID).Select("COALESCE(outline, '') AS novel_outline")
+	if lock {
+		novel = novel.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	novel := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT id FROM novels WHERE id = ? LIMIT 1`, novelID).Scan(&novel).Error
-	if len(novel) == 0 {
-		return nil, fmt.Errorf("小说不存在: %d", novelID)
+	if err := novel.Take(&source).Error; err != nil {
+		return source, err
 	}
 	if !h.services.Schema.TableExists("novel_outlines") {
-		return map[string]any{"id": int64(0), "novel_id": novelID}, nil
+		return source, nil
+	}
+	query := db.Table("novel_outlines").Where("novel_id = ?", novelID).
+		Select("id, COALESCE(plot_structure, '') AS plot_structure, COALESCE(basic_idea, '') AS basic_idea, COALESCE(status, '') AS status, COALESCE(target_word_count, 0) AS target_word_count, COALESCE(target_chapter_count, 0) AS target_chapter_count, updated_at").
+		Order("CASE WHEN status = 'CONFIRMED' THEN 0 ELSE 1 END, updated_at DESC, id DESC")
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Take(&source).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = nil
+	}
+	return source, err
+}
+
+func (h *CompatHandler) saveGeneratedOutline(tx *gorm.DB, novelID, userID int64, source outlineGenerationSource, payload map[string]any, content string) (int64, error) {
+	current, err := h.readOutlineGenerationSource(tx, novelID, true)
+	if err != nil {
+		return 0, err
+	}
+	if current != source {
+		return 0, errors.New("全书大纲在生成期间已被修改，已保留最新保存版本")
+	}
+	if !h.services.Schema.TableExists("novel_outlines") {
+		return 0, tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"outline": content, "updated_at": time.Now()}).Error
 	}
 	now := time.Now()
 	basicIdea := firstPayloadText(payload, "basicIdea", "idea", "description", "prompt")
 	if utf8.RuneCountInString(strings.TrimSpace(basicIdea)) > 20000 {
-		return nil, errors.New("核心构思字数不能超过20000字")
+		return 0, errors.New("核心构思字数不能超过20000字")
 	}
 	record := map[string]any{
 		"basic_idea":           basicIdea,
 		"target_word_count":    pickCompatInt(firstNonNil(payload, "targetWordCount", "target_word_count"), 0),
 		"target_chapter_count": pickCompatInt(firstNonNil(payload, "targetChapterCount", "target_chapter_count"), 0),
 		"status":               "DRAFT",
-		"plot_structure":       "",
+		"plot_structure":       content,
 		"core_theme":           nil,
 		"main_characters":      nil,
 		"world_setting":        nil,
@@ -758,91 +794,22 @@ func (h *CompatHandler) initOutlineRecord(novelID int64, payload map[string]any,
 	if h.services.Schema.ColumnExists("novel_outlines", "core_settings") {
 		record["core_settings"] = nil
 	}
-	outline := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT id FROM novel_outlines WHERE novel_id = ? ORDER BY id DESC LIMIT 1`, novelID).Scan(&outline).Error
-	if len(outline) > 0 {
-		if err := h.services.DB.Table("novel_outlines").Where("id = ?", outline["id"]).Updates(record).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		record["novel_id"] = novelID
-		record["title"] = "小说大纲"
-		record["is_ai_generated"] = true
-		record["created_at"] = now
-		if h.services.Schema.ColumnExists("novel_outlines", "created_by") {
-			record["created_by"] = userID
-		}
-		if err := h.services.DB.Table("novel_outlines").Create(record).Error; err != nil {
-			return nil, err
-		}
+	if source.ID > 0 {
+		return source.ID, tx.Table("novel_outlines").Where("id = ?", source.ID).Updates(record).Error
 	}
-	updated := map[string]any{}
-	_ = h.services.DB.Raw(`
-		SELECT id, novel_id, COALESCE(basic_idea, '') AS basic_idea,
-		       COALESCE(target_word_count, 0) AS target_word_count,
-		       COALESCE(target_chapter_count, 0) AS target_chapter_count,
-		       COALESCE(plot_structure, '') AS plot_structure, COALESCE(status, 'DRAFT') AS status,
-		       created_at, updated_at
-		FROM novel_outlines WHERE novel_id = ? ORDER BY id DESC LIMIT 1
-	`, novelID).Scan(&updated).Error
-	if len(updated) == 0 {
-		return nil, errors.New("初始化大纲记录失败")
+	record["novel_id"] = novelID
+	record["title"] = "小说大纲"
+	record["is_ai_generated"] = true
+	record["created_at"] = now
+	if h.services.Schema.ColumnExists("novel_outlines", "created_by") {
+		record["created_by"] = userID
 	}
-	return updated, nil
-}
-
-func (h *CompatHandler) persistOutlineStreamSnapshot(novelID, outlineID int64, content string) {
-	if outlineID > 0 && h.services.Schema.TableExists("novel_outlines") {
-		_ = h.services.DB.Table("novel_outlines").Where("id = ?", outlineID).Updates(map[string]any{"plot_structure": content, "updated_at": time.Now()}).Error
-		return
+	if err := tx.Table("novel_outlines").Create(record).Error; err != nil {
+		return 0, err
 	}
-	// Very old databases may not have the outline row yet. Keep a safe fallback
-	// so generation still works during rolling deployments.
-	if novelID > 0 && !h.services.Schema.TableExists("novel_outlines") {
-		_ = h.services.DB.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"outline": content, "updated_at": time.Now()}).Error
-	}
-}
-
-// outlineRestoreSnapshot captures the outline content that a streaming
-// regeneration is about to clear, so a failed or cancelled stream can restore it.
-type outlineRestoreSnapshot struct {
-	outlineID     int64
-	novelOutline  string
-	plotStructure string
-	hasOutlineRow bool
-}
-
-func (h *CompatHandler) snapshotOutlineForRestore(novelID int64) outlineRestoreSnapshot {
-	snapshot := outlineRestoreSnapshot{}
-	if novelID <= 0 {
-		return snapshot
-	}
-	if h.services.Schema.TableExists("novel_outlines") {
-		row := map[string]any{}
-		_ = h.services.DB.Raw(`SELECT id, COALESCE(plot_structure, '') AS plot_structure FROM novel_outlines WHERE novel_id = ? ORDER BY id DESC LIMIT 1`, novelID).Scan(&row).Error
-		if len(row) > 0 {
-			snapshot.hasOutlineRow = true
-			snapshot.outlineID = pickCompatInt64(row["id"], 0)
-			snapshot.plotStructure = asString(row["plot_structure"])
-		}
-	}
-	novel := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT COALESCE(outline, '') AS outline FROM novels WHERE id = ? LIMIT 1`, novelID).Scan(&novel).Error
-	if len(novel) > 0 {
-		snapshot.novelOutline = asString(novel["outline"])
-	}
-	return snapshot
-}
-
-func (h *CompatHandler) restoreOutlineSnapshot(novelID int64, snapshot outlineRestoreSnapshot) {
-	if novelID <= 0 {
-		return
-	}
-	if snapshot.hasOutlineRow && snapshot.outlineID > 0 && h.services.Schema.TableExists("novel_outlines") {
-		_ = h.services.DB.Table("novel_outlines").Where("id = ?", snapshot.outlineID).Updates(map[string]any{"plot_structure": snapshot.plotStructure, "updated_at": time.Now()}).Error
-	} else if novelID > 0 {
-		_ = h.services.DB.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"outline": snapshot.novelOutline, "updated_at": time.Now()}).Error
-	}
+	var id int64
+	err = tx.Raw("SELECT LAST_INSERT_ID()").Scan(&id).Error
+	return id, err
 }
 
 func (h *CompatHandler) persistOutlineByNovelID(novelID int64, content string) {
@@ -1630,7 +1597,8 @@ func (h *CompatHandler) generateConfirmedOutlineVolumes(ctx context.Context, use
 		return nil, fmt.Errorf("生成%s失败: %w", generationLabel, err)
 	}
 	if outlineID > 0 {
-		go h.extractCoreSettingsForOutline(context.Background(), userID, outlineID, requestedModelDeep(payload))
+		modelForSettings := requestedModelDeep(payload)
+		lifecycle.Start(func() { h.extractCoreSettingsForOutline(context.Background(), userID, outlineID, modelForSettings) })
 	}
 	return saved, nil
 }
@@ -1721,7 +1689,7 @@ type nextVolumeCharacterStateUpdate struct {
 	IsActive      bool
 }
 
-func (h *CompatHandler) planNextVolumeCharacterStates(ctx context.Context, userID, novelID int64, previousVolume map[string]any, payload map[string]any) ([]nextVolumeCharacterStateUpdate, error) {
+func (h *CompatHandler) planNextVolumeCharacterStates(ctx context.Context, userID, novelID int64, previousVolume map[string]any, payload map[string]any, commit ...func(*gorm.DB, []nextVolumeCharacterStateUpdate) error) ([]nextVolumeCharacterStateUpdate, error) {
 	if h.services.Schema == nil || !h.services.Schema.TableExists("novel_character_archives") {
 		return nil, nil
 	}
@@ -1776,6 +1744,7 @@ func (h *CompatHandler) planNextVolumeCharacterStates(ctx context.Context, userI
 2. 以真实已写内容为准；无法确认的内容不要杜撰。
 3. 已死亡、离场或本卷后不再活跃的角色，is_active 为 false，并在 current_state 写明原因。
 4. 只返回状态确实变化或必须明确去留的角色；没有变化可以省略。`, continuation, strings.Join(archiveLines, "\n\n"))
+	var updates []nextVolumeCharacterStateUpdate
 	var parsed []map[string]any
 	_, err := h.services.AI.CallWithValidation(ctx, userID, prompt, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "next_volume_character_state", func(raw string) error {
 		jsonText := extractJSONArrayContent(raw)
@@ -1785,26 +1754,33 @@ func (h *CompatHandler) planNextVolumeCharacterStates(ctx context.Context, userI
 		if err := json.Unmarshal([]byte(sanitizeAIJSONText(jsonText)), &parsed); err != nil {
 			return fmt.Errorf("解析角色状态更新失败: %w", err)
 		}
+		updates = make([]nextVolumeCharacterStateUpdate, 0, len(parsed))
+		for _, item := range parsed {
+			name := strings.TrimSpace(firstPayloadText(item, "character_name", "characterName", "name"))
+			state := strings.TrimSpace(firstPayloadText(item, "current_state", "currentState", "state"))
+			if name == "" || state == "" {
+				continue
+			}
+			if _, ok := known[name]; !ok {
+				continue
+			}
+			updates = append(updates, nextVolumeCharacterStateUpdate{
+				CharacterName: name,
+				CurrentState:  state,
+				IsActive:      boolValue(item["is_active"], true),
+			})
+		}
+		return nil
+	}, func(tx *gorm.DB) error {
+		for _, save := range commit {
+			if err := save(tx, updates); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	updates := make([]nextVolumeCharacterStateUpdate, 0, len(parsed))
-	for _, item := range parsed {
-		name := strings.TrimSpace(firstPayloadText(item, "character_name", "characterName", "name"))
-		state := strings.TrimSpace(firstPayloadText(item, "current_state", "currentState", "state"))
-		if name == "" || state == "" {
-			continue
-		}
-		if _, ok := known[name]; !ok {
-			continue
-		}
-		updates = append(updates, nextVolumeCharacterStateUpdate{
-			CharacterName: name,
-			CurrentState:  state,
-			IsActive:      boolValue(item["is_active"], true),
-		})
 	}
 	return updates, nil
 }
@@ -1829,8 +1805,12 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 	if !h.services.Schema.TableExists("novel_volumes") {
 		return nil, fmt.Errorf("卷表不存在")
 	}
+	sourceRevision, err := h.nextVolumeSourceRevision(h.services.DB, novelID)
+	if err != nil {
+		return nil, err
+	}
 	existing := make([]map[string]any, 0)
-	_ = h.services.DB.Raw(`
+	if err := h.services.DB.Raw(`
 		SELECT id, novel_id, COALESCE(volume_number, 0) AS volume_number,
 		       COALESCE(title, '') AS title, COALESCE(theme, '') AS theme,
 		       COALESCE(content_outline, '') AS content_outline,
@@ -1838,7 +1818,9 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 		FROM novel_volumes
 		WHERE novel_id = ?
 		ORDER BY volume_number ASC, chapter_start ASC, id ASC
-	`, novelID).Scan(&existing).Error
+	`, novelID).Scan(&existing).Error; err != nil {
+		return nil, err
+	}
 	if len(existing) == 0 {
 		return h.generateConfirmedOutlineVolumes(ctx, userID, novelID, outlineID, 1, map[string]any{
 			"currentVolumeOnly": true,
@@ -1848,6 +1830,13 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 	}
 
 	last := copyMap(existing[len(existing)-1])
+	lastVolumeID := pickCompatInt64(last["id"], 0)
+	if sourceID := pickCompatInt64(firstNonNil(payload, "forceCloseVolumeId", "currentVolumeId", "force_close_volume_id"), 0); sourceID > 0 && sourceID != lastVolumeID {
+		if successor := h.findNextVolumeAfter(novelID, sourceID); len(successor) > 0 {
+			return []map[string]any{successor}, nil
+		}
+		return nil, errors.New("当前卷已变化，请刷新后重试")
+	}
 	lastStart := pickCompatInt(firstNonNil(last, "chapter_start", "chapterStart"), 1)
 	lastEnd := pickCompatInt(firstNonNil(last, "chapter_end", "chapterEnd"), 0)
 	if lastWritten := h.lastWrittenChapterInVolume(novelID, last); lastWritten >= lastStart && lastWritten < lastEnd {
@@ -1867,20 +1856,6 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 	chaptersPerVolume := nextVolumeChapterCount(novel, outline, payload, nextChapterStart, totalChapters)
 
 	messages := h.buildNextVolumeBlueprintMessages(novel, outline, existing, payload, nextVolumeNumber, nextChapterStart, chaptersPerVolume)
-	var plan map[string]any
-	result, err := h.services.AI.CallMessagesWithValidation(ctx, userID, messages, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "generate_next_volume_blueprint", func(raw string) error {
-		var err error
-		plan, err = parseMarkdownVolumeBlueprint(raw, nextVolumeNumber)
-		return err
-	})
-	if err != nil {
-		if strings.TrimSpace(result.ErrorMessage) != "" {
-			return nil, fmt.Errorf("生成下一卷蓝图失败: %s", result.ErrorMessage)
-		}
-		return nil, fmt.Errorf("生成下一卷蓝图失败: %w", err)
-	}
-	stateUpdates, stateErr := h.planNextVolumeCharacterStates(ctx, userID, novelID, last, payload)
-
 	totalWords := pickCompatInt(novel["total_word_target"], 0)
 	avgWordsPerChapter := 1200
 	if totalChapters > 0 && totalWords > 0 {
@@ -1895,33 +1870,47 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 	if outlineID > 0 {
 		outlineRef = outlineID
 	}
-	record := map[string]any{
-		"novel_id":              novelID,
-		"outline_id":            outlineRef,
-		"title":                 valueOr(pickText(plan, "title", "volumeTitle", "卷名"), fmt.Sprintf("第%d卷", nextVolumeNumber)),
-		"theme":                 pickText(plan, "theme", "主题"),
-		"description":           pickText(plan, "description", "summary", "简介"),
-		"content_outline":       firstNonBlankString(pickText(plan, "contentOutline", "content_outline", "outline", "大纲"), pickText(plan, "description", "summary", "简介")),
-		"volume_number":         nextVolumeNumber,
-		"chapter_start":         nextChapterStart,
-		"chapter_end":           nextChapterEnd,
-		"estimated_word_count":  chaptersPerVolume * avgWordsPerChapter,
-		"actual_word_count":     0,
-		"key_events":            jsonOrText(firstNonNil(plan, "keyEvents", "key_events", "关键事件")),
-		"character_development": jsonOrText(firstNonNil(plan, "characterDevelopment", "character_development", "人物成长")),
-		"plot_threads":          jsonOrText(firstNonNil(plan, "plotThreads", "plot_threads", "剧情线")),
-		"status":                "IN_PROGRESS",
-		"is_ai_generated":       true,
-		"last_modified_by_ai":   time.Now().Format("2006-01-02 15:04:05"),
-		"created_by":            userID,
-		"created_at":            time.Now(),
-		"updated_at":            time.Now(),
-	}
-	if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
-		// Keep this legacy append path consistent with explicit early closing:
-		// the previous volume ends at the handoff and its unstarted plans are
-		// excluded from later writing/planning contexts.
-		lastVolumeID := pickCompatInt64(firstNonNil(last, "id"), 0)
+	var plan map[string]any
+	var record map[string]any
+	result, err := h.services.AI.CallMessagesWithValidation(ctx, userID, messages, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "generate_next_volume_blueprint", func(raw string) error {
+		var err error
+		plan, err = parseMarkdownVolumeBlueprint(raw, nextVolumeNumber)
+		return err
+	}, func(tx *gorm.DB) error {
+		if err := service.LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		if err := h.validateNextVolumeSource(tx, novelID, sourceRevision); err != nil {
+			return err
+		}
+		record = map[string]any{
+			"novel_id":              novelID,
+			"outline_id":            outlineRef,
+			"title":                 valueOr(pickText(plan, "title", "volumeTitle", "卷名"), fmt.Sprintf("第%d卷", nextVolumeNumber)),
+			"theme":                 pickText(plan, "theme", "主题"),
+			"description":           pickText(plan, "description", "summary", "简介"),
+			"content_outline":       firstNonBlankString(pickText(plan, "contentOutline", "content_outline", "outline", "大纲"), pickText(plan, "description", "summary", "简介")),
+			"volume_number":         nextVolumeNumber,
+			"chapter_start":         nextChapterStart,
+			"chapter_end":           nextChapterEnd,
+			"estimated_word_count":  chaptersPerVolume * avgWordsPerChapter,
+			"actual_word_count":     0,
+			"key_events":            jsonOrText(firstNonNil(plan, "keyEvents", "key_events", "关键事件")),
+			"character_development": jsonOrText(firstNonNil(plan, "characterDevelopment", "character_development", "人物成长")),
+			"plot_threads":          jsonOrText(firstNonNil(plan, "plotThreads", "plot_threads", "剧情线")),
+			"status":                "IN_PROGRESS",
+			"is_ai_generated":       true,
+			"last_modified_by_ai":   time.Now().Format("2006-01-02 15:04:05"),
+			"created_by":            userID,
+			"created_at":            time.Now(),
+			"updated_at":            time.Now(),
+		}
+		if boolFromAny(payload["forceCloseCurrentVolume"]) {
+			if err := h.forceCloseVolumeBeforeNextGenerationTx(tx, novelID, lastVolumeID); err != nil {
+				return err
+			}
+		}
+
 		if err := tx.Table("novel_volumes").Where("id = ? AND novel_id = ?", lastVolumeID, novelID).Updates(map[string]any{
 			"chapter_end": pickCompatInt(last["chapter_end"], lastEnd),
 			"status":      "COMPLETED",
@@ -1945,36 +1934,22 @@ func (h *CompatHandler) generateNextConfirmedOutlineVolume(ctx context.Context, 
 			return err
 		}
 		var id int64
-		_ = tx.Raw(`SELECT LAST_INSERT_ID()`).Scan(&id).Error
+		if err := tx.Raw(`SELECT LAST_INSERT_ID()`).Scan(&id).Error; err != nil {
+			return err
+		}
 		record["id"] = id
-		if err := applyNextVolumeCharacterStateUpdates(tx, novelID, stateUpdates); err != nil {
-			return err
-		}
-		if err := seedFirstVolumeProfiles(tx, novelID, id, nextVolumeNumber); err != nil {
-			return err
-		}
 		return tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"creation_stage": "VOLUMES_GENERATED", "updated_at": time.Now()}).Error
-	}); err != nil {
-		return nil, fmt.Errorf("保存下一卷蓝图失败: %w", err)
-	}
-	if stateErr != nil {
-		record["character_state_warning"] = stateErr.Error()
-	}
-	// Existing roles have been snapshotted above. This separate append-only pass
-	// adds only new roles that the newly generated volume actually needs.
-	profilePayload := copyMap(payload)
-	profilePayload["appendOnly"] = true
-	profilePayload["existingProfiles"] = NewVolumeHandler(h.services).volumeProfilesContext(pickCompatInt64(record["id"], 0))
-	profileResult, profileErr := NewVolumeHandler(h.services).generateVolumeCharacterProfilesForVolume(ctx, userID, pickCompatInt64(record["id"], 0), profilePayload)
-	if profileErr != nil {
-		record["character_profile_warning"] = profileErr.Error()
-	} else if profiles, ok := profileResult["profiles"].([]map[string]any); ok && len(profiles) > 0 {
-		if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
-			return syncNewVolumeProfilesToArchives(tx, novelID, nextVolumeNumber, profiles)
-		}); err != nil {
-			record["character_profile_warning"] = err.Error()
+	})
+	if err != nil {
+		if errors.Is(err, errNextVolumeSourceChanged) {
+			if successor := h.findNextVolumeAfter(novelID, lastVolumeID); len(successor) > 0 {
+				return []map[string]any{successor}, nil
+			}
 		}
+		message := firstNonBlankString(result.ErrorMessage, err.Error())
+		return nil, fmt.Errorf("生成下一卷蓝图失败: %s", message)
 	}
+	h.prepareNextVolumeCharacters(ctx, userID, novelID, nextVolumeNumber, last, payload, record)
 	return []map[string]any{record}, nil
 }
 

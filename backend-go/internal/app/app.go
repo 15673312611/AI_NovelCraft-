@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"novel-backend-go/internal/lifecycle"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -11,6 +13,7 @@ import (
 
 	"novel-backend-go/internal/config"
 	httpapp "novel-backend-go/internal/http"
+	"novel-backend-go/internal/http/handlers"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/service"
 )
@@ -61,6 +64,9 @@ func Run() error {
 	if err := services.Invite.EnsureInviteSchema(); err != nil {
 		return fmt.Errorf("initialize invite rewards: %w", err)
 	}
+	if err := services.EnsureBookDissectionSchema(); err != nil {
+		return fmt.Errorf("initialize book dissection: %w", err)
+	}
 	_ = db.Exec(`CREATE TABLE IF NOT EXISTS notifications (
 		id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
 		title VARCHAR(120) NOT NULL,
@@ -87,11 +93,17 @@ func Run() error {
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`).Error
 	_ = db.Exec("ALTER TABLE notifications ADD COLUMN popup_type VARCHAR(20) NOT NULL DEFAULT 'ONCE' AFTER priority").Error
 	router := httpapp.NewRouter(cfg, services)
+	addr := fmt.Sprintf(":%d", cfg.Server.Port)
+	listener, err := lifecycle.Listen(addr, router, cfg.Server.APIPrefix, sqlDB)
+	if err != nil {
+		return err
+	}
 	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
 	defer stopCleanup()
 	services.StartStorageCleanup(cleanupCtx)
+	services.BookDissection.StartJobRecovery(cleanupCtx)
+	handlers.NewCompatHandler(services).StartCreativeWorkflowRecovery(cleanupCtx)
 
-	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	log.Printf("backend-go listening on %s%s", addr, cfg.Server.APIPrefix)
-	return router.Run(addr)
+	return lifecycle.Serve(&http.Server{Handler: router}, listener)
 }

@@ -34,6 +34,7 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 	referenceHandler := handlers.NewReferenceHandler(services)
 	historyHandler := handlers.NewHistoryHandler(services)
 	imageHandler := handlers.NewImageHandler(services)
+	bookDissectionHandler := handlers.NewBookDissectionHandler(services)
 	compatHandler := handlers.NewCompatHandler(services)
 	frontendHandler := web.NewHandler()
 	api.GET("/novels/:novelId/cover-image", imageHandler.GetNovelCoverPublic)
@@ -280,6 +281,60 @@ func NewRouter(cfg *config.Config, services *service.Services) *gin.Engine {
 		protected.DELETE("/agentic/graph/relationship-state", compatHandler.GraphDelete)
 		protected.PUT("/agentic/graph/open-quest", compatHandler.GraphUpdate)
 		protected.DELETE("/agentic/graph/open-quest", compatHandler.GraphDelete)
+
+		// 拆书系统 V2（朱批）
+		bd := protected.Group("/book-dissection")
+		{
+			bd.POST("/import/preview", bookDissectionHandler.ImportPreview)
+			bd.POST("/books", bookDissectionHandler.CreateBook)
+			bd.GET("/books", bookDissectionHandler.ListBooks)
+			bd.GET("/books/:id", bookDissectionHandler.GetBook)
+			bd.PATCH("/books/:id", bookDissectionHandler.PatchBook)
+			bd.DELETE("/books/:id", bookDissectionHandler.DeleteBook)
+
+			bd.POST("/books/:id/jobs/estimate", bookDissectionHandler.EstimateJob)
+			bd.POST("/books/:id/jobs", bookDissectionHandler.CreateJob)
+			bd.GET("/jobs/:jobId", bookDissectionHandler.GetJob)
+			bd.GET("/jobs/:jobId/events", bookDissectionHandler.JobEventsSSE)
+			bd.POST("/jobs/:jobId/pause", bookDissectionHandler.PauseJob)
+			bd.POST("/jobs/:jobId/resume", bookDissectionHandler.ResumeJob)
+			bd.POST("/jobs/:jobId/cancel", bookDissectionHandler.CancelJob)
+			bd.POST("/jobs/:jobId/retry", bookDissectionHandler.RetryJob)
+
+			bd.GET("/books/:id/overview", bookDissectionHandler.GetOverview)
+			bd.GET("/books/:id/structure", bookDissectionHandler.GetStructure)
+			bd.PATCH("/books/:id/arcs/:arcId", bookDissectionHandler.UpdateArc)
+			bd.POST("/books/:id/arcs/:arcId/review-stream", bookDissectionHandler.ReviewArcStream)
+			bd.GET("/books/:id/cast", bookDissectionHandler.GetCast)
+			bd.GET("/books/:id/threads", bookDissectionHandler.GetThreads)
+
+			bd.GET("/books/:id/chapters", bookDissectionHandler.ListChapters)
+			bd.GET("/books/:id/chapters/:no", bookDissectionHandler.GetChapterDetail)
+			bd.PATCH("/books/:id/chapters/:no/card", bookDissectionHandler.UpdateChapterCard)
+			bd.POST("/books/:id/chapters/:no/notes", bookDissectionHandler.SaveChapterNotes)
+			bd.POST("/books/:id/chapters/:no/annotate-stream", bookDissectionHandler.AnnotateChapterStream)
+			bd.POST("/books/:id/chapters/:no/ask-stream", bookDissectionHandler.AskPassageStream)
+
+			bd.GET("/books/:id/reports", bookDissectionHandler.ListReports)
+			bd.POST("/books/:id/reports/generate-stream", bookDissectionHandler.GenerateReportStream)
+			bd.PATCH("/books/:id/reports/:reportId", bookDissectionHandler.PatchReport)
+			bd.DELETE("/books/:id/reports/:reportId", bookDissectionHandler.DeleteReport)
+
+			bd.GET("/templates", bookDissectionHandler.ListTemplates)
+			bd.POST("/books/:id/templates/extract", bookDissectionHandler.ExtractTemplate)
+			bd.PATCH("/templates/:tplId", bookDissectionHandler.PatchTemplate)
+			bd.DELETE("/templates/:tplId", bookDissectionHandler.DeleteTemplate)
+			bd.POST("/templates/:tplId/deorig", bookDissectionHandler.ReDeorigTemplate)
+			bd.POST("/templates/attach-novel", bookDissectionHandler.AttachTemplatesToNovel)
+
+			bd.GET("/books/:id/fork-sessions", bookDissectionHandler.ListForkSessions)
+			bd.POST("/books/:id/fork-sessions", bookDissectionHandler.SaveForkSession)
+			bd.DELETE("/books/:id/fork-sessions/:sessionId", bookDissectionHandler.DeleteForkSession)
+			bd.POST("/books/:id/fork-stream", bookDissectionHandler.ForkStream)
+			bd.POST("/books/:id/export", bookDissectionHandler.ExportBook)
+
+			bd.POST("/migrate-local", bookDissectionHandler.MigrateLocal)
+		}
 	}
 
 	api.POST("/ai/chat-stream", middleware.AuthRequired(), compatHandler.AIStream)

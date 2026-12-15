@@ -411,7 +411,6 @@ func (h *CompatHandler) ConfirmNextVolumeBlueprint(c *gin.Context) {
 }
 
 func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, novelID, outlineID int64, novel map[string]any, planContext *nextVolumeBlueprintContext, plan map[string]any, payload map[string]any) ([]map[string]any, error) {
-	stateUpdates, stateErr := h.planNextVolumeCharacterStates(ctx, userID, novelID, planContext.last, payload)
 	totalWords := pickCompatInt(novel["total_word_target"], 0)
 	avgWordsPerChapter := 1200
 	if planContext.totalChapters > 0 && totalWords > 0 {
@@ -478,14 +477,10 @@ func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, nov
 			return err
 		}
 		var id int64
-		_ = tx.Raw(`SELECT LAST_INSERT_ID()`).Scan(&id).Error
+		if err := tx.Raw(`SELECT LAST_INSERT_ID()`).Scan(&id).Error; err != nil {
+			return err
+		}
 		record["id"] = id
-		if err := applyNextVolumeCharacterStateUpdates(tx, novelID, stateUpdates); err != nil {
-			return err
-		}
-		if err := seedFirstVolumeProfiles(tx, novelID, id, planContext.nextVolumeNumber); err != nil {
-			return err
-		}
 		return tx.Table("novels").Where("id = ?", novelID).Updates(map[string]any{"creation_stage": "VOLUMES_GENERATED", "updated_at": time.Now()}).Error
 	}); err != nil {
 		return nil, fmt.Errorf("保存下一卷蓝图失败: %w", err)
@@ -493,10 +488,32 @@ func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, nov
 	if alreadyExists {
 		return []map[string]any{record}, nil
 	}
+	h.prepareNextVolumeCharacters(ctx, userID, novelID, planContext.nextVolumeNumber, planContext.last, payload, record)
+	return []map[string]any{record}, nil
+}
+
+func (h *CompatHandler) prepareNextVolumeCharacters(ctx context.Context, userID, novelID int64, volumeNumber int, previousVolume, payload, record map[string]any) {
+	volumeID := pickCompatInt64(record["id"], 0)
+	_, stateErr := h.planNextVolumeCharacterStates(ctx, userID, novelID, previousVolume, payload, func(tx *gorm.DB, updates []nextVolumeCharacterStateUpdate) error {
+		if err := service.LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
+		if err := applyNextVolumeCharacterStateUpdates(tx, novelID, updates); err != nil {
+			return err
+		}
+		return nil
+	})
 	if stateErr != nil {
 		record["character_state_warning"] = stateErr.Error()
 	}
 
+	if h.services.Schema.TableExists("novel_character_archives") && h.services.Schema.TableExists("volume_character_profiles") {
+		if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
+			return seedFirstVolumeProfiles(tx, novelID, volumeID, volumeNumber)
+		}); err != nil {
+			record["character_profile_warning"] = err.Error()
+		}
+	}
 	profilePayload := copyMap(payload)
 	profilePayload["appendOnly"] = true
 	profilePayload["existingProfiles"] = NewVolumeHandler(h.services).volumeProfilesContext(pickCompatInt64(record["id"], 0))
@@ -505,10 +522,9 @@ func (h *CompatHandler) saveNextVolumeBlueprint(ctx context.Context, userID, nov
 		record["character_profile_warning"] = profileErr.Error()
 	} else if profiles, ok := profileResult["profiles"].([]map[string]any); ok && len(profiles) > 0 {
 		if err := h.services.DB.Transaction(func(tx *gorm.DB) error {
-			return syncNewVolumeProfilesToArchives(tx, novelID, planContext.nextVolumeNumber, profiles)
+			return syncNewVolumeProfilesToArchives(tx, novelID, volumeNumber, profiles)
 		}); err != nil {
 			record["character_profile_warning"] = err.Error()
 		}
 	}
-	return []map[string]any{record}, nil
 }

@@ -36,10 +36,11 @@ var (
 )
 
 type AIService struct {
-	db           *gorm.DB
-	schema       *store.SchemaInspector
-	client       *http.Client
-	streamClient *http.Client
+	haikuChannels haikuChannelCache
+	db            *gorm.DB
+	schema        *store.SchemaInspector
+	client        *http.Client
+	streamClient  *http.Client
 }
 
 type AIModelConfig struct {
@@ -164,7 +165,7 @@ func (s *AIService) CallMessagesWithValidation(ctx context.Context, userID int64
 	result.OutputChars = countTextUnits(content)
 	result.Cost = s.CalculateCost(model, result.InputChars, result.OutputChars)
 	result.Success = true
-	if err := s.Consume(userID, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+	if err := s.settleAIResult(ctx, userID, 0, model, taskDescription, &result, commit); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		return result, &AISettlementError{Err: err}
@@ -245,7 +246,7 @@ func (s *AIService) StreamMessagesWithValidation(ctx context.Context, userID int
 	result.OutputChars = countTextUnits(fullContent)
 	result.Cost = s.CalculateCost(model, result.InputChars, result.OutputChars)
 	result.Success = true
-	if err := s.ConfirmConsumption(userID, estimatedCost, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+	if err := s.settleAIResult(ctx, userID, estimatedCost, model, taskDescription, &result, commit); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		if cancelErr := s.CancelFreeze(userID, estimatedCost); cancelErr != nil {
@@ -353,7 +354,7 @@ func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, 
 		}
 		result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: primary.ModelID, Success: true}
 		result.Cost = s.CalculateCost(primary, result.InputChars, result.OutputChars)
-		if err := s.Consume(userID, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+		if err := s.settleAIResult(ctx, userID, 0, primary, taskDescription, &result, commit); err != nil {
 			result.Success = false
 			result.ErrorMessage = "扣费失败: " + err.Error()
 			return result, &AISettlementError{Err: err}
@@ -381,7 +382,7 @@ func (s *AIService) callMessagesWithFallback(ctx context.Context, userID int64, 
 		return AICallResult{Content: content, ModelID: fallback.ModelID, ErrorMessage: err.Error()}, err
 	}
 	result.Cost = s.CalculateCost(fallback, result.InputChars, result.OutputChars)
-	if err := s.Consume(userID, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+	if err := s.settleAIResult(ctx, userID, 0, fallback, taskDescription, &result, commit); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		return result, &AISettlementError{Err: err}
@@ -446,7 +447,7 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 		}
 		result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: primary.ModelID, Success: true}
 		result.Cost = s.CalculateCost(primary, result.InputChars, result.OutputChars)
-		if err := s.ConfirmConsumption(userID, primaryEstimate, result.Cost, primary.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+		if err := s.settleAIResult(ctx, userID, primaryEstimate, primary, taskDescription, &result, commit); err != nil {
 			result.Success = false
 			result.ErrorMessage = "扣费失败: " + err.Error()
 			if cancelErr := s.CancelFreeze(userID, primaryEstimate); cancelErr != nil {
@@ -489,7 +490,7 @@ func (s *AIService) streamMessagesWithFallback(ctx context.Context, userID int64
 	}
 	result := AICallResult{Content: content, InputChars: inputChars, OutputChars: countTextUnits(content), ModelID: fallback.ModelID, Success: true}
 	result.Cost = s.CalculateCost(fallback, result.InputChars, result.OutputChars)
-	if err := s.ConfirmConsumption(userID, fallbackEstimate, result.Cost, fallback.DisplayNameOrID(), result.InputChars, result.OutputChars, taskDescription, aiOutputCommit(ctx, commit)); err != nil {
+	if err := s.settleAIResult(ctx, userID, fallbackEstimate, fallback, taskDescription, &result, commit); err != nil {
 		result.Success = false
 		result.ErrorMessage = "扣费失败: " + err.Error()
 		if cancelErr := s.CancelFreeze(userID, fallbackEstimate); cancelErr != nil {
@@ -668,44 +669,60 @@ func (s *AIService) CancelFreeze(userID int64, amount float64) error {
 	`, amount, userID).Error
 }
 
+func (s *AIService) frozenCreditSelectExpr() string {
+	if s.schema.ColumnExists("user_credits", "frozen_amount") {
+		return "COALESCE(frozen_amount,0)"
+	}
+	return "0"
+}
+
 func (s *AIService) ConfirmConsumption(userID int64, frozenAmount, actualAmount float64, modelID string, inputChars, outputChars int, description string, commit ...func(*gorm.DB) error) error {
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		var credit struct {
-			Balance          float64
-			DailyFreeBalance float64
-		}
-		if err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error; err != nil {
-			return err
-		}
-		if s.schema.ColumnExists("user_credits", "frozen_amount") {
-			if err := tx.Exec(`UPDATE user_credits SET frozen_amount = GREATEST(0, frozen_amount - ?), updated_at = NOW() WHERE user_id = ?`, frozenAmount, userID).Error; err != nil {
-				return err
-			}
-		}
-		if err := s.consumeWithTx(tx, userID, actualAmount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description); err != nil {
-			return err
-		}
-		for _, save := range commit {
-			if err := save(tx); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return s.settleConsumption(userID, frozenAmount, actualAmount, modelID, inputChars, outputChars, description, nil, commit...)
 }
 
 func (s *AIService) Consume(userID int64, amount float64, modelID string, inputChars, outputChars int, description string, commit ...func(*gorm.DB) error) error {
 	s.ensureCreditAccount(userID)
+	return s.settleConsumption(userID, 0, amount, modelID, inputChars, outputChars, description, nil, commit...)
+}
+
+func (s *AIService) settleAIResult(ctx context.Context, userID int64, reserved float64, model AIModelConfig, description string, result *AICallResult, commit []func(*gorm.DB) error) error {
+	err := s.settleConsumption(userID, reserved, result.Cost, model.DisplayNameOrID(), result.InputChars, result.OutputChars, description, &result.Cost,
+		aiOutputCommit(ctx, result, commit))
+	if err != nil {
+		result.Cost = 0
+	}
+	return err
+}
+
+func (s *AIService) settleConsumption(userID int64, reserved, amount float64, modelID string, inputChars, outputChars int, description string, actual *float64, commit ...func(*gorm.DB) error) error {
+	useDaily := s.dailyFreeColumnsAvailable() && strings.EqualFold(s.SystemConfig("daily_free_credits_enabled", "true"), "true")
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var credit struct {
 			Balance          float64
 			DailyFreeBalance float64
+			FrozenAmount     float64
 		}
-		if err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+s.dailyFreeSelectExpr()+` AS daily_free_balance FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error; err != nil {
+		daily := "0"
+		if useDaily {
+			daily = s.dailyFreeSelectExpr()
+		}
+		err := tx.Raw(`SELECT COALESCE(balance,0) AS balance, `+daily+` AS daily_free_balance, `+s.frozenCreditSelectExpr()+` AS frozen_amount FROM user_credits WHERE user_id = ? FOR UPDATE`, userID).Scan(&credit).Error
+		if err != nil {
 			return err
 		}
-		if err := s.consumeWithTx(tx, userID, amount, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description); err != nil {
+		otherReservations := math.Max(0, credit.FrozenAmount-reserved)
+		if reserved > 0 && s.schema.ColumnExists("user_credits", "frozen_amount") {
+			if err := tx.Exec(`UPDATE user_credits SET frozen_amount = ?, updated_at = NOW() WHERE user_id = ?`, otherReservations, userID).Error; err != nil {
+				return err
+			}
+		}
+		available := math.Max(0, credit.Balance+credit.DailyFreeBalance-otherReservations)
+		charged := math.Min(amount, available)
+		if err := s.consumeWithTx(tx, userID, charged, credit.Balance, credit.DailyFreeBalance, modelID, inputChars, outputChars, description); err != nil {
 			return err
+		}
+		if actual != nil {
+			*actual = charged
 		}
 		for _, save := range commit {
 			if err := save(tx); err != nil {
@@ -718,7 +735,7 @@ func (s *AIService) Consume(userID int64, amount float64, modelID string, inputC
 
 func (s *AIService) consumeWithTx(tx *gorm.DB, userID int64, amount, packageBalance, dailyBalance float64, modelID string, inputChars, outputChars int, description string) error {
 	remaining := amount
-	if dailyBalance > 0 && s.dailyFreeColumnsAvailable() && strings.EqualFold(s.SystemConfig("daily_free_credits_enabled", "true"), "true") {
+	if dailyBalance > 0 {
 		deduct := math.Min(dailyBalance, remaining)
 		if deduct > 0 {
 			if err := tx.Exec(`UPDATE user_credits SET daily_free_balance = daily_free_balance - ?, total_consumed = total_consumed + ?, updated_at = NOW() WHERE user_id = ?`, deduct, deduct, userID).Error; err != nil {
@@ -823,7 +840,7 @@ func (s *AIService) recordModelCallAttempt(taskType, requestedModel string, succ
 	}).Error
 }
 
-func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, body map[string]any, stream bool, readResponse func(*http.Response, bool) (retryTemperature bool, err error)) (int, error) {
+func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, body map[string]any, stream bool, readResponse func(*http.Response, bool, bool, bool) (retryTemperature bool, err error)) (int, error) {
 	client := s.client
 	if stream && s.streamClient != nil {
 		client = s.streamClient
@@ -855,13 +872,23 @@ func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, 
 	if !isGeminiModel(modelID) {
 		optionalReasoningField = reasoningField(body)
 	}
+	channel, haiku := haikuChannel(modelID, url, apiKey)
+	if haiku && s.haikuChannels.disabled(channel, time.Now()) {
+		delete(body, "reasoning_effort")
+		optionalReasoningField = reasoningField(body)
+	}
+	learnChannel := false
 	for {
+		checkHaiku := haiku && optionalReasoningField == "reasoning_effort"
 		resp, err := send(body)
 		if err != nil {
 			return 0, err
 		}
 		_, hasTemperature := body["temperature"]
-		if (hasTemperature || optionalReasoningField != "") && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+		validationError := resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity
+		// Some gateways wrap upstream validation errors in a 500 or 502.
+		gatewayError := resp.StatusCode == http.StatusInternalServerError || resp.StatusCode == http.StatusBadGateway
+		if (validationError && (hasTemperature || optionalReasoningField != "")) || (gatewayError && hasTemperature) {
 			rejection, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if err != nil {
@@ -869,10 +896,11 @@ func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, 
 			}
 			if ctx.Err() == nil {
 				switch {
-				case hasTemperature && rejectsTemperature(rejection):
+				case hasTemperature && (validationError || isProviderErrorResponse(rejection)) && rejectsTemperature(rejection):
 					delete(body, "temperature")
 					continue
-				case optionalReasoningField != "" && rejectsReasoningField(rejection, optionalReasoningField):
+				case validationError && optionalReasoningField != "" && rejectsOptionalReasoning(rejection, optionalReasoningField, checkHaiku):
+					learnChannel = checkHaiku
 					delete(body, optionalReasoningField)
 					optionalReasoningField = ""
 					continue
@@ -880,9 +908,19 @@ func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, 
 			}
 			resp.Body = io.NopCloser(bytes.NewReader(rejection))
 		}
-		retryTemperature, err := readResponse(resp, hasTemperature)
+		retryTemperature, err := readResponse(resp, hasTemperature, checkHaiku, learnChannel)
 		_ = resp.Body.Close()
+		var rejected haikuThinkingRejection
+		if checkHaiku && ctx.Err() == nil && errors.As(err, &rejected) {
+			delete(body, optionalReasoningField)
+			optionalReasoningField = ""
+			learnChannel = true
+			continue
+		}
 		if !hasTemperature || !retryTemperature || ctx.Err() != nil {
+			if learnChannel && err == nil && !retryTemperature && ctx.Err() == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				s.haikuChannels.remember(channel, time.Now())
+			}
 			return resp.StatusCode, err
 		}
 		delete(body, "temperature")
@@ -891,7 +929,7 @@ func (s *AIService) postChatCompletion(ctx context.Context, url, apiKey string, 
 
 func (s *AIService) doJSON(ctx context.Context, url, apiKey string, body map[string]any) ([]byte, int, error) {
 	var responseBody []byte
-	statusCode, err := s.postChatCompletion(ctx, url, apiKey, body, false, func(resp *http.Response, hasTemperature bool) (bool, error) {
+	statusCode, err := s.postChatCompletion(ctx, url, apiKey, body, false, func(resp *http.Response, hasTemperature, checkHaiku, validateRetry bool) (bool, error) {
 		data, err := io.ReadAll(resp.Body)
 		responseBody = nil
 		if err != nil {
@@ -901,7 +939,17 @@ func (s *AIService) doJSON(ctx context.Context, url, apiKey string, body map[str
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateString(string(data), 500))
 		}
-		return hasTemperature && isTemperatureErrorResponse(data), nil
+		if hasTemperature && isTemperatureErrorResponse(data) {
+			return true, nil
+		}
+		if checkHaiku && isProviderErrorResponse(data) && rejectsHaikuThinking(data) {
+			return false, haikuThinkingRejection{fmt.Errorf("AI服务错误: %s", truncateString(string(data), 500))}
+		}
+		if validateRetry {
+			_, parseErr := parseChatContent(data)
+			return false, parseErr
+		}
+		return false, nil
 	})
 	if statusCode == 0 {
 		return nil, 0, err
@@ -911,16 +959,16 @@ func (s *AIService) doJSON(ctx context.Context, url, apiKey string, body map[str
 
 func (s *AIService) doStream(ctx context.Context, url, apiKey string, body map[string]any, onContent func(string) error) (string, error) {
 	var content string
-	_, err := s.postChatCompletion(ctx, url, apiKey, body, true, func(resp *http.Response, hasTemperature bool) (bool, error) {
+	_, err := s.postChatCompletion(ctx, url, apiKey, body, true, func(resp *http.Response, hasTemperature, checkHaiku, _ bool) (bool, error) {
 		var err error
-		content, err = readChatStream(ctx, resp, hasTemperature, onContent)
+		content, err = readChatStream(ctx, resp, hasTemperature, checkHaiku, onContent)
 		var rejection temperatureRejection
 		return errors.As(err, &rejection), err
 	})
 	return content, err
 }
 
-func readChatStream(ctx context.Context, resp *http.Response, hasTemperature bool, onContent func(string) error) (string, error) {
+func readChatStream(ctx context.Context, resp *http.Response, hasTemperature, checkHaiku bool, onContent func(string) error) (string, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		responseBody, _ := io.ReadAll(resp.Body)
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateString(string(responseBody), 500))
@@ -934,6 +982,9 @@ func readChatStream(ctx context.Context, resp *http.Response, hasTemperature boo
 		if parseErr != nil {
 			if hasTemperature && isTemperatureErrorResponse(responseBody) {
 				return "", temperatureRejection{parseErr}
+			}
+			if checkHaiku && isProviderErrorResponse(responseBody) && rejectsHaikuThinking(responseBody) {
+				return "", haikuThinkingRejection{parseErr}
 			}
 			return "", parseErr
 		}
@@ -965,6 +1016,9 @@ func readChatStream(ctx context.Context, resp *http.Response, hasTemperature boo
 			if (explicitErrorEvent && rejectsTemperature(data)) || (!explicitErrorEvent && isTemperatureErrorResponse(data)) {
 				return temperatureRejection{err}
 			}
+		}
+		if checkHaiku && builder.Len() == 0 && (explicitErrorEvent || isProviderErrorResponse([]byte(payload))) && rejectsHaikuThinking([]byte(payload)) {
+			return haikuThinkingRejection{err}
 		}
 		return err
 	}

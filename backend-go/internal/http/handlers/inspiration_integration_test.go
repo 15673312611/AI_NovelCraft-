@@ -176,6 +176,19 @@ func TestInspirationInitialPromptUpgradePreservesAdminContentAndMetadata(t *test
 			t.Fatalf("%s: restart replaced customized prompt: %v", kind, err)
 		}
 	}
+	key := "inspiration.consolidate.v1"
+	previous, err := os.ReadFile(filepath.Join("internal", "service", "prompts", "legacy", "inspiration_consolidate_previous.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.Table("prompt_templates").Where("prompt_key = ?", key).Update("content", string(previous)).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.EnsureManagedPromptSeeds()
+	var row struct{ Content string }
+	if err := s.DB.Table("prompt_templates").Where("prompt_key = ?", key).Take(&row).Error; err != nil || row.Content != expectedContents[key] {
+		t.Fatalf("previous consolidation prompt did not upgrade: %v", err)
+	}
 }
 
 func TestInspirationConsolidationSkipsStaleLedgerEvidence(t *testing.T) {

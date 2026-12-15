@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "小说发布番茄助手",
+  "version": "1.3.3",
+  "description": "把小说创作系统的章节同步到番茄小说作家中心，支持人工确认、自动提交和浏览器运行时定时执行。",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://localhost/*",
+    "http://*/*writing-studio*",
+    "https://*/*writing-studio*",
+    "https://fanqienovel.com/*",
+    "https://writer.fanqienovel.com/*",
+    "https://author.fanqienovel.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://localhost/*",
+        "http://*/*writing-studio*",
+        "https://*/*writing-studio*"
+      ],
+      "js": ["app_bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://fanqienovel.com/*",
+        "https://writer.fanqienovel.com/*",
+        "https://author.fanqienovel.com/*"
+      ],
+      "js": ["fanqie_content.js"],
+      "css": ["fanqie_content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "小说发布番茄助手"
+  }
+}

@@ -487,7 +487,7 @@ func (h *CompatHandler) consolidateInspirations(ctx context.Context, userID, nov
 	validate := func(raw string) error {
 		rejectedOutput = raw
 		delta = service.InspirationDelta{}
-		if err := decodeInspirationJSON(raw, &delta); err != nil {
+		if err := decodeInspirationConsolidation(raw, &delta); err != nil {
 			return err
 		}
 		if delta.Actions == nil || delta.Resolutions == nil {
@@ -507,6 +507,11 @@ func (h *CompatHandler) consolidateInspirations(ctx context.Context, userID, nov
 			modelID = fallbackModel
 		}
 		result, err := h.services.AI.StreamMessagesWithValidation(ctx, userID, messages, modelID, nil, generationMaxTokens(nil), &temperature, "inspiration_consolidate", nil, check)
+		if result.ModelID != "" {
+			trace.SetModel(result.ModelID)
+		} else {
+			trace.SetModel(modelID)
+		}
 		return result.Content, err
 	}, func(attempt int, code, raw string, err error) {
 		lastFailureRecorded = true

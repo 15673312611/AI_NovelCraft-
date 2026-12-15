@@ -1838,7 +1838,7 @@ const checkSuperOutline = async () => {
 
       // 确保完全重置状态
       setIsGeneratingOutline(false);
-      setCurrentSuperOutline(null);
+      await checkSuperOutline();
       setLoading(false);
       setIsGenerating(false);
     } finally {
@@ -2182,6 +2182,7 @@ const regenerateSuperOutline = async () => {
       finalizeOutlineStream();
       console.error('[重新生成大纲失败]', error);
       setIsGeneratingOutline(false);
+      await checkSuperOutline();
       if (error?.name !== 'AbortError') {
         message.error(formatAIErrorMessage(error));
       }

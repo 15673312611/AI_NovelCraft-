@@ -55,10 +55,12 @@ const App: React.FC = () => {
   
   // 检查是否是写作页面(不显示导航栏和侧边栏)
   // 注意：/short-stories/create 不是写作页面，需要排除
+  // 拆书作品工作台 (/book-dissection/:bookId/*) 为沉浸式工作台；书架 (/book-dissection) 与模板库 (/book-dissection/templates) 保留外层导航
+  const isBookDissectionWorkspace = /^\/book-dissection\/(?!templates(?:\/|$))[^/]+(?:\/.*)?$/.test(location.pathname)
   const isWritingPage = location.pathname.includes('/writing') || 
     (location.pathname.includes('/short-stories/') && !location.pathname.includes('/short-stories/create')) ||
     (location.pathname.includes('/video-scripts/') && !location.pathname.includes('/video-scripts/create')) ||
-    /^\/book-dissection\/[^/]+(?:\/(?:documents|brainstorm))?$/.test(location.pathname)
+    isBookDissectionWorkspace
 
   // 大纲规划使用独立的沉浸式工作台，避免外层导航分散注意力。
   const isOutlineWorkspace = /^\/novels\/[^/]+\/volumes$/.test(location.pathname)
@@ -81,8 +83,8 @@ const App: React.FC = () => {
             <Route path="/novels/:novelId/writing-studio" element={<ProtectedRoute><WritingStudioPage /></ProtectedRoute>} />
             <Route path="/short-stories/:id" element={<ProtectedRoute><ShortStoryWorkflowPage /></ProtectedRoute>} />
             <Route path="/video-scripts/:id" element={<ProtectedRoute><VideoScriptWorkflowPage /></ProtectedRoute>} />
-            <Route path="/book-dissection/:sourceId/*" element={<ProtectedRoute><BookDissectionPage /></ProtectedRoute>} />
             <Route path="/novels/:novelId/volumes" element={<ProtectedRoute><VolumeManagementPage /></ProtectedRoute>} />
+            <Route path="/book-dissection/*" element={<ProtectedRoute><BookDissectionPage /></ProtectedRoute>} />
           </Routes>
         </Layout>
       ) : (
@@ -107,7 +109,10 @@ const App: React.FC = () => {
             <Route path="/cover-generator" element={<ProtectedRoute><CoverGeneratorPage /></ProtectedRoute>} />
             <Route path="/ai-generators/cover-generator" element={<ProtectedRoute><CoverGeneratorPage /></ProtectedRoute>} />
             <Route path="/ai-chat" element={<ProtectedRoute><AIChatPage /></ProtectedRoute>} />
-            <Route path="/book-dissection" element={<ProtectedRoute><BookDissectionPage /></ProtectedRoute>} />
+            <Route
+              path="/book-dissection/*"
+              element={<ProtectedRoute><BookDissectionPage /></ProtectedRoute>}
+            />
             {/* 短篇小说路由 */}
             <Route path="/short-stories" element={<ProtectedRoute><ShortStoryListPage /></ProtectedRoute>} />
             <Route path="/short-stories/create" element={<ProtectedRoute><ShortStoryCreatePage /></ProtectedRoute>} />

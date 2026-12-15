@@ -41,10 +41,22 @@ func validateAIOutput(ctx context.Context, content string, validate func(string)
 // Cancellation may arrive while waiting for the credit lock or saving output,
 // after validation has passed. Check inside the same settlement transaction so
 // both the charge and any saves roll back before returning cancellation.
-func aiOutputCommit(ctx context.Context, saves []func(*gorm.DB) error) func(*gorm.DB) error {
+type aiResultCommitKey struct{}
+
+// A background task can checkpoint its item and actual charge in the output transaction.
+func withAIResultCommit(ctx context.Context, commit func(*gorm.DB, AICallResult) error) context.Context {
+	return context.WithValue(ctx, aiResultCommitKey{}, commit)
+}
+
+func aiOutputCommit(ctx context.Context, result *AICallResult, saves []func(*gorm.DB) error) func(*gorm.DB) error {
 	return func(tx *gorm.DB) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if commit, ok := ctx.Value(aiResultCommitKey{}).(func(*gorm.DB, AICallResult) error); ok {
+			if err := commit(tx, *result); err != nil {
+				return err
+			}
 		}
 		for _, save := range saves {
 			if err := save(tx); err != nil {

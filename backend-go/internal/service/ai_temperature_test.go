@@ -13,7 +13,18 @@ import (
 
 func TestAITemperatureModelCompatibility(t *testing.T) {
 	requested, configured := 0.2, 0.7
-	for _, name := range []string{"claude-sonnet-5-5", "anthropic/claude-haiku-5-5", "other-model"} {
+	for _, name := range []string{"claude-haiku-5-5", "anthropic/claude-haiku-5-5", " Router/Anthropic/CLAUDE-HAIKU-5-5 "} {
+		model := AIModelConfig{ModelID: name, Temperature: &configured}
+		for _, stream := range []bool{true, false} {
+			for _, override := range []*float64{nil, &requested} {
+				body := chatCompletionBody(model, nil, nil, override, stream)
+				if _, sent := body["temperature"]; sent {
+					t.Errorf("unexpected temperature for %s (stream=%t): %v", name, stream, body["temperature"])
+				}
+			}
+		}
+	}
+	for _, name := range []string{"claude-sonnet-5-5", "anthropic/claude-haiku-5-50", "other-model"} {
 		body := map[string]any{"model": name}
 		model := AIModelConfig{ModelID: name, Temperature: &configured}
 		applyAITemperature(body, model, &requested)
@@ -34,6 +45,7 @@ func TestAITemperatureModelCompatibility(t *testing.T) {
 
 func TestChatCompletionTemperatureRetry(t *testing.T) {
 	const temperatureError = `{"error":{"message":"claude-sonnet-5-5 does not support non-default temperature"}}`
+	const upstreamError = `{"error":{"message":"claude-haiku-5-5 does not support non-default temperature（当前配置不支持此操作或参数，请根据英文提示调整请求。）"}}`
 	const reasoningError = `{"error":{"param":"reasoning_effort","message":"Unsupported parameter"}}`
 	const streamType = "text/event-stream"
 	const streamChunk = "data: {\"choices\":[{\"delta\":{\"content\":\"story\"}}]}\n\n"
@@ -52,6 +64,9 @@ func TestChatCompletionTemperatureRetry(t *testing.T) {
 	}{
 		{name: "supports temperature", wantText: "story"},
 		{name: "Claude validation", rejections: []reply{{400, temperatureError, ""}}, removed: []string{"temperature"}, wantText: "story"},
+		{name: "upstream Haiku rejection behind alias", rejections: []reply{{400, upstreamError, ""}}, removed: []string{"temperature"}, wantText: "story"},
+		{name: "gateway wraps temperature rejection", stream: true, rejections: []reply{{502, upstreamError, ""}}, removed: []string{"temperature"}, wantText: "story"},
+		{name: "unrelated gateway failure", rejections: []reply{{502, `{"error":{"message":"upstream timeout"}}`, ""}}, wantError: true},
 		{name: "structured 422", stream: true, rejections: []reply{{422, `{"detail":[{"loc":["body","temperature"],"msg":"Extra inputs are not permitted"}]}`, ""}}, removed: []string{"temperature"}, wantText: "story"},
 		{name: "JSON error with HTTP 200", rejections: []reply{{200, `{"error":"Unsupported parameter: \"temperature\""}`, "application/json"}}, removed: []string{"temperature"}, wantText: "story"},
 		{name: "SSE error before output", stream: true, rejections: []reply{{200, "event: error\ndata: " + temperatureError + "\n\n", streamType}}, removed: []string{"temperature"}, wantText: "story"},

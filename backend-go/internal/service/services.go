@@ -23,8 +23,9 @@ type Services struct {
 	Import    *ImportService
 	AI        *AIService
 	External  *ExternalAuthService
-	Image     *ImageService
-	Invite    *InviteService
+	Image          *ImageService
+	Invite         *InviteService
+	BookDissection *BookDissectionService
 }
 
 func NewServices(db *gorm.DB, cfg *config.Config) *Services {
@@ -35,24 +36,26 @@ func NewServices(db *gorm.DB, cfg *config.Config) *Services {
 
 	auth := NewAuthService(db, schema, cfg)
 	ai := NewAIService(db, schema)
+	reference := NewReferenceService(db, schema)
 
 	return &Services{
-		DB:        db,
-		Config:    cfg,
-		Schema:    schema,
-		History:   history,
-		Auth:      auth,
-		Novel:     NewNovelService(db, schema),
-		Chapter:   chapter,
-		Folder:    NewFolderService(db, schema),
-		Document:  NewDocumentService(db, schema, history),
-		Outline:   NewOutlineService(db, schema),
-		Volume:    NewVolumeService(db, schema),
-		Reference: NewReferenceService(db, schema),
-		Import:    NewImportService(db, schema, chapter),
-		AI:        ai,
-		External:  NewExternalAuthService(db, schema, auth),
-		Image:     NewImageService(db, schema, ai),
-		Invite:    NewInviteService(db, schema),
+		DB:             db,
+		Config:         cfg,
+		Schema:         schema,
+		History:        history,
+		Auth:           auth,
+		Novel:          NewNovelService(db, schema),
+		Chapter:        chapter,
+		Folder:         NewFolderService(db, schema),
+		Document:       NewDocumentService(db, schema, history),
+		Outline:        NewOutlineService(db, schema),
+		Volume:         NewVolumeService(db, schema),
+		Reference:      reference,
+		Import:         NewImportService(db, schema, chapter),
+		AI:             ai,
+		External:       NewExternalAuthService(db, schema, auth),
+		Image:          NewImageService(db, schema, ai),
+		Invite:         NewInviteService(db, schema),
+		BookDissection: NewBookDissectionService(db, schema, ai, reference),
 	}
 }

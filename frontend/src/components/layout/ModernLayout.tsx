@@ -214,7 +214,7 @@ const ModernLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) =>
     if (path.startsWith('/short-stories')) return '短篇工厂'
     if (path.startsWith('/video-scripts')) return '剧本工厂'
     if (path.startsWith('/ai-')) return 'AI 助手'
-    if (path.startsWith('/book-dissection')) return '拆书工具'
+    if (path === '/book-dissection' || path.startsWith('/book-dissection/')) return '拆书工具'
     if (path.startsWith('/profile')) return '个人中心'
     if (path.startsWith('/settings')) return '设置'
     return '工作台'

@@ -134,3 +134,6 @@ docker-compose.yml
 !application-example.yml
 !**/application-example.yml
 !docker-compose-example.yml
+
+/scripts/deploy.local.json
+/scripts/deploy.local.lock

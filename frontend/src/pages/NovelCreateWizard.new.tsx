@@ -61,6 +61,7 @@ interface CreateWizardLocationState {
   plannedVolumeCount?: number
   wordsPerChapter?: number
   fromDissectionTitle?: string
+  attachedTemplateIds?: number[]
 }
 
 const FILE_ACCEPT = '.txt,.md,.markdown,.json,.html,.htm,.doc,.docx,.docm,.pdf,.rtf'
@@ -81,9 +82,6 @@ const NovelCreateWizard: React.FC = () => {
   const locationState = (location.state as CreateWizardLocationState | null) ?? null
   const dispatch = useDispatch<AppDispatch>()
   const [mode, setMode] = useState<CreateMode>('original')
-  const [fromDissectionTitle, setFromDissectionTitle] = useState<string | null>(
-    locationState?.fromDissectionTitle ?? null,
-  )
   const [loading, setLoading] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [generatingField, setGeneratingField] = useState<NovelCreationGenerateField | null>(null)
@@ -108,9 +106,6 @@ const NovelCreateWizard: React.FC = () => {
     if (Object.keys(patch).length > 0) {
       setMode('original')
       form.setFieldsValue(patch)
-    }
-    if (locationState.fromDissectionTitle) {
-      setFromDissectionTitle(locationState.fromDissectionTitle)
     }
   }, [form, locationState])
 
@@ -144,6 +139,11 @@ const NovelCreateWizard: React.FC = () => {
       plannedVolumeCount: values.plannedVolumeCount,
       totalWordTarget: values.targetTotalChapters * values.wordsPerChapter,
     })).unwrap()
+
+    if (locationState?.attachedTemplateIds && locationState.attachedTemplateIds.length > 0 && result?.id) {
+      const { bdApi } = await import('@/features/book-dissection/api')
+      await bdApi.attachTemplatesToNovel(Number(result.id), locationState.attachedTemplateIds).catch(() => {})
+    }
 
     message.success('创作空间已初始化')
 
@@ -468,18 +468,6 @@ const NovelCreateWizard: React.FC = () => {
               导入小说
             </button>
           </div>
-
-          {fromDissectionTitle && mode === 'original' ? (
-            <Alert
-              type="info"
-              showIcon
-              closable
-              onClose={() => setFromDissectionTitle(null)}
-              style={{ marginBottom: 20 }}
-              message={`已从拆书《${fromDissectionTitle}》载入对标书名与脑洞构思`}
-              description="你可以继续自由修改书名、核心构思或创作计划，确认后点击下方「开始创作」即可自动生成大纲与分卷。"
-            />
-          ) : null}
 
           <Form
             form={form}

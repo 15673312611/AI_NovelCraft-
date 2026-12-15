@@ -962,6 +962,8 @@ func storyHighlightsContext(db *gorm.DB, novelID int64) string {
 }
 
 // fullOutlineContext is the active planning source for new writing flows.
+// 项目里的全书大纲主要描述世界观、核心卖点和故事框架，并非后续各章的具体剧情表。
+// plot_structure 是存储字段名；具体情节看卷蓝图和章纲，已发生的事实以正文为准。
 // Foundation assets are retained only so existing novels can still be opened.
 func fullOutlineContext(db *gorm.DB, novelID int64) string {
 	if db == nil || novelID <= 0 {

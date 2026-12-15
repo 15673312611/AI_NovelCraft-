@@ -3385,6 +3385,7 @@ const WritingStudioPage: React.FC = () => {
         )
 
         const generatedCount = Math.max(0, Number(result.count ?? 0))
+        if (generatedCount > 0 && result.inspirationWarning) message.warning(result.inspirationWarning, 6)
         if (generatedCount === 0) emptyResultMessage = result.message || '本次未生成章纲，请重试或检查当前卷规划'
         if (generatedCount > 0) {
           segments.push({
@@ -3703,11 +3704,6 @@ const WritingStudioPage: React.FC = () => {
       modal.confirm({ title: '蓝图尚未完整生成', content: '请确认当前内容已经满足开卷需要，再保存并开启下一卷。', okText: '使用当前蓝图', cancelText: '继续检查', onOk: () => handleSaveNextVolumeBlueprint(true) })
       return
     }
-    if (!checkAIConfig()) {
-      message.error(AI_CONFIG_ERROR_MESSAGE)
-      return
-    }
-
     setIsSavingNextVolumeBlueprint(true)
     setNextVolumeGenerationStatus('正在保存蓝图并开启下一卷...')
     let blueprintSaved = false
@@ -3753,6 +3749,9 @@ const WritingStudioPage: React.FC = () => {
       setNextVolumeIdea('')
       await activateVolumeAndPrepareChapter(nextVolume, true)
       message.success('当前卷已结束，下一卷已开启')
+      if (savedVolume?.character_state_warning || savedVolume?.character_profile_warning) {
+        message.warning('部分角色资料尚未同步，可以在本卷角色档案中补充。')
+      }
     } catch (error: any) {
       console.error('保存下一卷蓝图失败:', error)
       if (blueprintSaved) {
@@ -3787,6 +3786,7 @@ const WritingStudioPage: React.FC = () => {
       const actualStart = result.batchStartInVolume ?? fromChapter
       const actualEnd = result.batchEndInVolume ?? toChapter
       message.success(`已重新生成卷内第 ${actualStart} - ${actualEnd} 章细纲，共 ${result.count} 个`)
+      if (result.inspirationWarning) message.warning(result.inspirationWarning, 6)
       setRegenModalVisible(false)
       try {
         const list = await getChapterOutlinesByVolume(volumeId, true)

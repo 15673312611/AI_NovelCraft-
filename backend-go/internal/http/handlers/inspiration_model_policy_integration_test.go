@@ -20,7 +20,10 @@ import (
 // Only the saved novel preference can override the admin primary.
 func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 	for _, operation := range []string{"read", "consolidate"} {
-		for _, mode := range []string{"success", "invalid_output", "always_invalid", "semantic_invalid", "malformed_json", "provider_failure", "missing_base", "private_primary", "private_fallback", "private_invalid_output", "author_model", "author_unavailable"} {
+		for _, mode := range []string{"success", "invalid_output", "always_invalid", "semantic_invalid", "malformed_json", "provider_failure", "missing_base", "private_primary", "private_fallback", "private_invalid_output", "author_model", "author_unavailable", "wrapped_output", "outline_invalid"} {
+			if operation == "read" && (mode == "wrapped_output" || mode == "outline_invalid") {
+				continue
+			}
 			t.Run(operation+"/"+mode, func(t *testing.T) {
 				s := inspirationTestServices(t)
 				mockImportedMemoryAI(t, s, func(string) (string, int) {
@@ -101,6 +104,12 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 					if mode == "always_invalid" {
 						raw = `{"unexpected":"invalid schema"}`
 					}
+					if mode == "wrapped_output" {
+						raw = "```json\n" + raw + "\n```\n整合完成。"
+					}
+					if mode == "outline_invalid" {
+						raw += `{"id":3,"status":"USED"}`
+					}
 					if mode == "malformed_json" && attempt == 1 {
 						raw = `{title:"invalid JSON"}`
 					}
@@ -110,7 +119,7 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 							raw = `{"actions":[{"candidateId":999,"action":"keep"}],"resolutions":[]}`
 						}
 					}
-					if mode == "success" || mode == "private_primary" || mode == "private_fallback" || authorOverride || attempt == 2 {
+					if mode == "success" || mode == "wrapped_output" || mode == "private_primary" || mode == "private_fallback" || authorOverride || attempt == 2 {
 						for _, msg := range request.Messages {
 							successfulInput += msg.Content
 						}
@@ -170,6 +179,20 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 				c.Request.Header.Set("Content-Type", "application/json")
 				if operation == "read" {
 					h.ReadInspirationChapter(c)
+				} else if mode == "outline_invalid" {
+					prose := "他收起了信。"
+					attempt, err := s.ClaimStoryMemoryIfNeeded(1, 1, prose)
+					if err != nil {
+						t.Fatal(err)
+					}
+					archive := `{"protagonist":{"name":"林川"},"chapterSummary":"他藏起信件。"}`
+					if err := s.CommitStoryMemory(1, 1, prose, archive, archive, "他藏起信件。", 0, attempt); err != nil {
+						t.Fatal(err)
+					}
+					snapshot, err := (&VolumeHandler{services: s}).prepareOutlineInspirations(c, 1, 2, nil)
+					if err != nil || snapshot == nil || len(snapshot.Entries) != 0 {
+						t.Fatalf("outline preparation should read the current pool without consolidating: %+v %v", snapshot, err)
+					}
 				} else {
 					h.ConsolidateInspirationPool(c)
 				}
@@ -187,7 +210,7 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 				if mode == "author_model" {
 					wantModels = []string{"author-extraction"}
 				}
-				if mode == "missing_base" {
+				if mode == "missing_base" || mode == "outline_invalid" {
 					wantModels = nil
 				} else if mode == "invalid_output" || mode == "private_invalid_output" || mode == "always_invalid" || mode == "semantic_invalid" || mode == "malformed_json" {
 					wantModels = append(wantModels, wantModels[0])
@@ -212,7 +235,7 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 				}
 				wantCost := 0.0
 				wantTransactions := int64(0)
-				if wantStatus == http.StatusOK {
+				if wantStatus == http.StatusOK && mode != "outline_invalid" {
 					units := func(text string) int { return len([]rune(strings.Join(strings.Fields(text), ""))) }
 					wantCost = s.AI.CalculateCost(service.AIModelConfig{CostMultiplier: 1}, units(successfulInput), units(successfulOutput))
 					wantTransactions = 1
@@ -234,6 +257,9 @@ func TestInspirationPostProcessingModelRoutes(t *testing.T) {
 					}
 				} else if state.Consolidating != "" {
 					t.Fatal("consolidation lock was not released")
+				}
+				if mode == "outline_invalid" && (len(service.PendingInspirations(state, 2, 45)) != 1 || state.LastConsolidationHash != "" || state.LastConsolidationError != "") {
+					t.Fatal("preparing outlines changed or attempted to consolidate pending inspirations")
 				}
 				var prose string
 				if err := s.DB.Table("chapters").Where("id = 1").Select("content").Scan(&prose).Error; err != nil || prose != "他收起了信。" {

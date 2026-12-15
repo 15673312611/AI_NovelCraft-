@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
+	"novel-backend-go/internal/lifecycle"
 	"strconv"
 	"strings"
 	"time"
@@ -136,9 +137,9 @@ func (h *CompatHandler) AgentRunStart(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	go func() {
+	lifecycle.Start(func() {
 		_ = h.completeAgentRun(context.Background(), id, userID)
-	}()
+	})
 	h.AgentRunGet(c)
 }
 

@@ -22,15 +22,9 @@ func (h *VolumeHandler) prepareOutlineInspirations(c *gin.Context, novelID int64
 	if err := compat.syncStoryMemoryBefore(c.Request.Context(), middleware.CurrentUserID(c), novelID, start, requestedModelDeep(payload), nil); err != nil {
 		return nil, fmt.Errorf("章纲生成已暂停，前文章本必须先同步成功：%w", err)
 	}
-	if err := compat.consolidateInspirations(c.Request.Context(), middleware.CurrentUserID(c), novelID, start); err != nil {
-		return nil, fmt.Errorf("章纲生成前灵感整合失败：%w", err)
-	}
 	state, err := h.services.InspirationState(novelID)
 	if err != nil {
 		return nil, err
-	}
-	if len(service.PendingInspirations(state, start, 1)) > 0 {
-		return nil, fmt.Errorf("历史灵感候选较多，本次已整合45条；请在灵感池继续整合后生成章纲")
 	}
 	memory, err := service.StoryMemoryRevision(h.services.DB, novelID, start)
 	if err != nil {

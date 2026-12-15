@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"novel-backend-go/internal/lifecycle"
 	"time"
 
 	"gorm.io/gorm"
@@ -80,13 +81,15 @@ func (s *Services) StartStorageCleanup(ctx context.Context) {
 	if s.Config == nil || !s.Config.Storage.CleanupEnabled {
 		return
 	}
-	go func() {
+	lifecycle.Start(func() {
 		// Start after HTTP startup; avoid competing with schema initialization.
 		timer := time.NewTimer(time.Minute)
 		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-lifecycle.Draining():
 				return
 			case <-timer.C:
 				runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -98,7 +101,7 @@ func (s *Services) StartStorageCleanup(ctx context.Context) {
 				timer.Reset(6 * time.Hour)
 			}
 		}
-	}()
+	})
 }
 
 // Each batch commits separately. The advisory lock stays on a dedicated

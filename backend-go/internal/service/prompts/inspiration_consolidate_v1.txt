@@ -45,8 +45,8 @@ evidence 必须逐字引用 recentChapters.evidence 提供的某一连续原文�
 每个输入候选必须恰好一个 action，不能遗漏、重复处理，也不能把 related 旧条目误当成新候选。candidateId 和 targetId 都用真实数字编号。每个 reason 一至三百字，指出同一疑问、独立后果或淘汰缺陷。不要在理由中偷偷写新剧情，程序不会把这种夹带内容当作灵感正文保存。
 
 输出对象必须同时包含 actions 和 resolutions 两个数组。没有对应动作时用 []，不用 null，不省略。只允许约定字段，不输出规范化签名、评分、修改后文本、推理报告或整份池子。以下编号只作结构示意，实际使用输入中的编号：
-{"actions":[{"candidateId":21,"action":"keep","reason":"该条关注公开还债的责任后果，与旧条目的债权人身份问题不同"},{"candidateId":22,"action":"merge","targetId":7,"reason":"仍在追问同一笔费用由谁承担，新增一次复现"},{"candidateId":23,"action":"discard","reason":"仅说将有大阴谋，未给出与引句相连的具体问题或行动"}],"resolutions":[]}
+{"actions":[{"candidateId":21,"action":"keep","reason":"该条关注公开还债的责任后果，与旧条目的债权人身份问题不同"},{"candidateId":22,"action":"merge","targetId":7,"reason":"仍在追问同一笔费用由谁承担，新增一次复现"},{"candidateId":23,"action":"discard","reason":"仅说将有大阴谋，未给出与引句相连的具体问题或行动"}],"resolutions":[{"id":3,"status":"USED","chapterNumber":20,"evidence":"他当众交还了钥匙。","reason":"正文明确交代钥匙的去向"}]}
 
-兑现记录的结构为：{"id":3,"status":"USED","chapterNumber":20,"evidence":"<所提供的真实连续原文>","reason":"<这段原文如何回答该条核心疑问>"}。status 只能为 USED 或 ABANDONED。不要照抄占位内容。
+兑现记录中的编号、章号和引句必须来自实际输入。status 只能为 USED 或 ABANDONED。没有兑现记录时 resolutions 使用空数组。全部记录写在同一个顶层对象的两个数组内。
 
-提交前核对：所有候选恰好处理一次；保护候选全部 keep；合并对象真实且无环；同人不同问题没有被抹平；没有根据宏观想象淘汰异想；关闭动作有准确引句而非未来计划。最终只输出合法 JSON。
+提交前核对：所有候选恰好处理一次；保护候选全部 keep；合并对象真实且无环；同人不同问题没有被抹平；没有根据宏观想象淘汰异想；关闭动作有准确引句而非未来计划。回复只包含一个完整 JSON 对象，从左花括号开始，到对应的最外层右花括号结束；结束后不再输出任何内容。

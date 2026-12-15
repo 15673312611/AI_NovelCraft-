@@ -131,6 +131,7 @@ export const generateVolumeChapterOutlines = async (
   novelId: number
   count: number
   message?: string
+  inspirationWarning?: string
 }> => {
   const body: any = {}
   if (typeof count === 'number' && Number.isFinite(count)) {
@@ -155,6 +156,7 @@ export const generateVolumeChapterOutlines = async (
       novelId: Number(nid ?? 0),
       count: Number(c ?? 0),
       message: typeof res.message === 'string' ? res.message : undefined,
+      inspirationWarning: typeof res.inspirationWarning === 'string' ? res.inspirationWarning : undefined,
     }
   }
 
@@ -181,6 +183,7 @@ export const regenerateVolumeChapterOutlines = async (
   count: number
   batchStartInVolume?: number
   batchEndInVolume?: number
+  inspirationWarning?: string
 }> => {
   const body: any = {
     startInVolume,
@@ -204,6 +207,7 @@ export const regenerateVolumeChapterOutlines = async (
       count: Number(res.count ?? 0),
       batchStartInVolume: res.batchStartInVolume != null ? Number(res.batchStartInVolume) : undefined,
       batchEndInVolume: res.batchEndInVolume != null ? Number(res.batchEndInVolume) : undefined,
+      inspirationWarning: typeof res.inspirationWarning === 'string' ? res.inspirationWarning : undefined,
     }
   }
 

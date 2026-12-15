@@ -8,8 +8,15 @@ const compiled = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../
 }).outputText
 let volumes = []
 let calls = 0
+let importedStatus = null
 const entryModule = { exports: {} }
 new Function('require', 'module', 'exports', compiled)(name => {
+  if (name === './novelImportService') {
+    return { getImportedNovelStatus: async id => {
+      assert.equal(id, 221)
+      return importedStatus
+    } }
+  }
   assert.equal(name, './novelVolumeService')
   return { default: { getVolumesByNovelId: async id => {
     assert.equal(id, '221')
@@ -24,6 +31,8 @@ async function main() {
   for (const creationStage of [undefined, '', 'OUTLINE_PENDING', 'OUTLINE_CONFIRMED', 'WRITING_IN_PROGRESS']) {
     assert.equal(await getNovelWritingEntry({ id: 221, creationStage, wordCount: 12000 }), '/novels/221/writing-studio')
   }
+  importedStatus = { setupNeeded: true }
+  assert.equal(await getNovelWritingEntry({ id: 221, wordCount: 12000 }), '/novels/221/volumes')
   assert.equal(calls, 0)
   for (const creationStage of [undefined, '', 'OUTLINE_PENDING', 'OUTLINE_CONFIRMED']) {
     assert.equal(await getNovelWritingEntry({ id: 221, creationStage, wordCount: 0 }), '/novels/221/volumes')

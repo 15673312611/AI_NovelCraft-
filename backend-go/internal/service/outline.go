@@ -78,6 +78,9 @@ func (s *OutlineService) UpdateByNovelID(novelID int64, payload map[string]any) 
 	// 新表是唯一写入源；novels.outline 仅作为旧数据的兼容兜底，避免继续
 	// 为每次编辑保存一份完整的重复长文本。
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := LockStoryNovel(tx, novelID); err != nil {
+			return err
+		}
 		var existingID int64
 		if err := tx.Raw(`
 			SELECT id

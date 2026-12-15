@@ -365,6 +365,8 @@ func (h *CompatHandler) rawStoryWritingMessages(novelID int64, chapterNumber int
 	currentVolume := h.agenticCurrentVolumeRow(novelID, chapterNumber)
 	addAIMessage("system", h.agenticSystemPromptEnvelope(h.agenticSystemPrompt(pickCompatInt64(payload["promptTemplateId"], 0))))
 	h.appendAgenticInjectedMessages(&messages, "after_system_prompt", novel, currentVolume, currentOutline, payload, chapterNumber)
+	// 保留全书大纲，让正文遵循世界观、卖点和整体框架。不要把它当作后续剧情表而移除，
+	// 也不要把框架中的规划当成本章必须发生的事件；本章具体任务看当前章纲。
 	if outline := fullOutlineContext(h.services.DB, novelID); outline != "" {
 		addAIMessage("system", "【全书大纲】\n"+outline)
 	}
@@ -1409,6 +1411,12 @@ func (h *CompatHandler) outlineGenerateStream(c *gin.Context, payload map[string
 		c.Writer.Flush()
 		return
 	}
+	source, err := h.readOutlineGenerationSource(h.services.DB, novelID, false)
+	if err != nil {
+		writeSSERaw(c, "error", "读取全书大纲失败："+err.Error())
+		c.Writer.Flush()
+		return
+	}
 	previousOutline := ""
 	if isRefineRegeneration(payload) {
 		if strings.TrimSpace(firstPayloadText(payload, "regenerationRequirement", "regeneration_requirement", "userRequirement", "requirement")) == "" {
@@ -1416,7 +1424,7 @@ func (h *CompatHandler) outlineGenerateStream(c *gin.Context, payload map[string
 			c.Writer.Flush()
 			return
 		}
-		previousOutline = fullOutlineContext(h.services.DB, novelID)
+		previousOutline = firstNonBlankString(strings.TrimSpace(source.PlotStructure), strings.TrimSpace(source.NovelOutline))
 		if previousOutline == "" {
 			writeSSERaw(c, "error", "没有可供调整的当前大纲")
 			c.Writer.Flush()
@@ -1426,40 +1434,28 @@ func (h *CompatHandler) outlineGenerateStream(c *gin.Context, payload map[string
 	// This internal value always overwrites any client-provided field. The
 	// previous version is loaded by the backend and is never uploaded by UI.
 	payload["_previousOutlineContext"] = previousOutline
-	// Capture the pre-existing outline so a failed/cancelled stream can
-	// restore it; initOutlineRecord clears it before generation starts.
-	outlineBackup := h.snapshotOutlineForRestore(novelID)
-	outline, err := h.initOutlineRecord(novelID, payload, middleware.CurrentUserID(c))
-	if err != nil {
-		writeSSERaw(c, "error", err.Error())
-		c.Writer.Flush()
-		return
-	}
-	outlineID := pickCompatInt64(outline["id"], 0)
-	writeSSERaw(c, "meta", fmt.Sprintf(`{"outlineId":%d}`, outlineID))
-	c.Writer.Flush()
-
 	prompt := h.buildOutlineGenerationPrompt(novelID, payload)
-	var accumulated strings.Builder
-	_, err = h.services.AI.StreamWithConfig(c.Request.Context(), middleware.CurrentUserID(c), prompt, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "outline_generation_stream", func(chunk string) error {
-		accumulated.WriteString(chunk)
+	var content string
+	var outlineID int64
+	_, err = h.services.AI.StreamMessagesWithValidation(c.Request.Context(), middleware.CurrentUserID(c), []service.AIMessage{{Role: "user", Content: prompt}}, requestedModelDeep(payload), aiRequestConfig(payload), generationMaxTokens(payload), optionalFloat(payload["temperature"]), "outline_generation_stream", func(chunk string) error {
 		writeSSERaw(c, "chunk", chunk)
 		c.Writer.Flush()
-		if accumulated.Len() >= 600 && accumulated.Len()%600 < len(chunk)+8 {
-			h.persistOutlineStreamSnapshot(novelID, outlineID, accumulated.String())
-		}
 		return nil
+	}, func(raw string) error {
+		content = raw
+		return nil
+	}, func(tx *gorm.DB) error {
+		var err error
+		outlineID, err = h.saveGeneratedOutline(tx, novelID, middleware.CurrentUserID(c), source, payload, content)
+		return err
 	})
 	if err != nil {
-		// The stream failed or the client disconnected: restore the previous
-		// outline instead of leaving a truncated/partial snapshot behind.
-		h.restoreOutlineSnapshot(novelID, outlineBackup)
 		writeSSERaw(c, "error", err.Error())
 		c.Writer.Flush()
 		return
 	}
-	h.persistOutlineStreamSnapshot(novelID, outlineID, accumulated.String())
-	_ = h.services.DB.Table("novel_outlines").Where("id = ?", outlineID).Updates(map[string]any{"status": "DRAFT", "updated_at": time.Now()}).Error
+	writeSSERaw(c, "meta", fmt.Sprintf("{\"outlineId\":%d}", outlineID))
+	c.Writer.Flush()
 	writeSSERaw(c, "done", "completed")
 	c.Writer.Flush()
 }

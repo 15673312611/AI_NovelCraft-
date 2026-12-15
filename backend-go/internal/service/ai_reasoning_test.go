@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChatCompletionReasoningOptions(t *testing.T) {
@@ -20,6 +21,7 @@ func TestChatCompletionReasoningOptions(t *testing.T) {
 		{name: "Gemini base model", model: "gemini-3.7-flash", budget: 1000, maxTokens: 25000},
 		{name: "future Gemini", model: "gemini-7-pro-preview", budget: 1000, maxTokens: 25000},
 		{name: "Gemini in qualified model ID", model: "router/Gemini/image-preview", budget: 1000, maxTokens: 25000},
+		{name: "other Haiku", model: "anthropic/claude-haiku-5-50", effort: "low", maxTokens: 25000},
 		{name: "Claude minimum", model: "claude-sonnet-4-6", budget: 1024, maxTokens: 25000},
 		{name: "Claude small reply", model: "claude-sonnet-4-6", effort: "low", maxTokens: 800},
 		{name: "future Claude", model: "anthropic/claude-sonnet-6-0", effort: "low", maxTokens: 25000},
@@ -36,6 +38,87 @@ func TestChatCompletionReasoningOptions(t *testing.T) {
 			effort, _ := body["reasoning_effort"].(string)
 			if budget["max_tokens"] != tt.budget || effort != tt.effort || body["max_tokens"] != tt.maxTokens || body["stream"] != true {
 				t.Fatalf("unexpected request body: %#v", body)
+			}
+		})
+	}
+}
+
+func TestHaiku55ChannelCompatibility(t *testing.T) {
+	const rejection = `{"error":{"message":"claude-haiku-5-5 requires adaptive thinking; omit thinking or use ***.type=adaptive and output_config.effort"}}`
+	const success = `{"choices":[{"message":{"content":"story"}}]}`
+	for _, mode := range []string{"400", "json", "stream", "partial", "failed retry", "unrelated"} {
+		t.Run(mode, func(t *testing.T) {
+			requests := make(chan bool, 12)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				requests <- body["reasoning_effort"] == "low"
+				if len(requests) == 1 {
+					switch mode {
+					case "400", "failed retry":
+						writer.WriteHeader(400)
+					case "unrelated":
+						writer.WriteHeader(400)
+						fmt.Fprint(writer, `{"error":{"message":"invalid messages"}}`)
+						return
+					case "stream", "partial":
+						writer.Header().Set("Content-Type", "text/event-stream")
+						if mode == "partial" {
+							fmt.Fprint(writer, "data: {\"choices\":[{\"delta\":{\"content\":\"story\"}}]}\n\n")
+						}
+						fmt.Fprintf(writer, "event: error\ndata: %s\n\n", rejection)
+						return
+					}
+					fmt.Fprint(writer, rejection)
+					return
+				}
+				if len(requests) == 2 && mode == "failed retry" {
+					writer.WriteHeader(503)
+					return
+				}
+				fmt.Fprint(writer, success)
+			}))
+			defer server.Close()
+			service := &AIService{client: server.Client()}
+			model := AIModelConfig{ModelID: "anthropic/Claude-Haiku-5-5"}
+			stream := mode == "stream" || mode == "partial"
+			body := chatCompletionBody(model, nil, nil, nil, stream)
+			var err error
+			if stream {
+				_, err = service.doStream(context.Background(), server.URL, "first", body, nil)
+			} else {
+				_, _, err = service.doJSON(context.Background(), server.URL, "first", body)
+			}
+			learned := mode == "400" || mode == "json" || mode == "stream"
+			if (err == nil) != learned || body["reasoning_effort"] != "low" {
+				t.Fatalf("unexpected first result: %v, body %v", err, body)
+			}
+			want := []bool{true}
+			if learned || mode == "failed retry" {
+				want = append(want, false)
+			}
+			for _, route := range []struct{ path, key, model string }{
+				{"", "first", model.ModelID}, {"", "second", model.ModelID}, {"/other", "first", model.ModelID}, {"", "first", "claude-sonnet-5-5"},
+			} {
+				next := chatCompletionBody(AIModelConfig{ModelID: route.model}, nil, nil, nil, false)
+				if _, _, err := service.doJSON(context.Background(), server.URL+route.path, route.key, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want = append(want, !learned, true, true, true)
+			if len(requests) != len(want) {
+				t.Fatalf("got %d requests, want %d", len(requests), len(want))
+			}
+			for index, expected := range want {
+				if got := <-requests; got != expected {
+					t.Fatalf("request %d: effort=%t, want %t", index, got, expected)
+				}
+			}
+			key, _ := haikuChannel(model.ModelID, server.URL, "first")
+			if service.haikuChannels.disabled(key, time.Now().Add(time.Hour)) {
+				t.Fatal("channel did not expire")
 			}
 		})
 	}

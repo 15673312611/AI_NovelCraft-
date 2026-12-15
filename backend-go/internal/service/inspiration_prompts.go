@@ -24,6 +24,9 @@ var initialInspirationReaderPrompt string
 //go:embed prompts/legacy/inspiration_consolidate_initial.md
 var initialInspirationConsolidatePrompt string
 
+//go:embed prompts/legacy/inspiration_consolidate_previous.md
+var previousInspirationConsolidatePrompt string
+
 //go:embed prompts/legacy/inspiration_outline_initial.md
 var initialInspirationOutlinePrompt string
 
@@ -52,7 +55,9 @@ func (s *Services) upgradeInitialInspirationPrompt(seed managedPromptSeed) error
 		return err
 	}
 	for _, row := range rows {
-		if normalizeInspirationSeedContent(row.Content) != normalizeInspirationSeedContent(initial) {
+		content := normalizeInspirationSeedContent(row.Content)
+		previousConsolidation := seed.Key == "inspiration.consolidate.v1" && content == normalizeInspirationSeedContent(previousInspirationConsolidatePrompt)
+		if content != normalizeInspirationSeedContent(initial) && !previousConsolidation {
 			continue
 		}
 		// Binary comparison is intentional: MySQL's text collation must not

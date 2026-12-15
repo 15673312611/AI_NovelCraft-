@@ -217,7 +217,7 @@ const LoginPage: React.FC<{ initialMode?: Mode }> = ({ initialMode = 'login' }) 
             <div className="doc"><div className="doc-head"><div className="dots"><span /><span /><span /></div><div className="doc-title">第一章 · 雁门关外</div><div className="live"><i />AI 续写中</div></div>
               <div className="typed"><span>{typed}</span><span className="caret" /></div><div className="skeleton"><span /><span /></div>
             </div>
-            <div className="chips"><span>AI 续写</span><span>大纲生成</span><span>角色设定</span><span>拆书分析</span></div>
+            <div className="chips"><span>AI 续写</span><span>大纲生成</span><span>角色设定</span></div>
           </aside>
           <section className="panel">
             <button className="close" aria-label="关闭登录弹窗" onClick={() => setOpen(false)} disabled={busy || showCaptcha}><Icon name="close" /></button>

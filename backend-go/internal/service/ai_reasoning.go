@@ -1,9 +1,12 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -35,6 +38,59 @@ func applyAIReasoning(body map[string]any, modelID string) {
 		return
 	}
 	body["reasoning_effort"] = "low"
+}
+
+type haikuChannelCache struct {
+	mu    sync.Mutex
+	until map[[32]byte]time.Time
+}
+
+func isHaiku55(modelID string) bool {
+	name := strings.TrimSpace(modelID)
+	return strings.EqualFold(name[strings.LastIndex(name, "/")+1:], "claude-haiku-5-5")
+}
+
+func haikuChannel(modelID, url, apiKey string) ([32]byte, bool) {
+	if !isHaiku55(modelID) {
+		return [32]byte{}, false
+	}
+	name := strings.ToLower(strings.TrimSpace(modelID))
+	return sha256.Sum256([]byte(url + "\x00" + apiKey + "\x00" + name)), true
+}
+
+func (cache *haikuChannelCache) disabled(key [32]byte, now time.Time) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return now.Before(cache.until[key])
+}
+
+func (cache *haikuChannelCache) remember(key [32]byte, now time.Time) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.until == nil {
+		cache.until = make(map[[32]byte]time.Time)
+	}
+	for channel, expiry := range cache.until {
+		if !now.Before(expiry) {
+			delete(cache.until, channel)
+		}
+	}
+	if len(cache.until) < 1024 {
+		cache.until[key] = now.Add(time.Hour)
+	}
+}
+
+type haikuThinkingRejection struct{ error }
+
+func rejectsOptionalReasoning(data []byte, field string, checkHaiku bool) bool {
+	if checkHaiku {
+		return rejectsHaikuThinking(data)
+	}
+	return rejectsReasoningField(data, field)
+}
+
+func rejectsHaikuThinking(data []byte) bool {
+	return strings.Contains(strings.ToLower(string(data)), "requires adaptive thinking") || rejectsReasoningField(data, "reasoning_effort")
 }
 
 func isGeminiModel(modelID string) bool {

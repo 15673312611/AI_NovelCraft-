@@ -131,6 +131,9 @@ func (s *Services) EnsureManagedPromptSeeds() {
 			if err := s.upgradeInitialInspirationPrompt(seed); err != nil {
 				log.Printf("inspiration prompt upgrade failed for %s: %v", seed.Key, err)
 			}
+			if err := s.upgradeInitialBookDissectionForkPrompt(seed); err != nil {
+				log.Printf("book dissection fork prompt upgrade failed for %s: %v", seed.Key, err)
+			}
 			continue
 		}
 		record := map[string]any{
@@ -665,68 +668,68 @@ func baseManagedPromptSeeds() []managedPromptSeed {
 			Content:     nextVolumeBlueprintPromptV1,
 		},
 		{
-			Key:         "book_dissection.full_context_option",
-			Name:        "【官方】拆书工具整书上下文维度拆解",
+			Key:         "book_dissection.fork_brainstorm",
+			Name:        "【官方】拆书模板开书·脑洞方案生成",
 			Category:    "book_dissection",
-			Description: "拆书工具按选中章节完整上下文，对单个拆解维度生成一份结构文档。",
-			Variables:   "source_title,option_key,option_label,option_description,chapter_range,novel_context,max_context_tokens,included_chapter_count,context_token_estimate",
-			SortOrder:   210,
-			Content: `你是资深长篇网文拆书编辑。你的任务不是逐章分别写小结，而是在完整章节上下文里，围绕用户选择的一个拆解维度，做整段/整本的系统结构拆解。
-
-【作品】
-{{source_title}}
-
-【拆解维度】
-{{option_label}}：{{option_description}}
-
-【章节范围】
-{{chapter_range}}
-
-【上下文规模】
-已放入章节数：{{included_chapter_count}}
-估算上下文：{{context_token_estimate}} token
-最大预算：{{max_context_tokens}} token
-
-【完整章节上下文】
-{{novel_context}}
-
-【硬规则】
-1. 必须把上下文里的章节当作一个连续整体分析，不要按“每章一份任务”拆散。
-2. 只分析当前维度：{{option_label}}。可以引用主线、角色、伏笔等内容，但必须服务当前维度。
-3. 不要复刻原文，不要输出大段原文句子，只提炼结构、意图、节奏和可迁移方法。
-4. 结论要具体到章节范围、事件链、人物动机、伏笔位置和爽点节奏，禁止空泛套话。
-5. 如果上下文因为超过预算只放入部分章节，要明确说明判断仅覆盖已放入章节。
-
-【输出格式】
-【总览结论】
-用 5-10 条写清这一批章节在当前维度上的核心发现。
-
-【跨章结构链路】
-按连续章节链路拆：起点 → 压力/目标 → 阻碍升级 → 信息差 → 爽点释放 → 后果/新钩子。
-
-【关键章节节点】
-列出最关键的章节节点，说明每个节点承担的结构功能，不要逐章流水账。
-
-【作者意图】
-拆作者为什么这样安排事件，每个关键事件同时服务了哪些目的。
-
-【冲突/人物/信息差】
-说明人物欲望、势力利益、误判、隐瞒、规则压力如何共同推动剧情。
-
-【伏笔与回收】
-标出新埋、提醒、误导、回收，并说明前后文关系和回收窗口。
-
-【爽点节奏】
-说明压抑多久、如何蓄力、在哪里释放、释放后产生什么更大麻烦。
-
-【可迁移公式】
-抽象成可复用结构公式，去掉原作专名，只保留“目标 + 阻碍 + 信息差 + 人设选择 + 爽点 + 后果 + 钩子”。
-
-【如果流优化】
-说明普通 AI 可能怎么写、为什么平庸、怎样改得更有商业网文看点。
-
-【AI味风险】
-检查反派降智、冲突太直、人物动机浅、对话说明书、爽点释放太快、钩子空泛、水章等风险。`,
+			Description: "拆书工坊模板开书：严格锁定目标题材与用户自定书名，区分局部拆书范围与全书百万字格局，生成番茄/七猫长篇脑洞与书名。",
+			Variables:   "book_title,source_genres,target_genre,platform,pitch_count,desired_title_rule,dissection_scope,dissection_context,creator_config",
+			SortOrder:   650,
+			Content:     DefaultForkBrainstormPromptTemplate,
+		},
+		{
+			Key:         "book_dissection.fork_titles",
+			Name:        "【官方】拆书模板开书·爆款书名生成",
+			Category:    "book_dissection",
+			Description: "拆书工坊模板开书：锁定目标题材与百万字全书核心卖点，生成接地气的番茄/七猫高点击率候选书名。",
+			Variables:   "target_genre,current_title,current_idea",
+			SortOrder:   651,
+			Content:     DefaultForkTitlesPromptTemplate,
+		},
+		{
+			Key:         "book_dissection.fork_polish",
+			Name:        "【官方】拆书模板开书·长篇构思润色",
+			Category:    "book_dissection",
+			Description: "拆书工坊模板开书：围绕锁定书名与题材，按番茄/七猫百万字长篇立项标准润色扩写黄金三章与分卷升级路线。",
+			Variables:   "target_genre,current_title,current_idea,dissection_context",
+			SortOrder:   652,
+			Content:     DefaultForkPolishPromptTemplate,
 		},
 	}
+}
+
+func (s *Services) upgradeInitialBookDissectionForkPrompt(seed managedPromptSeed) error {
+	if !strings.HasPrefix(seed.Key, "book_dissection.fork_") {
+		return nil
+	}
+	var rows []struct {
+		ID      int64
+		Content string
+	}
+	if err := s.DB.Table("prompt_templates").
+		Where("prompt_key = ? AND type = 'official' AND user_id IS NULL", seed.Key).
+		Select("id, content").
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		// 仅自动升级我们此前内置的旧版官方模板（含旧版禁词或缺少新版变量占位符），不覆盖管理员手工大改过的自定义版本
+		isLegacyOfficial := strings.Contains(row.Content, "培养槽") ||
+			strings.Contains(row.Content, "辐射矿坑") ||
+			(seed.Key == "book_dissection.fork_brainstorm" && strings.Contains(row.Content, "【最高铁律——违者直接判废稿】") && !strings.Contains(row.Content, "{{dissection_scope}}")) ||
+			((seed.Key == "book_dissection.fork_titles" || seed.Key == "book_dissection.fork_polish") && !strings.Contains(row.Content, "{{target_genre}}") && strings.Contains(row.Content, "番茄小说、七猫中文网"))
+		if !isLegacyOfficial {
+			continue
+		}
+		if err := s.DB.Table("prompt_templates").
+			Where("id = ?", row.ID).
+			Updates(map[string]any{
+				"content":      seed.Content,
+				"description":  seed.Description,
+				"variables":    seed.Variables,
+				"updated_time": gorm.Expr("NOW()"),
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

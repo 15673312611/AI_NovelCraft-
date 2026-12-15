@@ -128,7 +128,7 @@ func TestLedgerSyncBillsOnlyValidatedCommittedAttempt(t *testing.T) {
 			calls := 0
 			mockImportedMemoryAI(t, s, func(prompt string) (string, int) {
 				calls++
-				if !strings.Contains(prompt, "JSON 传输规则") {
+				if !strings.Contains(prompt, "JSON 传输与短编号规则") {
 					t.Error("runtime contract did not reach extraction prompt")
 				}
 				if mode == "source_changed" {
@@ -235,7 +235,11 @@ func TestLedgerCompactionBillsOnlyValidatedCommittedOutput(t *testing.T) {
 			}
 			err := h.consolidateLedgerBeforeOutline(context.Background(), 1, 1, 2)
 			paid := mode == "valid"
-			if (err == nil) != paid || calls != 1 {
+			wantCalls := 1
+			if mode == "invalid" {
+				wantCalls = 2 // The invalid model output gets one validation retry.
+			}
+			if (err == nil) != paid || calls != wantCalls {
 				t.Fatalf("calls=%d err=%v", calls, err)
 			}
 			assertLedgerBilling(t, s, paid)
@@ -308,7 +312,7 @@ func TestChapterWritingBillingMatchesSavedProseAndLedger(t *testing.T) {
 			calls := 0
 			mockImportedMemoryAI(t, s, func(prompt string) (string, int) {
 				calls++
-				if strings.Contains(prompt, "JSON 传输规则") {
+				if strings.Contains(prompt, "JSON 传输与短编号规则") {
 					if mode == "memory_invalid" {
 						return "无效的账本格式", 200
 					}

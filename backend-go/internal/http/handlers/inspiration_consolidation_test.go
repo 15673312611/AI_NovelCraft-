@@ -15,7 +15,7 @@ func TestConsolidationCorrectsJSONOnceWithOriginalInput(t *testing.T) {
 		input := `{"candidates":[{"id":17}]}`
 		validate := func(raw string) error {
 			var delta service.InspirationDelta
-			return decodeInspirationJSON(raw, &delta)
+			return decodeInspirationConsolidation(raw, &delta)
 		}
 		err := consolidateValidatedInspirations(context.Background(), inspirationConsolidationMessages("后台编辑的提示词", input), validate, func(messages []service.AIMessage, check func(string) error) (string, error) {
 			calls++
@@ -41,6 +41,22 @@ func TestConsolidationCorrectsJSONOnceWithOriginalInput(t *testing.T) {
 		})
 		if calls != 2 || (err == nil) != recover || reports != 2-boolInt(recover) {
 			t.Fatalf("recover=%t calls=%d reports=%d err=%v", recover, calls, reports, err)
+		}
+	}
+}
+
+func TestInspirationConsolidationAcceptsSingleWrappedObject(t *testing.T) {
+	const object = `{"actions":[{"candidateId":17,"action":"keep","reason":"保留括号 { 与 ]"}],"resolutions":[]}`
+	for _, raw := range []string{object, object + "\n整合完毕。", "以下是整合结果：\n```json\n" + object + "\n```\n完成。"} {
+		var delta service.InspirationDelta
+		if err := decodeInspirationConsolidation(raw, &delta); err != nil || len(delta.Actions) != 1 || delta.Actions[0].CandidateID != 17 {
+			t.Fatalf("cannot recover single complete object: %+v, %v", delta, err)
+		}
+	}
+	for _, raw := range []string{object + `{"id":3}`, object + `{"actions":`, object + `[]`, object + `true`, `[` + object + `]`, `{"actions":[],"resolutions":[],"entries":[]}`} {
+		var delta service.InspirationDelta
+		if err := decodeInspirationConsolidation(raw, &delta); err == nil {
+			t.Fatalf("accepted ambiguous or unknown data: %s", raw)
 		}
 	}
 }

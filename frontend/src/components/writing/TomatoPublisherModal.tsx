@@ -1,32 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert,
   App,
   Button,
   Checkbox,
   Empty,
   InputNumber,
   Modal,
-  Progress,
   Switch,
-  Tag,
   Tooltip,
 } from 'antd'
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
+  CloseOutlined,
   CloudDownloadOutlined,
   CloudUploadOutlined,
   DeleteOutlined,
   ExclamationCircleOutlined,
+  ExportOutlined,
+  HistoryOutlined,
   LinkOutlined,
   PauseCircleOutlined,
-  PlayCircleOutlined,
   ReloadOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
+  SlidersOutlined,
   SyncOutlined,
-  UserOutlined,
+  ThunderboltOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons'
 import './TomatoPublisherModal.css'
 
@@ -189,6 +190,7 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
   const [syncing, setSyncing] = useState(false)
   const [syncStatus, setSyncStatus] = useState('')
   const [hydrated, setHydrated] = useState(false)
+  const [activeTab, setActiveTab] = useState<'queue' | 'history'>('queue')
   const initializedSignatureRef = useRef('')
   const lastHelloAtRef = useRef(0)
   const connectionSettledRef = useRef(false)
@@ -237,6 +239,7 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
       setExtensionConnected(false)
       setExtensionVersion('')
       setAuthRequired(false)
+      setActiveTab('queue')
       return
     }
 
@@ -329,11 +332,16 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
         setAuthRequired(false)
       }
       if (type === 'TOMATO_EXTENSION_ERROR') {
+        // A failed operation response does not mean the extension transport
+        // disconnected. Only EXTENSION_UNAVAILABLE represents a dead runtime.
+        const status = String(payload?.message || '插件后台暂时不可用')
+        setSyncStatus((previous) => previous === status ? previous : status)
+      }
+      if (type === 'TOMATO_EXTENSION_UNAVAILABLE') {
         connectionSettledRef.current = false
         setExtensionConnected(false)
         setExtensionVersion('')
-        const status = String(payload?.message || '插件后台暂时不可用')
-        setSyncStatus((previous) => previous === status ? previous : status)
+        setSyncStatus(String(payload?.message || '插件已更新，请刷新当前写作页后重试'))
       }
       if (type === 'TOMATO_EXTENSION_STATE') {
         connectionSettledRef.current = true
@@ -379,7 +387,7 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
     window.addEventListener('message', handleBridgeMessage)
     sendExtensionHello()
     return () => window.removeEventListener('message', handleBridgeMessage)
-  }, [applyExtensionRecords, message, open, sendExtensionHello])
+  }, [applyExtensionRecords, message, novelId, open, sendExtensionHello])
 
   useEffect(() => {
     if (!open) return
@@ -417,6 +425,11 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
       .sort((a, b) => Number(a.chapterNumber) - Number(b.chapterNumber))
   }, [chaptersByNumber, settings.fromChapter, settings.toChapter])
 
+  const planPublishedCount = useMemo(
+    () => planChapters.filter((chapter) => historyMap.get(Number(chapter.chapterNumber))?.status === 'published').length,
+    [historyMap, planChapters],
+  )
+
   const unpublishedPlanChapters = useMemo(
     () => planChapters.filter((chapter) => historyMap.get(Number(chapter.chapterNumber))?.status !== 'published'),
     [historyMap, planChapters],
@@ -445,8 +458,14 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
     [history],
   )
   const planProgress = planChapters.length > 0
-    ? Math.min(100, Math.round((planChapters.filter((chapter) => historyMap.get(Number(chapter.chapterNumber))?.status === 'published').length / planChapters.length) * 100))
+    ? Math.min(100, Math.round((planPublishedCount / planChapters.length) * 100))
     : 0
+
+  const allUnpublishedSelected = useMemo(
+    () => unpublishedPlanChapters.length > 0
+      && unpublishedPlanChapters.every((chapter) => selectedChapterNumbers.includes(Number(chapter.chapterNumber))),
+    [selectedChapterNumbers, unpublishedPlanChapters],
+  )
 
   const updateSettings = (patch: Partial<TomatoPublisherSettings>) => {
     setSettings((previous) => normalizeSettings({ ...previous, ...patch }, chapters, currentChapterNumber))
@@ -454,7 +473,11 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
 
   const selectRecommended = () => {
     setSelectedChapterNumbers(recommendedChapterNumbers)
-    message.info(recommendedChapterNumbers.length > 0 ? `已选择推荐范围：第${recommendedChapterNumbers[0]} - ${recommendedChapterNumbers[recommendedChapterNumbers.length - 1]}章` : '当前范围没有待发布章节')
+    message.info(
+      recommendedChapterNumbers.length > 0
+        ? `已选择推荐范围：第${recommendedChapterNumbers[0]} - ${recommendedChapterNumbers[recommendedChapterNumbers.length - 1]}章`
+        : '当前范围没有待发布章节',
+    )
   }
 
   const toggleChapter = (chapterNumber: number, checked: boolean) => {
@@ -462,6 +485,16 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
       if (checked) return [...new Set([...previous, chapterNumber])].sort((a, b) => a - b)
       return previous.filter((number) => number !== chapterNumber)
     })
+  }
+
+  const toggleSelectAllUnpublished = () => {
+    if (allUnpublishedSelected) {
+      setSelectedChapterNumbers([])
+      return
+    }
+    setSelectedChapterNumbers(
+      unpublishedPlanChapters.map((chapter) => Number(chapter.chapterNumber)),
+    )
   }
 
   const loadChapterContent = async (chapter: TomatoPublisherChapter): Promise<TomatoPublisherChapter> => {
@@ -523,8 +556,8 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
         })),
       })
       setSyncStatus(`已发送${readyChapters.length}章，等待插件确认`)
-    } catch (error: any) {
-      const errorMessage = String(error?.message || '同步发布计划失败')
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : String(error || '同步发布计划失败')
       setSyncStatus(errorMessage)
       message.error(errorMessage)
     } finally {
@@ -562,8 +595,6 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
 
   const retryExtensionConnection = () => {
     connectionSettledRef.current = false
-    setExtensionConnected(false)
-    setExtensionVersion('')
     setConnectionAttempt((previous) => previous + 1)
     sendExtensionHello(true)
   }
@@ -572,268 +603,484 @@ const TomatoPublisherModal: React.FC<TomatoPublisherModalProps> = ({
     window.location.reload()
   }
 
-  const connectionText = extensionConnected
-    ? `插件已连接${extensionVersion ? ` · v${extensionVersion}` : ''}`
-    : '未检测到插件'
-
   return (
     <Modal
       open={open}
       onCancel={onClose}
       footer={null}
-      width={1120}
+      width={1060}
       centered
       destroyOnClose
+      closable={false}
       className="tomato-publisher-modal"
       styles={{ body: { padding: 0 } }}
     >
-      <div className="tomato-publisher-shell">
-        <header className="tomato-publisher-hero">
-          <div className="tomato-publisher-hero-main">
-            <div className="tomato-publisher-hero-icon"><RocketOutlined /></div>
-            <div>
-              <div className="tomato-publisher-kicker">插件中心 / 番茄小说</div>
-              <h2>自动发布番茄</h2>
-              <p>{novelTitle || '当前小说'} · 发布计划与章节同步</p>
+      <div className="tp-pub-shell">
+        <header className="tp-pub-header">
+          <div className="tp-pub-header-main">
+            <div className="tp-pub-emblem" aria-hidden="true">
+              <RocketOutlined />
+            </div>
+            <div className="tp-pub-title-block">
+              <div className="tp-pub-title-row">
+                <h2>自动发布番茄</h2>
+                <span className="tp-pub-platform-badge">番茄作家中心</span>
+              </div>
+              <p className="tp-pub-subtitle" title={novelTitle || '当前小说'}>
+                {novelTitle || '当前小说'} · 发布计划与章节同步
+              </p>
             </div>
           </div>
-          <div className={`tomato-publisher-connection ${extensionConnected ? 'is-online' : 'is-offline'}`}>
-            <span className="tomato-publisher-connection-dot" />
-            <span>{connectionText}</span>
-            {!extensionConnected && (
-              <Button type="link" size="small" onClick={retryExtensionConnection}>重新检测</Button>
-            )}
+
+          <div className="tp-pub-header-right">
+            <div className={`tp-pub-conn-pill ${extensionConnected ? 'is-online' : 'is-offline'}`}>
+              <span className="tp-pub-conn-dot" aria-hidden="true" />
+              <span className="tp-pub-conn-label">
+                {extensionConnected ? '插件已连接' : '未检测到插件'}
+              </span>
+              {extensionConnected && extensionVersion && (
+                <span className="tp-pub-conn-ver">v{extensionVersion}</span>
+              )}
+              {!extensionConnected && (
+                <button
+                  type="button"
+                  className="tp-pub-conn-retry"
+                  onClick={retryExtensionConnection}
+                >
+                  重新检测
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className="tp-pub-close-btn"
+              onClick={onClose}
+              aria-label="关闭"
+            >
+              <CloseOutlined />
+            </button>
           </div>
         </header>
 
-        <div className="tomato-publisher-content">
-          <aside className="tomato-publisher-settings">
-            <div className="tomato-publisher-section-heading">
-              <span className="tomato-publisher-section-icon"><SyncOutlined /></span>
-              <div>
-                <strong>发布计划</strong>
-                <span>控制章节范围与节奏</span>
+        <div className="tp-pub-body">
+          <aside className="tp-pub-sidebar">
+            <div className="tp-pub-sidebar-scroll">
+              <div className="tp-pub-rail-head">
+                <span className="tp-pub-rail-title">
+                  <SlidersOutlined />
+                  发布计划
+                </span>
+                <span className="tp-pub-rail-badge">共 {planChapters.length} 章</span>
               </div>
-            </div>
 
-            <div className="tomato-publisher-field">
-              <div className="tomato-publisher-field-label">章节范围</div>
-              <div className="tomato-publisher-range-inputs">
-                <InputNumber
-                  min={1}
-                  value={settings.fromChapter}
-                  onChange={(value) => updateSettings({ fromChapter: Math.max(1, Number(value) || 1) })}
-                  aria-label="发布起始章节"
-                />
-                <span>至</span>
-                <InputNumber
-                  min={settings.fromChapter}
-                  value={settings.toChapter}
-                  onChange={(value) => updateSettings({ toChapter: Math.max(settings.fromChapter, Number(value) || settings.fromChapter) })}
-                  aria-label="发布结束章节"
-                />
-              </div>
-              <div className="tomato-publisher-field-hint">
-                当前范围共 {planChapters.length} 章，已发布 {planChapters.filter((chapter) => historyMap.get(Number(chapter.chapterNumber))?.status === 'published').length} 章
-              </div>
-            </div>
-
-            <div className="tomato-publisher-recommendation">
-              <div>
-                <span className="tomato-publisher-recommendation-label"><SafetyCertificateOutlined /> 推荐发布</span>
-                <strong>{recommendedChapterNumbers.length > 0 ? `第${recommendedChapterNumbers[0]} - ${recommendedChapterNumbers[recommendedChapterNumbers.length - 1]}章` : '暂无待发布章节'}</strong>
-              </div>
-              <Button type="link" size="small" onClick={selectRecommended} disabled={recommendedChapterNumbers.length === 0}>采用</Button>
-            </div>
-
-            <div className="tomato-publisher-field">
-              <div className="tomato-publisher-field-label">每天最多发布</div>
-              <div className="tomato-publisher-limit-row">
-                <InputNumber
-                  min={1}
-                  max={20}
-                  value={settings.dailyLimit}
-                  onChange={(value) => updateSettings({ dailyLimit: Math.min(20, Math.max(1, Number(value) || 1)) })}
-                  aria-label="每天最多发布章节数"
-                />
-                <span>章</span>
-              </div>
-            </div>
-
-            <div className="tomato-publisher-mode-block">
-              <div className="tomato-publisher-field-label">发布确认方式</div>
-              <div className="tomato-publisher-mode-options">
-                <button
-                  type="button"
-                  className={`tomato-publisher-mode-option ${settings.mode === 'manual' ? 'is-active' : ''}`}
-                  onClick={() => updateSettings({ mode: 'manual' })}
-                >
-                  <PauseCircleOutlined />
-                  <span>人工确认</span>
-                  <small>填入后手动点击发布</small>
-                </button>
-                <button
-                  type="button"
-                  className={`tomato-publisher-mode-option ${settings.mode === 'auto' ? 'is-active' : ''}`}
-                  onClick={() => updateSettings({ mode: 'auto' })}
-                >
-                  <PlayCircleOutlined />
-                  <span>自动提交</span>
-                  <small>成功识别页面后自动提交</small>
-                </button>
-              </div>
-            </div>
-
-            <div className="tomato-publisher-schedule">
-              <div className="tomato-publisher-schedule-row">
-                <div className="tomato-publisher-schedule-icon"><ClockCircleOutlined /></div>
-                <div className="tomato-publisher-schedule-copy">
-                  <strong>定时发布</strong>
-                  <span>浏览器运行时按计划唤起插件</span>
+              <div className="tp-pub-panel-card">
+                <div className="tp-pub-card-head">
+                  <span>章节范围</span>
+                  <small>已发布 {planPublishedCount} / {planChapters.length}</small>
                 </div>
-                <Switch checked={settings.scheduleEnabled} onChange={(checked) => updateSettings({ scheduleEnabled: checked })} aria-label="启用定时发布" />
+                <div className="tp-pub-range-row">
+                  <InputNumber
+                    min={1}
+                    value={settings.fromChapter}
+                    onChange={(value) => updateSettings({ fromChapter: Math.max(1, Number(value) || 1) })}
+                    aria-label="发布起始章节"
+                  />
+                  <span className="tp-pub-range-sep">至</span>
+                  <InputNumber
+                    min={settings.fromChapter}
+                    value={settings.toChapter}
+                    onChange={(value) => updateSettings({ toChapter: Math.max(settings.fromChapter, Number(value) || settings.fromChapter) })}
+                    aria-label="发布结束章节"
+                  />
+                </div>
+
+                <div className="tp-pub-recommend">
+                  <div className="tp-pub-recommend-copy">
+                    <span className="tp-pub-recommend-label">
+                      <SafetyCertificateOutlined /> 建议本次发布
+                    </span>
+                    <strong>
+                      {recommendedChapterNumbers.length > 0
+                        ? `第${recommendedChapterNumbers[0]} - ${recommendedChapterNumbers[recommendedChapterNumbers.length - 1]}章`
+                        : '暂无待发布章节'}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="tp-pub-recommend-btn"
+                    onClick={selectRecommended}
+                    disabled={recommendedChapterNumbers.length === 0}
+                  >
+                    采用
+                  </button>
+                </div>
               </div>
-              {settings.scheduleEnabled && (
-                <input
-                  className="tomato-publisher-time-input"
-                  type="time"
-                  value={settings.scheduleTime}
-                  onChange={(event) => updateSettings({ scheduleTime: event.target.value })}
-                  aria-label="定时发布时间"
-                />
-              )}
+
+              <div className="tp-pub-panel-card tp-pub-inline-card">
+                <div className="tp-pub-inline-copy">
+                  <strong>每日发布上限</strong>
+                  <span>单日最多推送</span>
+                </div>
+                <div className="tp-pub-limit-control">
+                  <InputNumber
+                    min={1}
+                    max={20}
+                    value={settings.dailyLimit}
+                    onChange={(value) => updateSettings({ dailyLimit: Math.min(20, Math.max(1, Number(value) || 1)) })}
+                    aria-label="每天最多发布章节数"
+                  />
+                  <span>章</span>
+                </div>
+              </div>
+
+              <div className="tp-pub-field-group">
+                <div className="tp-pub-field-label">发布确认方式</div>
+                <div className="tp-pub-mode-grid">
+                  <button
+                    type="button"
+                    className={`tp-pub-mode-card ${settings.mode === 'manual' ? 'is-active' : ''}`}
+                    onClick={() => updateSettings({ mode: 'manual' })}
+                  >
+                    <span className="tp-pub-mode-head">
+                      <PauseCircleOutlined />
+                      <span className="tp-pub-mode-dot" aria-hidden="true" />
+                    </span>
+                    <strong>人工确认</strong>
+                    <small>填入后由你手动发布</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`tp-pub-mode-card ${settings.mode === 'auto' ? 'is-active' : ''}`}
+                    onClick={() => updateSettings({ mode: 'auto' })}
+                  >
+                    <span className="tp-pub-mode-head">
+                      <ThunderboltOutlined />
+                      <span className="tp-pub-mode-dot" aria-hidden="true" />
+                    </span>
+                    <strong>自动提交</strong>
+                    <small>识别无误后自动提交</small>
+                  </button>
+                </div>
+              </div>
+
+              <div className="tp-pub-panel-card tp-pub-schedule-card">
+                <div className="tp-pub-schedule-row">
+                  <span className="tp-pub-schedule-icon" aria-hidden="true">
+                    <ClockCircleOutlined />
+                  </span>
+                  <div className="tp-pub-schedule-copy">
+                    <strong>定时唤起</strong>
+                    <span>浏览器运行时按时提醒</span>
+                  </div>
+                  <Switch
+                    size="small"
+                    checked={settings.scheduleEnabled}
+                    onChange={(checked) => updateSettings({ scheduleEnabled: checked })}
+                    aria-label="启用定时发布"
+                  />
+                </div>
+                {settings.scheduleEnabled && (
+                  <div className="tp-pub-schedule-time">
+                    <span>执行时刻</span>
+                    <input
+                      className="tp-pub-time-input"
+                      type="time"
+                      value={settings.scheduleTime}
+                      onChange={(event) => updateSettings({ scheduleTime: event.target.value })}
+                      aria-label="定时发布时间"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="tomato-publisher-sidebar-actions">
-              <Button icon={<CloudDownloadOutlined />} onClick={openTomatoCenter}>打开番茄作家中心</Button>
-              <a className="tomato-publisher-download-link" href="/plugins/novel-tomato-publisher.zip" download>
-                <CloudDownloadOutlined /> 下载浏览器插件
+            <div className="tp-pub-sidebar-footer">
+              <Button block icon={<ExportOutlined />} onClick={openTomatoCenter}>
+                打开番茄作家中心
+              </Button>
+              <a
+                className="tp-pub-download-link"
+                href="/plugins/novel-tomato-publisher.zip"
+                download
+              >
+                <CloudDownloadOutlined />
+                <span>下载浏览器插件 (.zip)</span>
               </a>
             </div>
           </aside>
 
-          <main className="tomato-publisher-main">
-            <div className="tomato-publisher-stat-grid">
-              <div className="tomato-publisher-stat"><span>计划章节</span><strong>{planChapters.length}</strong></div>
-              <div className="tomato-publisher-stat"><span>待发布</span><strong>{unpublishedPlanChapters.length}</strong></div>
-              <div className="tomato-publisher-stat"><span>今日已发布</span><strong className="is-success">{todayPublishedCount}</strong></div>
-              <div className="tomato-publisher-stat"><span>计划进度</span><strong>{planProgress}%</strong></div>
-            </div>
+          <main className="tp-pub-main">
+            <div className="tp-pub-overview">
+              <div className="tp-pub-kpi-card">
+                <div className="tp-pub-kpi-grid">
+                  <div className="tp-pub-kpi-cell">
+                    <span>计划章节</span>
+                    <strong>{planChapters.length}</strong>
+                  </div>
+                  <div className="tp-pub-kpi-cell">
+                    <span>待发布</span>
+                    <strong className={unpublishedPlanChapters.length > 0 ? 'is-indigo' : ''}>
+                      {unpublishedPlanChapters.length}
+                    </strong>
+                  </div>
+                  <div className="tp-pub-kpi-cell">
+                    <span>今日已发布</span>
+                    <strong className={todayPublishedCount > 0 ? 'is-emerald' : ''}>
+                      {todayPublishedCount}
+                      <em>/ {settings.dailyLimit}</em>
+                    </strong>
+                  </div>
+                  <div className="tp-pub-kpi-cell">
+                    <span>计划进度</span>
+                    <strong>
+                      {planProgress}%
+                      <em>{publishedCount > 0 ? `累计 ${publishedCount} 章` : '尚无记录'}</em>
+                    </strong>
+                  </div>
+                </div>
+                <div className="tp-pub-progress-track" aria-hidden="true">
+                  <div className="tp-pub-progress-fill" style={{ width: `${planProgress}%` }} />
+                </div>
+              </div>
 
-            <div className="tomato-publisher-progress-row">
-              <Progress percent={planProgress} showInfo={false} strokeColor="#7657d9" trailColor="#e9e7f4" />
-              <span>{publishedCount > 0 ? `累计已记录 ${publishedCount} 章` : '还没有发布记录'}</span>
-            </div>
+              {authRequired && (
+                <div className="tp-pub-banner is-warning" role="alert">
+                  <div className="tp-pub-banner-icon">
+                    <ExclamationCircleOutlined />
+                  </div>
+                  <div className="tp-pub-banner-body">
+                    <strong>插件需要登录番茄作家中心</strong>
+                    <p>请在番茄页面完成登录或验证，回到插件面板后继续填入。</p>
+                  </div>
+                  <div className="tp-pub-banner-actions">
+                    <button type="button" className="tp-pub-banner-btn is-accent" onClick={openTomatoCenter}>
+                      去登录
+                    </button>
+                  </div>
+                </div>
+              )}
 
-            {authRequired && (
-              <Alert
-                type="warning"
-                showIcon
-                icon={<ExclamationCircleOutlined />}
-                message="插件需要登录番茄作家中心"
-                description="请在番茄页面完成登录或验证，回到插件面板后继续填入。"
-                action={<Button size="small" onClick={openTomatoCenter}>去登录</Button>}
-                className="tomato-publisher-alert"
-              />
-            )}
-            {!extensionConnected && (
-              <Alert
-                type="warning"
-                showIcon
-                message="插件还没有和当前页面建立连接"
-                description="请确认扩展已启用，并在扩展管理页点击一次“重新加载”，然后点击“重新检测”。如果你刚刚下载的是压缩包，请先解压后加载整个文件夹。"
-                action={(
-                  <div className="tomato-publisher-connect-actions">
-                    <Button size="small" type="primary" onClick={retryExtensionConnection}>重新检测</Button>
-                    <Button size="small" onClick={reloadWritingPage}>刷新写作页</Button>
-                    <Button size="small" onClick={openTomatoCenter}>打开番茄页面</Button>
+              <div className="tp-pub-connection-slot">
+                {!extensionConnected && (
+                  <div className="tp-pub-banner is-warning" role="alert">
+                    <div className="tp-pub-banner-icon">
+                      <ExclamationCircleOutlined />
+                    </div>
+                    <div className="tp-pub-banner-body">
+                      <strong>插件尚未连接到当前页面</strong>
+                      <p>
+                        {syncStatus || '请确认扩展已启用并在扩展管理页重新加载；若刚下载压缩包，请先解压后再加载文件夹。'}
+                      </p>
+                    </div>
+                    <div className="tp-pub-banner-actions">
+                      <button type="button" className="tp-pub-banner-btn" onClick={reloadWritingPage}>
+                        刷新写作页
+                      </button>
+                      <button type="button" className="tp-pub-banner-btn" onClick={openTomatoCenter}>
+                        打开番茄页面
+                      </button>
+                    </div>
                   </div>
                 )}
-                className="tomato-publisher-alert tomato-publisher-connect-alert"
-              />
-            )}
-            {syncStatus && extensionConnected && !authRequired && (
-              <Alert type="info" showIcon message={syncStatus} className="tomato-publisher-alert" />
-            )}
 
-            <div className="tomato-publisher-list-header">
-              <div>
-                <h3>章节队列</h3>
-                <span>勾选章节后同步到插件，发布状态会在下次打开时保留</span>
-              </div>
-              <div className="tomato-publisher-list-actions">
-                <Tooltip title="按当前计划重新选择下一批">
-                  <Button size="small" icon={<ReloadOutlined />} onClick={selectRecommended}>推荐下一批</Button>
-                </Tooltip>
-                <Button size="small" icon={<CheckCircleOutlined />} onClick={markSelectedPublished} disabled={selectedChapterNumbers.length === 0}>标记已发布</Button>
-              </div>
-            </div>
-
-            <div className="tomato-publisher-chapter-list">
-              {planChapters.length === 0 ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前范围没有章节" />
-              ) : (
-                planChapters.map((chapter) => {
-                  const chapterNumber = Number(chapter.chapterNumber)
-                  const record = historyMap.get(chapterNumber)
-                  const published = record?.status === 'published'
-                  const selected = selectedChapterNumbers.includes(chapterNumber)
-                  return (
-                    <div key={chapterNumber} className={`tomato-publisher-chapter-row ${published ? 'is-published' : ''} ${selected ? 'is-selected' : ''}`}>
-                      <Checkbox checked={selected} disabled={published} onChange={(event) => toggleChapter(chapterNumber, event.target.checked)} />
-                      <div className="tomato-publisher-chapter-number">第{chapterNumber}章</div>
-                      <div className="tomato-publisher-chapter-info">
-                        <strong title={chapter.title}>{chapter.title || '未命名章节'}</strong>
-                        <span>{chapter.content?.trim() ? `${(chapter.wordCount || chapter.content.replace(/\s+/g, '').length).toLocaleString()} 字` : '正文将在同步时读取'}</span>
-                      </div>
-                      <div className="tomato-publisher-chapter-status">
-                        {record?.status === 'published' && <Tag color="success">已发布</Tag>}
-                        {record?.status === 'prepared' && <Tag color="processing">已填入</Tag>}
-                        {record?.status === 'failed' && <Tag color="error">需重试</Tag>}
-                        {!record && <Tag>待发布</Tag>}
-                      </div>
+                {syncStatus && extensionConnected && !authRequired && (
+                  <div className="tp-pub-banner is-info" role="status">
+                    <div className="tp-pub-banner-icon">
+                      <SyncOutlined />
                     </div>
-                  )
-                })
-              )}
-            </div>
-
-            <div className="tomato-publisher-footer-actions">
-              <Button icon={<CloudUploadOutlined />} onClick={() => void syncPlan(true)} loading={syncing} disabled={selectedChapterNumbers.length === 0}>同步已选章节</Button>
-              <Button type="primary" icon={<RocketOutlined />} onClick={() => void syncPlan(false)} loading={syncing} disabled={unpublishedPlanChapters.length === 0}>同步整个发布计划</Button>
-            </div>
-
-            <section className="tomato-publisher-history">
-              <div className="tomato-publisher-history-heading">
-                <div>
-                  <h3>发布记录</h3>
-                  <span>记录保存在当前浏览器的本小说配置中</span>
-                </div>
-                <Tag icon={<UserOutlined />}>{history.length} 条记录</Tag>
+                    <div className="tp-pub-banner-body">
+                      <p>{syncStatus}</p>
+                    </div>
+                  </div>
+                )}
               </div>
-              {history.length === 0 ? (
-                <div className="tomato-publisher-history-empty">发布或手动标记章节后，记录会显示在这里。</div>
+
+              <div className="tp-pub-toolbar">
+                <div className="tp-pub-tabs" role="tablist" aria-label="同步视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'queue'}
+                    className={`tp-pub-tab ${activeTab === 'queue' ? 'is-active' : ''}`}
+                    onClick={() => setActiveTab('queue')}
+                  >
+                    <UnorderedListOutlined />
+                    <span>章节队列</span>
+                    <span className="tp-pub-tab-count">{planChapters.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'history'}
+                    className={`tp-pub-tab ${activeTab === 'history' ? 'is-active' : ''}`}
+                    onClick={() => setActiveTab('history')}
+                  >
+                    <HistoryOutlined />
+                    <span>发布记录</span>
+                    <span className="tp-pub-tab-count">{history.length}</span>
+                  </button>
+                </div>
+
+                {activeTab === 'queue' ? (
+                  <div className="tp-pub-toolbar-actions">
+                    {unpublishedPlanChapters.length > 0 && (
+                      <Button size="small" onClick={toggleSelectAllUnpublished}>
+                        {allUnpublishedSelected ? '取消全选' : '全选待发'}
+                      </Button>
+                    )}
+                    <Tooltip title="按当前计划重新选择下一批">
+                      <Button size="small" icon={<ReloadOutlined />} onClick={selectRecommended}>
+                        推荐下一批
+                      </Button>
+                    </Tooltip>
+                    <Button
+                      size="small"
+                      icon={<CheckCircleOutlined />}
+                      onClick={markSelectedPublished}
+                      disabled={selectedChapterNumbers.length === 0}
+                    >
+                      标记已发布
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="tp-pub-toolbar-note">记录保存在当前浏览器的本小说配置中</div>
+                )}
+              </div>
+            </div>
+
+            <div className="tp-pub-viewport">
+              {activeTab === 'queue' ? (
+                planChapters.length === 0 ? (
+                  <div className="tp-pub-empty-card">
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前范围没有章节" />
+                  </div>
+                ) : (
+                  <div className="tp-pub-chapter-list">
+                    {planChapters.map((chapter) => {
+                      const chapterNumber = Number(chapter.chapterNumber)
+                      const record = historyMap.get(chapterNumber)
+                      const published = record?.status === 'published'
+                      const selected = selectedChapterNumbers.includes(chapterNumber)
+                      const wordCount = chapter.content?.trim()
+                        ? (chapter.wordCount || chapter.content.replace(/\s+/g, '').length)
+                        : 0
+                      return (
+                        <div
+                          key={chapterNumber}
+                          className={`tp-pub-chapter-row ${published ? 'is-published' : ''} ${selected ? 'is-selected' : ''}`}
+                          onClick={() => {
+                            if (!published) toggleChapter(chapterNumber, !selected)
+                          }}
+                        >
+                          <div className="tp-pub-chapter-check" onClick={(event) => event.stopPropagation()}>
+                            <Checkbox
+                              checked={selected}
+                              disabled={published}
+                              onChange={(event) => toggleChapter(chapterNumber, event.target.checked)}
+                            />
+                          </div>
+                          <span className="tp-pub-chapter-num">第{chapterNumber}章</span>
+                          <div className="tp-pub-chapter-info">
+                            <strong title={chapter.title}>{chapter.title || '未命名章节'}</strong>
+                            <span>
+                              {wordCount > 0 ? `${wordCount.toLocaleString()} 字` : '正文将在同步时自动读取'}
+                            </span>
+                          </div>
+                          <div className="tp-pub-chapter-status">
+                            {record?.status === 'published' && (
+                              <span className="tp-pub-status-badge is-published">已发布</span>
+                            )}
+                            {record?.status === 'prepared' && (
+                              <span className="tp-pub-status-badge is-prepared">已填入</span>
+                            )}
+                            {record?.status === 'failed' && (
+                              <Tooltip title={record.message || '请检查后重试'}>
+                                <span className="tp-pub-status-badge is-failed">需重试</span>
+                              </Tooltip>
+                            )}
+                            {!record && (
+                              <span className="tp-pub-status-badge is-pending">待发布</span>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              ) : history.length === 0 ? (
+                <div className="tp-pub-history-empty">
+                  发布或手动标记章节后，记录会显示在这里。
+                </div>
               ) : (
-                <div className="tomato-publisher-history-list">
-                  {history.slice(0, 8).map((record) => (
-                    <div className="tomato-publisher-history-row" key={`${record.chapterNumber}-${record.updatedAt}`}>
-                      <div className="tomato-publisher-history-status">
-                        {record.status === 'published' ? <CheckCircleOutlined /> : record.status === 'failed' ? <ExclamationCircleOutlined /> : <SyncOutlined />}
+                <div className="tp-pub-history-list">
+                  {history.map((record) => (
+                    <div
+                      className="tp-pub-history-row"
+                      key={`${record.chapterNumber}-${record.updatedAt}`}
+                    >
+                      <div className={`tp-pub-history-badge is-${record.status}`}>
+                        {record.status === 'published' ? (
+                          <CheckCircleOutlined />
+                        ) : record.status === 'failed' ? (
+                          <ExclamationCircleOutlined />
+                        ) : (
+                          <SyncOutlined />
+                        )}
                       </div>
-                      <div className="tomato-publisher-history-info">
+                      <div className="tp-pub-history-info">
                         <strong>第{record.chapterNumber}章 · {record.title}</strong>
-                        <span>{record.status === 'published' ? '已发布' : record.status === 'prepared' ? '已填入待确认' : record.message || '发布失败'} · {formatTime(record.updatedAt)}</span>
+                        <span>
+                          {record.status === 'published'
+                            ? '已发布'
+                            : record.status === 'prepared'
+                              ? '已填入待确认'
+                              : record.message || '发布失败'} · {formatTime(record.updatedAt)}
+                        </span>
                       </div>
-                      <Button type="text" size="small" icon={<DeleteOutlined />} onClick={() => removeHistoryRecord(record)} title="恢复为待发布" aria-label={`恢复第${record.chapterNumber}章为待发布`} />
+                      <Button
+                        type="text"
+                        size="small"
+                        className="tp-pub-history-undo"
+                        icon={<DeleteOutlined />}
+                        onClick={() => removeHistoryRecord(record)}
+                        title="恢复为待发布"
+                        aria-label={`恢复第${record.chapterNumber}章为待发布`}
+                      />
                     </div>
                   ))}
                 </div>
               )}
-            </section>
-
-            <div className="tomato-publisher-notice">
-              <LinkOutlined /> 自动模式仍会在登录、验证码、页面结构变化时暂停；插件只操作当前账号可见的作家中心页面，不绕过登录或安全验证。
             </div>
+
+            <footer className="tp-pub-footer">
+              <div className="tp-pub-footer-meta">
+                <strong>
+                  已选 {selectedChapterNumbers.length} 章 · 待发布 {unpublishedPlanChapters.length} 章
+                </strong>
+                <span>
+                  <LinkOutlined /> 登录、验证码或页面变更时自动暂停，不绕过安全验证
+                </span>
+              </div>
+              <div className="tp-pub-footer-actions">
+                <Button
+                  icon={<CloudUploadOutlined />}
+                  onClick={() => void syncPlan(true)}
+                  loading={syncing}
+                  disabled={selectedChapterNumbers.length === 0}
+                >
+                  {selectedChapterNumbers.length > 0 ? `同步已选 (${selectedChapterNumbers.length})` : '同步已选章节'}
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<RocketOutlined />}
+                  onClick={() => void syncPlan(false)}
+                  loading={syncing}
+                  disabled={unpublishedPlanChapters.length === 0}
+                >
+                  同步整个发布计划
+                </Button>
+              </div>
+            </footer>
           </main>
         </div>
       </div>

@@ -7,6 +7,10 @@ import (
 )
 
 func applyAITemperature(body map[string]any, model AIModelConfig, requested *float64) {
+	// Haiku 5.5 requires the provider default, even when a task overrides the model setting.
+	if isHaiku55(model.ModelID) {
+		return
+	}
 	if requested != nil {
 		body["temperature"] = *requested
 	} else if model.Temperature != nil {
@@ -28,6 +32,10 @@ func rejectsTemperature(response []byte) bool {
 
 // Some gateways carry upstream validation errors inside an HTTP 2xx response.
 func isTemperatureErrorResponse(response []byte) bool {
+	return isProviderErrorResponse(response) && rejectsTemperature(response)
+}
+
+func isProviderErrorResponse(response []byte) bool {
 	var frame struct {
 		Error json.RawMessage `json:"error"`
 		Type  string          `json:"type"`
@@ -35,7 +43,7 @@ func isTemperatureErrorResponse(response []byte) bool {
 	if json.Unmarshal(response, &frame) != nil {
 		return false
 	}
-	return ((len(frame.Error) > 0 && string(frame.Error) != "null") || strings.EqualFold(strings.TrimSpace(frame.Type), "error")) && rejectsTemperature(response)
+	return (len(frame.Error) > 0 && string(frame.Error) != "null") || strings.EqualFold(strings.TrimSpace(frame.Type), "error")
 }
 
 type temperatureRejection struct{ error }

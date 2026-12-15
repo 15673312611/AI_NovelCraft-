@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"novel-backend-go/internal/http/middleware"
 	"novel-backend-go/internal/http/response"
-	"novel-backend-go/internal/service"
 	"strconv"
 	"strings"
 	"time"
@@ -103,33 +102,7 @@ func (h *CompatHandler) ShortStoryAction(c *gin.Context) {
 		return
 	}
 	if strings.HasSuffix(c.Request.URL.Path, "/start") {
-		userID := middleware.CurrentUserID(c)
-		novel := map[string]any{}
-		_ = h.services.DB.Raw(`SELECT * FROM short_novels WHERE id = ?`, id).Scan(&novel).Error
-		if len(novel) == 0 {
-			response.Error(c, http.StatusNotFound, "短篇小说不存在")
-			return
-		}
-		status := asString(novel["status"])
-		if status == "WORKFLOW_RUNNING" || status == "GENERATING_OUTLINE" {
-			response.Error(c, http.StatusBadRequest, "工作流已在运行中")
-			return
-		}
-		if status == "COMPLETED" {
-			response.Error(c, http.StatusBadRequest, "小说已完成，无需再次生成")
-			return
-		}
-		claim := h.services.DB.Table("short_novels").Where("id = ? AND user_id = ? AND status NOT IN ?", id, userID, []string{"WORKFLOW_RUNNING", "GENERATING_OUTLINE", "COMPLETED"}).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "updated_at": time.Now()})
-		if claim.Error != nil {
-			response.Error(c, http.StatusInternalServerError, "启动工作流失败")
-			return
-		}
-		if claim.RowsAffected != 1 {
-			response.Error(c, http.StatusConflict, "工作流状态已发生变化，请刷新后重试")
-			return
-		}
-		go h.runShortStoryWorkflowJob(context.Background(), id, userID)
-		c.Status(http.StatusOK)
+		h.startCreativeWorkflow(c, "short_novels", id)
 		return
 	}
 	if strings.Contains(c.Request.URL.Path, "/retry/") {
@@ -211,33 +184,7 @@ func (h *CompatHandler) VideoScriptAction(c *gin.Context) {
 		return
 	}
 	if strings.HasSuffix(c.Request.URL.Path, "/start") {
-		userID := middleware.CurrentUserID(c)
-		script := map[string]any{}
-		_ = h.services.DB.Raw(`SELECT * FROM video_scripts WHERE id = ?`, id).Scan(&script).Error
-		if len(script) == 0 {
-			response.Error(c, http.StatusNotFound, "剧本不存在")
-			return
-		}
-		status := asString(script["status"])
-		if status == "WORKFLOW_RUNNING" || status == "GENERATING_OUTLINE" {
-			response.Error(c, http.StatusBadRequest, "工作流已在运行中")
-			return
-		}
-		if status == "COMPLETED" {
-			response.Error(c, http.StatusBadRequest, "剧本已完成，无需再次生成")
-			return
-		}
-		claim := h.services.DB.Table("video_scripts").Where("id = ? AND user_id = ? AND status NOT IN ?", id, userID, []string{"WORKFLOW_RUNNING", "GENERATING_OUTLINE", "COMPLETED"}).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "updated_at": time.Now()})
-		if claim.Error != nil {
-			response.Error(c, http.StatusInternalServerError, "启动工作流失败")
-			return
-		}
-		if claim.RowsAffected != 1 {
-			response.Error(c, http.StatusConflict, "工作流状态已发生变化，请刷新后重试")
-			return
-		}
-		go h.runVideoScriptWorkflowJob(context.Background(), id, userID)
-		c.Status(http.StatusOK)
+		h.startCreativeWorkflow(c, "video_scripts", id)
 		return
 	}
 	if strings.Contains(c.Request.URL.Path, "/retry/") {
@@ -564,6 +511,9 @@ func normalizeBoolFields(rows []map[string]any, fields ...string) {
 }
 
 func addCamelAliases(row map[string]any) {
+	if row["status"] == "WORKFLOW_QUEUED" {
+		row["status"] = "WORKFLOW_RUNNING"
+	}
 	for key, value := range row {
 		camel := snakeToLowerCamel(key)
 		if camel != key {
@@ -596,45 +546,20 @@ func snakeToLowerCamel(value string) string {
 	return builder.String()
 }
 
-func (h *CompatHandler) workflowStatus(c *gin.Context, table string) {
-	id := paramInt64(c, "id")
-	status := "WORKFLOW_PAUSED"
-	if strings.HasSuffix(c.Request.URL.Path, "/start") {
-		status = "WORKFLOW_RUNNING"
-	}
-	_ = h.services.DB.Table(table).Where("id = ?", id).Updates(map[string]any{"status": status, "updated_at": time.Now()}).Error
-	c.Status(http.StatusOK)
-}
-
-func (h *CompatHandler) runShortStoryWorkflowJob(ctx context.Context, id, userID int64) {
-	novel := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT * FROM short_novels WHERE id = ?`, id).Scan(&novel).Error
-	if len(novel) == 0 || asString(novel["status"]) == "COMPLETED" {
-		return
-	}
-	if err := h.runShortStoryWorkflowCore(ctx, id, userID, novel); err != nil {
-		h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "type": "ERROR", "content": service.SanitizeErrorLog(err.Error(), 2000)})
-		_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": err.Error(), "updated_at": time.Now()}).Error
-	}
-}
-
 func (h *CompatHandler) runShortStoryWorkflowCore(ctx context.Context, id, userID int64, novel map[string]any) error {
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": "STORY_SETTING", "updated_at": time.Now()}).Error
 	modelID := workflowModelID(novel)
-	setting := h.aiWorkflowTextCtx(ctx, userID, "短篇小说故事设定", modelID, "请为短篇小说生成故事设定，包含世界观、人物、风格、核心冲突。\n\n"+workflowContext(novel))
-	outline := h.aiWorkflowTextCtx(ctx, userID, "短篇小说大纲", modelID, "请为短篇小说生成完整大纲和章节走向。\n\n故事设定：\n"+setting+"\n\n"+workflowContext(novel))
-	hooks := h.aiWorkflowTextCtx(ctx, userID, "短篇小说章节看点", modelID, "请为每一章生成标题和一句话剧情核心。\n\n大纲：\n"+outline)
-	prologue := h.aiWorkflowTextCtx(ctx, userID, "短篇小说导语", modelID, "请为短篇小说生成黄金开头导语。\n\n"+outline)
-	updates := map[string]any{"story_setting": setting, "outline": outline, "hooks_json": hooks, "prologue": prologue, "active_step": "CHAPTER_1_GENERATE", "updated_at": time.Now()}
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(updates).Error
+	setting, outline, hooks, err := h.prepareCreativeWorkflow(ctx, userID, "short_novels", id, novel, modelID, "story_setting", "短篇小说", "故事设定", "章")
+	if err != nil {
+		return err
+	}
 	chapterCount := pickCompatInt(novel["chapter_count"], 10)
 	if chapterCount > maxWorkflowItemCount {
-		_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": fmt.Sprintf("章节数量不能超过 %d", maxWorkflowItemCount), "updated_at": time.Now()}).Error
-		return nil
+		return fmt.Errorf("章节不能超过 %d", maxWorkflowItemCount)
 	}
 	table := h.shortChapterTable()
-	h.ensureShortWorkflowChapters(id, chapterCount, hooks)
-	totalWords := 0
+	if err := h.ensureShortWorkflowChapters(ctx, id, chapterCount, hooks); err != nil {
+		return err
+	}
 	startChapter := pickCompatInt(novel["current_chapter"], 0) + 1
 	if startChapter < 1 {
 		startChapter = 1
@@ -642,201 +567,68 @@ func (h *CompatHandler) runShortStoryWorkflowCore(ctx context.Context, id, userI
 	for i := startChapter; i <= chapterCount; i++ {
 		previousContent := h.workflowPreviousContent(table, "novel_id", id, "chapter_number", i, "analysis_result")
 		brief := h.workflowBrief(table, "novel_id", id, "chapter_number", i, hooks)
-		maxRetry := pickCompatInt(novel["max_retry_per_chapter"], 3)
-		minScore := pickCompatInt(novel["min_pass_score"], 7)
-		adjustment := ""
-		completed := false
-		for retry := 0; retry < maxRetry; retry++ {
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": fmt.Sprintf("CHAPTER_%d_GENERATE", i), "current_retry_count": retry, "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).Updates(map[string]any{"status": valueOr(map[bool]string{true: "REVISING", false: "GENERATING"}[retry > 0], "GENERATING"), "last_adjustment": nullableString(adjustment), "updated_at": time.Now()}).Error
-			start := time.Now()
-			content := h.aiWorkflowTextCtx(ctx, userID, fmt.Sprintf("短篇第%d章生成", i), modelID, fmt.Sprintf("请生成短篇小说第%d章正文。\n\n故事设定：\n%s\n\n大纲：\n%s\n\n前文：\n%s\n\n章节看点：\n%s\n\n返工要求：\n%s", i, setting, outline, previousContent, brief, adjustment))
-			wordCount := len([]rune(content))
-			_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).Updates(map[string]any{"content": content, "word_count": wordCount, "status": "REVIEWING", "generation_time": int64(time.Since(start).Seconds()), "updated_at": time.Now()}).Error
-			h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "chapter_number": i, "type": "ACTION", "content": "第" + strconv.Itoa(i) + "章生成完成，进入审稿", "detail": truncateRunes(content, 500)})
-
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_REVIEW", i), "updated_at": time.Now()}).Error
-			review := h.aiWorkflowJSONCtx(ctx, userID, "short_story_chapter_review", modelID, fmt.Sprintf("请审稿短篇小说第%d章，输出JSON：{\"score\":0-10,\"comments\":\"评价\",\"suggestions\":\"修改建议\"}。\n\n章节看点：%s\n\n正文：\n%s", i, brief, content))
-			score := pickCompatInt(review["score"], 0)
-			_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).Updates(map[string]any{"review_result": jsonString(review, "{}"), "updated_at": time.Now()}).Error
-			h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "chapter_number": i, "type": "REVIEW", "content": fmt.Sprintf("审稿结果: 得分 %d/10", score)})
-			if score < minScore {
-				adjustment = "请根据以下审稿建议重写本章：\n评价：" + firstPayloadText(review, "comments") + "\n建议：" + firstPayloadText(review, "suggestions")
-				continue
-			}
-
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_ANALYZE", i), "updated_at": time.Now()}).Error
-			analysis := h.aiWorkflowJSONCtx(ctx, userID, "short_story_chapter_analyze", modelID, fmt.Sprintf("请分析短篇小说第%d章，输出JSON：{\"chapterSummary\":\"本章摘要\",\"needOutlineUpdate\":false,\"outlineUpdateSuggestion\":\"\",\"needHookUpdate\":false,\"hookUpdateGuidance\":\"\"}。\n\n故事设定：%s\n\n大纲：%s\n\n正文：\n%s", i, setting, outline, content))
-			_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).Updates(map[string]any{"analysis_result": jsonString(analysis, "{}"), "status": "COMPLETED", "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_DECIDE", i), "updated_at": time.Now()}).Error
-			if boolFromAny(analysis["needOutlineUpdate"]) && boolDefault(novel["enable_outline_update"], true) {
-				outline = h.aiWorkflowTextCtx(ctx, userID, "short_story_outline_update", modelID, "请根据本章内容和建议更新短篇小说大纲。\n\n原大纲：\n"+outline+"\n\n建议：\n"+firstPayloadText(analysis, "outlineUpdateSuggestion")+"\n\n本章正文：\n"+content)
-				_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"outline": outline, "updated_at": time.Now()}).Error
-			}
-			if boolFromAny(analysis["needHookUpdate"]) && i < chapterCount {
-				h.updateShortFutureHooks(ctx, userID, id, i+1, chapterCount, modelID, firstPayloadText(analysis, "hookUpdateGuidance"))
-			}
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_COMMIT", i), "current_chapter": i, "updated_at": time.Now()}).Error
-			totalWords += wordCount
-			completed = true
-			h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "chapter_number": i, "type": "SUCCESS", "content": "第" + strconv.Itoa(i) + "章完成"})
-			break
+		task := chapterWritingTask(novel, i, chapterCount)
+		task.setting, task.outline, task.previous, task.brief = setting, outline, previousContent, brief
+		content, err := h.writeAndReview(ctx, id, userID, novel, i, task, false)
+		if err != nil {
+			return err
 		}
-		if !completed {
-			_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).Updates(map[string]any{"status": "FAILED", "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_FAILED", i), "updated_at": time.Now()}).Error
-			return fmt.Errorf("第%d章生成失败，已达最大重试次数", i)
-		}
-	}
-	// totalWords only counts this run's chapters; on resume it must be added to
-	// the previously persisted total instead of overwriting it.
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{
-		"status":          "COMPLETED",
-		"active_step":     "COMPLETED",
-		"current_chapter": chapterCount,
-		"total_words":     gorm.Expr("COALESCE(total_words, 0) + ?", totalWords),
-		"updated_at":      time.Now(),
-	}).Error
-	return nil
-}
 
-func (h *CompatHandler) runShortStoryWorkflow(c *gin.Context) {
-	id := paramInt64(c, "id")
-	novel := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT * FROM short_novels WHERE id = ?`, id).Scan(&novel).Error
-	if len(novel) == 0 {
-		response.Error(c, http.StatusNotFound, "短篇小说不存在")
-		return
-	}
-	if asString(novel["status"]) == "COMPLETED" {
-		response.Error(c, http.StatusBadRequest, "小说已完成，无需再次生成")
-		return
-	}
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": "STORY_SETTING", "updated_at": time.Now()}).Error
-	modelID := workflowModelID(novel)
-	setting := h.aiWorkflowText(c, "短篇小说故事设定", modelID, "请为短篇小说生成故事设定，包含世界观、人物、风格、核心冲突。\n\n"+workflowContext(novel))
-	outline := h.aiWorkflowText(c, "短篇小说大纲", modelID, "请为短篇小说生成完整大纲和章节走向。\n\n故事设定：\n"+setting+"\n\n"+workflowContext(novel))
-	hooks := h.aiWorkflowText(c, "短篇小说章节看点", modelID, "请为每一章生成标题和一句话剧情核心。\n\n大纲：\n"+outline)
-	prologue := h.aiWorkflowText(c, "短篇小说导语", modelID, "请为短篇小说生成黄金开头导语。\n\n"+outline)
-	updates := map[string]any{"story_setting": setting, "outline": outline, "hooks_json": hooks, "prologue": prologue, "active_step": "CHAPTER_1_GENERATE", "updated_at": time.Now()}
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(updates).Error
-	chapterCount := pickCompatInt(novel["chapter_count"], 10)
-	if chapterCount > maxWorkflowItemCount {
-		_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": fmt.Sprintf("章节数量不能超过 %d", maxWorkflowItemCount), "updated_at": time.Now()}).Error
-		return
-	}
-	table := h.shortChapterTable()
-	totalWords := 0
-	for i := 1; i <= chapterCount; i++ {
-		start := time.Now()
-		content := h.aiWorkflowText(c, fmt.Sprintf("短篇第%d章生成", i), modelID, fmt.Sprintf("请生成短篇小说第%d章正文。\n\n故事设定：\n%s\n\n大纲：\n%s\n\n章节看点：\n%s", i, setting, outline, hooks))
-		wordCount := len([]rune(content))
-		totalWords += wordCount
-		record := map[string]any{
-			"novel_id":        id,
-			"chapter_number":  i,
-			"title":           fmt.Sprintf("第%d章", i),
-			"brief":           hooks,
-			"content":         content,
-			"word_count":      wordCount,
-			"status":          "COMPLETED",
-			"generation_time": time.Since(start).Milliseconds(),
-			"updated_at":      time.Now(),
+		if err := h.updateRunningWorkflow(ctx, "short_novels", id, map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_ANALYZE", i), "updated_at": time.Now()}); err != nil {
+			return err
 		}
-		_ = h.services.DB.Table(table).Clauses(upsertClause([]string{"novel_id", "chapter_number"}, record)).Create(record).Error
-		h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "chapter_number": i, "type": "CHAPTER_GENERATE", "content": "第" + strconv.Itoa(i) + "章生成完成", "detail": truncateRunes(content, 500)})
+		analysis, err := h.callWorkflowJSON(ctx, userID, "short_story_chapter_analyze", modelID, fmt.Sprintf("请分析短篇小说第%d章，输出JSON：{\"chapterSummary\":\"本章摘要\",\"needOutlineUpdate\":false,\"outlineUpdateSuggestion\":\"\",\"needHookUpdate\":false,\"hookUpdateGuidance\":\"\"}。\n\n故事设定：%s\n\n大纲：%s\n\n正文：\n%s", i, setting, outline, content))
+		if err != nil {
+			return err
+		}
+		if err := h.updateRunningWorkflow(ctx, "short_novels", id, map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_DECIDE", i), "updated_at": time.Now()}); err != nil {
+			return err
+		}
+		if boolFromAny(analysis["needOutlineUpdate"]) && boolDefault(novel["enable_outline_update"], true) {
+			outline, err = h.callWorkflowText(ctx, userID, "short_story_outline_update", modelID, "请根据本章内容和建议更新短篇小说大纲。\n\n原大纲：\n"+outline+"\n\n建议：\n"+firstPayloadText(analysis, "outlineUpdateSuggestion")+"\n\n本章正文：\n"+content)
+			if err != nil {
+				return err
+			}
+			if err := h.updateRunningWorkflow(ctx, "short_novels", id, map[string]any{"outline": outline}); err != nil {
+				return err
+			}
+		}
+		if boolFromAny(analysis["needHookUpdate"]) && i < chapterCount {
+			if err := h.updateShortFutureHooks(ctx, userID, id, i+1, chapterCount, modelID, firstPayloadText(analysis, "hookUpdateGuidance")); err != nil {
+				return err
+			}
+		}
+		if err := h.services.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := updateRunningWorkflow(tx, "short_novels", id, map[string]any{"active_step": fmt.Sprintf("CHAPTER_%d_COMMIT", i), "current_chapter": i}); err != nil {
+				return err
+			}
+			return tx.Table(table).Where("novel_id = ? AND chapter_number = ?", id, i).
+				Updates(map[string]any{"analysis_result": jsonString(analysis, "{}"), "status": "COMPLETED", "updated_at": time.Now()}).Error
+		}); err != nil {
+			return err
+		}
+		h.insertWorkflowLog("workflow_logs", map[string]any{"novel_id": id, "chapter_number": i, "type": "SUCCESS", "content": "第" + strconv.Itoa(i) + "章完成"})
 	}
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"status": "COMPLETED", "active_step": "COMPLETED", "current_chapter": chapterCount, "total_words": totalWords, "updated_at": time.Now()}).Error
-	c.Status(http.StatusOK)
+	return h.finishCreativeWorkflow(ctx, "short_novels", id, table, "novel_id")
 }
 
 func (h *CompatHandler) retryShortStoryChapter(c *gin.Context) {
-	id := paramInt64(c, "id")
-	chapterNumber := paramInt64(c, "chapterNumber")
-	table := h.shortChapterTable()
-	_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ?", id, chapterNumber).Updates(map[string]any{
-		"status": "PENDING", "content": nil, "review_result": nil, "analysis_result": nil, "last_adjustment": nil, "word_count": 0, "generation_time": nil, "updated_at": time.Now(),
-	}).Error
-	_ = h.services.DB.Table("short_novels").Where("id = ?", id).Updates(map[string]any{"current_chapter": chapterNumber - 1, "current_retry_count": 0, "active_step": fmt.Sprintf("CHAPTER_%d_GENERATE", chapterNumber), "status": "WORKFLOW_PAUSED", "updated_at": time.Now()}).Error
-	c.Status(http.StatusOK)
-}
-
-func (h *CompatHandler) runVideoScriptWorkflow(c *gin.Context) {
-	id := paramInt64(c, "id")
-	script := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT * FROM video_scripts WHERE id = ?`, id).Scan(&script).Error
-	if len(script) == 0 {
-		response.Error(c, http.StatusNotFound, "剧本不存在")
-		return
-	}
-	if asString(script["status"]) == "COMPLETED" {
-		response.Error(c, http.StatusBadRequest, "剧本已完成，无需再次生成")
-		return
-	}
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": "STORY_SETTING", "updated_at": time.Now()}).Error
-	modelID := workflowModelID(script)
-	setting := h.aiWorkflowText(c, "视频脚本系列设定", modelID, "请为短视频连续剧生成系列设定，包含世界观、人物、风格和连续性规则。\n\n"+workflowContext(script))
-	outline := h.aiWorkflowText(c, "视频脚本系列大纲", modelID, "请为短视频连续剧生成系列大纲。\n\n"+setting+"\n\n"+workflowContext(script))
-	hooks := h.aiWorkflowText(c, "视频脚本每集看点", modelID, "请为每集生成标题、一句话核心和悬念。\n\n"+outline)
-	prologue := h.aiWorkflowText(c, "视频脚本导语", modelID, "请生成短视频系列开场钩子。\n\n"+outline)
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"script_setting": setting, "outline": outline, "hooks_json": hooks, "prologue": prologue, "active_step": "EPISODE_1_GENERATE", "updated_at": time.Now()}).Error
-	episodeCount := pickCompatInt(script["episode_count"], 10)
-	if episodeCount > maxWorkflowItemCount {
-		_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": fmt.Sprintf("集数不能超过 %d", maxWorkflowItemCount), "updated_at": time.Now()}).Error
-		return
-	}
-	totalWords := 0
-	for i := 1; i <= episodeCount; i++ {
-		start := time.Now()
-		content := h.aiWorkflowText(c, fmt.Sprintf("视频脚本第%d集生成", i), modelID, fmt.Sprintf("请生成第%d集短视频脚本，包含分镜/旁白/画面/节奏。\n\n系列设定：\n%s\n\n大纲：\n%s\n\n每集看点：\n%s", i, setting, outline, hooks))
-		wordCount := len([]rune(content))
-		totalWords += wordCount
-		record := map[string]any{
-			"script_id":       id,
-			"episode_number":  i,
-			"title":           fmt.Sprintf("第%d集", i),
-			"brief":           hooks,
-			"storyboard":      content,
-			"content":         content,
-			"word_count":      wordCount,
-			"status":          "COMPLETED",
-			"generation_time": time.Since(start).Milliseconds(),
-			"updated_at":      time.Now(),
-		}
-		_ = h.services.DB.Table("video_script_episodes").Clauses(upsertClause([]string{"script_id", "episode_number"}, record)).Create(record).Error
-		h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "episode_number": i, "type": "EPISODE_GENERATE", "content": "第" + strconv.Itoa(i) + "集生成完成", "detail": truncateRunes(content, 500)})
-	}
-	_ = totalWords
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "COMPLETED", "active_step": "COMPLETED", "current_episode": episodeCount, "updated_at": time.Now()}).Error
-	c.Status(http.StatusOK)
-}
-
-func (h *CompatHandler) runVideoScriptWorkflowJob(ctx context.Context, id, userID int64) {
-	script := map[string]any{}
-	_ = h.services.DB.Raw(`SELECT * FROM video_scripts WHERE id = ?`, id).Scan(&script).Error
-	if len(script) == 0 || asString(script["status"]) == "COMPLETED" {
-		return
-	}
-	if err := h.runVideoScriptWorkflowCore(ctx, id, userID, script); err != nil {
-		h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "type": "ERROR", "content": service.SanitizeErrorLog(err.Error(), 2000)})
-		_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": err.Error(), "updated_at": time.Now()}).Error
-	}
+	h.retryCreativeWorkflowItem(c, "short_novels", h.shortChapterTable(), "novel_id", "chapter_number", "current_chapter", "chapterNumber", "CHAPTER")
 }
 
 func (h *CompatHandler) runVideoScriptWorkflowCore(ctx context.Context, id, userID int64, script map[string]any) error {
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": "STORY_SETTING", "updated_at": time.Now()}).Error
 	modelID := workflowModelID(script)
-	setting := h.aiWorkflowTextCtx(ctx, userID, "视频脚本系列设定", modelID, "请为短视频连续剧生成系列设定，包含世界观、人物、风格和连续性规则。\n\n"+workflowContext(script))
-	outline := h.aiWorkflowTextCtx(ctx, userID, "视频脚本系列大纲", modelID, "请为短视频连续剧生成系列大纲。\n\n"+setting+"\n\n"+workflowContext(script))
-	hooks := h.aiWorkflowTextCtx(ctx, userID, "视频脚本每集看点", modelID, "请为每集生成标题、一句话核心和悬念。\n\n"+outline)
-	prologue := h.aiWorkflowTextCtx(ctx, userID, "视频脚本导语", modelID, "请生成短视频系列开场钩子。\n\n"+outline)
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"script_setting": setting, "outline": outline, "hooks_json": hooks, "prologue": prologue, "active_step": "EPISODE_1_GENERATE", "updated_at": time.Now()}).Error
+	setting, outline, hooks, err := h.prepareCreativeWorkflow(ctx, userID, "video_scripts", id, script, modelID, "script_setting", "视频脚本", "系列设定", "集")
+	if err != nil {
+		return err
+	}
 	episodeCount := pickCompatInt(script["episode_count"], 10)
 	if episodeCount > maxWorkflowItemCount {
-		_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "FAILED", "error_message": fmt.Sprintf("集数不能超过 %d", maxWorkflowItemCount), "updated_at": time.Now()}).Error
-		return nil
+		return fmt.Errorf("集数不能超过 %d", maxWorkflowItemCount)
 	}
-	h.ensureVideoWorkflowEpisodes(id, episodeCount, hooks)
+	if err := h.ensureVideoWorkflowEpisodes(ctx, id, episodeCount, hooks); err != nil {
+		return err
+	}
 	startEpisode := pickCompatInt(script["current_episode"], 0) + 1
 	if startEpisode < 1 {
 		startEpisode = 1
@@ -844,63 +636,53 @@ func (h *CompatHandler) runVideoScriptWorkflowCore(ctx context.Context, id, user
 	for i := startEpisode; i <= episodeCount; i++ {
 		previousContent := h.workflowPreviousContent("video_script_episodes", "script_id", id, "episode_number", i, "analysis_result")
 		brief := h.workflowBrief("video_script_episodes", "script_id", id, "episode_number", i, hooks)
-		maxRetry := pickCompatInt(script["max_retry_per_episode"], 3)
-		minScore := pickCompatInt(script["min_pass_score"], 7)
-		adjustment := ""
-		completed := false
-		for retry := 0; retry < maxRetry; retry++ {
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "WORKFLOW_RUNNING", "active_step": fmt.Sprintf("EPISODE_%d_GENERATE", i), "current_retry_count": retry, "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).Updates(map[string]any{"status": valueOr(map[bool]string{true: "REVISING", false: "GENERATING"}[retry > 0], "GENERATING"), "last_adjustment": nullableString(adjustment), "updated_at": time.Now()}).Error
-			start := time.Now()
-			content := h.aiWorkflowTextCtx(ctx, userID, fmt.Sprintf("视频脚本第%d集生成", i), modelID, fmt.Sprintf("请生成第%d集短视频脚本，包含分镜/旁白/画面/节奏。\n\n系列设定：\n%s\n\n大纲：\n%s\n\n前文：\n%s\n\n本集看点：\n%s\n\n模式：%s\n格式：%s\n目标秒数：%d\n镜头数：%d\n返工要求：\n%s", i, setting, outline, previousContent, brief, asString(script["mode"]), asString(script["script_format"]), pickCompatInt(script["target_seconds"], 60), pickCompatInt(script["scene_count"], 20), adjustment))
-			wordCount := len([]rune(content))
-			_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).Updates(map[string]any{"content": content, "storyboard": content, "word_count": wordCount, "status": "REVIEWING", "generation_time": int64(time.Since(start).Seconds()), "updated_at": time.Now()}).Error
-			h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "episode_number": i, "type": "ACTION", "content": "第" + strconv.Itoa(i) + "集生成完成，进入审稿", "detail": truncateRunes(content, 500)})
-
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_REVIEW", i), "updated_at": time.Now()}).Error
-			review := h.aiWorkflowJSONCtx(ctx, userID, "video_script_episode_review", modelID, fmt.Sprintf("请审稿短视频第%d集脚本，输出JSON：{\"score\":0-10,\"comments\":\"评价\",\"suggestions\":\"修改建议\"}。\n\n本集看点：%s\n\n脚本：\n%s", i, brief, content))
-			score := pickCompatInt(review["score"], 0)
-			_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).Updates(map[string]any{"review_result": jsonString(review, "{}"), "updated_at": time.Now()}).Error
-			h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "episode_number": i, "type": "REVIEW", "content": fmt.Sprintf("审稿结果: 得分 %d/10", score)})
-			if score < minScore {
-				adjustment = "请根据以下审稿建议重写本集：\n评价：" + firstPayloadText(review, "comments") + "\n建议：" + firstPayloadText(review, "suggestions") + "\n要求：短平快、全程高能、画面具体可拍、每3-5秒一个钩子/反转。"
-				continue
-			}
-
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_ANALYZE", i), "updated_at": time.Now()}).Error
-			analysis := h.aiWorkflowJSONCtx(ctx, userID, "video_script_episode_analyze", modelID, fmt.Sprintf("请分析短视频第%d集，输出JSON：{\"episodeSummary\":\"本集摘要\",\"needOutlineUpdate\":false,\"outlineUpdateSuggestion\":\"\",\"needHookUpdate\":false,\"hookUpdateGuidance\":\"\"}。\n\n系列设定：%s\n\n大纲：%s\n\n脚本：\n%s", i, setting, outline, content))
-			_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).Updates(map[string]any{"analysis_result": jsonString(analysis, "{}"), "status": "COMPLETED", "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_DECIDE", i), "updated_at": time.Now()}).Error
-			if boolFromAny(analysis["needOutlineUpdate"]) && boolDefault(script["enable_outline_update"], true) {
-				outline = h.aiWorkflowTextCtx(ctx, userID, "video_script_outline_update", modelID, "请根据本集内容和建议更新短视频系列大纲。\n\n原大纲：\n"+outline+"\n\n建议：\n"+firstPayloadText(analysis, "outlineUpdateSuggestion")+"\n\n本集脚本：\n"+content)
-				_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"outline": outline, "updated_at": time.Now()}).Error
-			}
-			if boolFromAny(analysis["needHookUpdate"]) && i < episodeCount {
-				h.updateVideoFutureHooks(ctx, userID, id, i+1, episodeCount, modelID, firstPayloadText(analysis, "hookUpdateGuidance"))
-			}
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_COMMIT", i), "current_episode": i, "updated_at": time.Now()}).Error
-			completed = true
-			h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "episode_number": i, "type": "SUCCESS", "content": "第" + strconv.Itoa(i) + "集完成"})
-			break
+		task := episodeWritingTask(script, i, episodeCount)
+		task.setting, task.outline, task.previous, task.brief = setting, outline, previousContent, brief
+		content, err := h.writeAndReview(ctx, id, userID, script, i, task, true)
+		if err != nil {
+			return err
 		}
-		if !completed {
-			_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).Updates(map[string]any{"status": "FAILED", "updated_at": time.Now()}).Error
-			_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_FAILED", i), "updated_at": time.Now()}).Error
-			return fmt.Errorf("第%d集生成失败，已达最大重试次数", i)
+
+		if err := h.updateRunningWorkflow(ctx, "video_scripts", id, map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_ANALYZE", i), "updated_at": time.Now()}); err != nil {
+			return err
 		}
+		analysis, err := h.callWorkflowJSON(ctx, userID, "video_script_episode_analyze", modelID, fmt.Sprintf("请分析短视频第%d集，输出JSON：{\"episodeSummary\":\"本集摘要\",\"needOutlineUpdate\":false,\"outlineUpdateSuggestion\":\"\",\"needHookUpdate\":false,\"hookUpdateGuidance\":\"\"}。\n\n系列设定：%s\n\n大纲：%s\n\n脚本：\n%s", i, setting, outline, content))
+		if err != nil {
+			return err
+		}
+		if err := h.updateRunningWorkflow(ctx, "video_scripts", id, map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_DECIDE", i), "updated_at": time.Now()}); err != nil {
+			return err
+		}
+		if boolFromAny(analysis["needOutlineUpdate"]) && boolDefault(script["enable_outline_update"], true) {
+			outline, err = h.callWorkflowText(ctx, userID, "video_script_outline_update", modelID, "请根据本集内容和建议更新短视频系列大纲。\n\n原大纲：\n"+outline+"\n\n建议：\n"+firstPayloadText(analysis, "outlineUpdateSuggestion")+"\n\n本集脚本：\n"+content)
+			if err != nil {
+				return err
+			}
+			if err := h.updateRunningWorkflow(ctx, "video_scripts", id, map[string]any{"outline": outline}); err != nil {
+				return err
+			}
+		}
+		if boolFromAny(analysis["needHookUpdate"]) && i < episodeCount {
+			if err := h.updateVideoFutureHooks(ctx, userID, id, i+1, episodeCount, modelID, firstPayloadText(analysis, "hookUpdateGuidance")); err != nil {
+				return err
+			}
+		}
+		if err := h.services.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := updateRunningWorkflow(tx, "video_scripts", id, map[string]any{"active_step": fmt.Sprintf("EPISODE_%d_COMMIT", i), "current_episode": i}); err != nil {
+				return err
+			}
+			return tx.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, i).
+				Updates(map[string]any{"analysis_result": jsonString(analysis, "{}"), "status": "COMPLETED", "updated_at": time.Now()}).Error
+		}); err != nil {
+			return err
+		}
+		h.insertWorkflowLog("video_script_logs", map[string]any{"script_id": id, "episode_number": i, "type": "SUCCESS", "content": "第" + strconv.Itoa(i) + "集完成"})
 	}
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"status": "COMPLETED", "active_step": "COMPLETED", "current_episode": episodeCount, "updated_at": time.Now()}).Error
-	return nil
+	return h.finishCreativeWorkflow(ctx, "video_scripts", id, "video_script_episodes", "script_id")
 }
 
 func (h *CompatHandler) retryVideoEpisode(c *gin.Context) {
-	id := paramInt64(c, "id")
-	episodeNumber := paramInt64(c, "episodeNumber")
-	_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ?", id, episodeNumber).Updates(map[string]any{
-		"status": "PENDING", "content": nil, "storyboard": nil, "review_result": nil, "analysis_result": nil, "last_adjustment": nil, "word_count": 0, "generation_time": nil, "updated_at": time.Now(),
-	}).Error
-	_ = h.services.DB.Table("video_scripts").Where("id = ?", id).Updates(map[string]any{"current_episode": episodeNumber - 1, "current_retry_count": 0, "active_step": fmt.Sprintf("EPISODE_%d_GENERATE", episodeNumber), "status": "WORKFLOW_PAUSED", "updated_at": time.Now()}).Error
-	c.Status(http.StatusOK)
+	h.retryCreativeWorkflowItem(c, "video_scripts", "video_script_episodes", "script_id", "episode_number", "current_episode", "episodeNumber", "EPISODE")
 }
 
 func (h *CompatHandler) shortChapterTable() string {
@@ -917,34 +699,6 @@ func (h *CompatHandler) workflowRows(table, foreignKey string, id int64, orderBy
 	}
 	_ = h.services.DB.Raw(`SELECT * FROM `+table+` WHERE `+foreignKey+` = ? ORDER BY `+orderBy, id).Scan(&rows).Error
 	return rows
-}
-
-func (h *CompatHandler) aiWorkflowText(c *gin.Context, taskName, modelID, prompt string) string {
-	result, err := h.services.AI.Call(c.Request.Context(), middleware.CurrentUserID(c), prompt, modelID, nil, nil, taskName)
-	if err != nil || strings.TrimSpace(result.Content) == "" {
-		return "生成失败：" + valueOr(result.ErrorMessage, fmt.Sprint(err))
-	}
-	return result.Content
-}
-
-func (h *CompatHandler) aiWorkflowTextCtx(ctx context.Context, userID int64, taskName, modelID, prompt string) string {
-	result, err := h.services.AI.Call(ctx, userID, prompt, modelID, nil, nil, taskName)
-	if err != nil || strings.TrimSpace(result.Content) == "" {
-		return "生成失败：" + valueOr(result.ErrorMessage, fmt.Sprint(err))
-	}
-	return result.Content
-}
-
-func (h *CompatHandler) aiWorkflowJSONCtx(ctx context.Context, userID int64, taskName, modelID, prompt string) map[string]any {
-	result, err := h.services.AI.Call(ctx, userID, prompt, modelID, nil, nil, taskName)
-	if err != nil {
-		return map[string]any{"score": 0, "comments": valueOr(result.ErrorMessage, fmt.Sprint(err)), "suggestions": "AI调用失败，请重试"}
-	}
-	parsed := parseAIJSONObject(result.Content)
-	if len(parsed) == 0 {
-		return map[string]any{"score": 7, "comments": summarizeCompatText(result.Content, 500), "suggestions": "", "chapterSummary": summarizeCompatText(result.Content, 300)}
-	}
-	return parsed
 }
 
 func workflowModelID(row map[string]any) string {
@@ -974,12 +728,23 @@ func (h *CompatHandler) insertWorkflowLog(table string, record map[string]any) {
 	_ = h.services.DB.Table(table).Create(record).Error
 }
 
-func (h *CompatHandler) ensureShortWorkflowChapters(novelID int64, chapterCount int, hooks string) {
+func (h *CompatHandler) ensureShortWorkflowChapters(ctx context.Context, novelID int64, chapterCount int, hooks string) error {
 	table := h.shortChapterTable()
 	if !h.services.Schema.TableExists(table) {
-		return
+		return fmt.Errorf("工作流章节表不存在")
+	}
+	var existing []int
+	if err := h.services.DB.WithContext(ctx).Table(table).Where("novel_id = ?", novelID).Pluck("chapter_number", &existing).Error; err != nil {
+		return err
+	}
+	existingNumbers := make(map[int]struct{}, len(existing))
+	for _, number := range existing {
+		existingNumbers[number] = struct{}{}
 	}
 	for i := 1; i <= chapterCount; i++ {
+		if _, ok := existingNumbers[i]; ok {
+			continue
+		}
 		record := map[string]any{
 			"novel_id":       novelID,
 			"chapter_number": i,
@@ -988,8 +753,14 @@ func (h *CompatHandler) ensureShortWorkflowChapters(novelID int64, chapterCount 
 			"status":         "PENDING",
 			"updated_at":     time.Now(),
 		}
-		_ = h.services.DB.Table(table).Clauses(upsertClause([]string{"novel_id", "chapter_number"}, record)).Create(record).Error
+		// Some deployed schemas lack the expected unique key, so check and
+		// create only missing chapters instead of relying on an upsert clause.
+		if err := h.services.DB.WithContext(ctx).Table(table).Create(record).Error; err != nil {
+			return err
+		}
+		existingNumbers[i] = struct{}{}
 	}
+	return nil
 }
 
 func (h *CompatHandler) workflowPreviousContent(table, foreignKey string, ownerID int64, numberColumn string, currentNumber int, analysisColumn string) string {
@@ -1006,7 +777,7 @@ func (h *CompatHandler) workflowPreviousContent(table, foreignKey string, ownerI
 		builder.WriteString("【前文记忆锚点】\n")
 		for _, row := range rows[:len(rows)-1] {
 			builder.WriteString(fmt.Sprintf("第%d章 %s：", pickCompatInt(row[numberColumn], 0), firstPayloadText(row, "title")))
-			analysis := parseJSONObject(row[analysisColumn])
+			analysis := decodeWorkflowObject(asString(row[analysisColumn]))
 			summary := firstPayloadText(analysis, "chapterSummary", "episodeSummary", "summary")
 			if summary == "" {
 				summary = summarizeCompatText(asString(row["content"]), 300)
@@ -1040,32 +811,49 @@ func nullableString(value string) any {
 	return value
 }
 
-func (h *CompatHandler) updateShortFutureHooks(ctx context.Context, userID, novelID int64, fromChapter, chapterCount int, modelID, guidance string) {
+func (h *CompatHandler) updateShortFutureHooks(ctx context.Context, userID, novelID int64, fromChapter, chapterCount int, modelID, guidance string) error {
 	table := h.shortChapterTable()
 	prompt := fmt.Sprintf("请根据调整建议更新短篇小说第%d章到第%d章的标题和剧情核心。只输出JSON数组，每项包含 chapterNumber,title,core。\n\n调整建议：%s", fromChapter, chapterCount, guidance)
-	items := parseAIJSONArray(h.aiWorkflowTextCtx(ctx, userID, "short_story_hooks_update", modelID, prompt))
-	for _, item := range items {
-		row := parseJSONObject(item)
-		number := pickCompatInt(row["chapterNumber"], 0)
-		if number < fromChapter || number > chapterCount {
-			continue
+	_, err := h.callWorkflowText(ctx, userID, "short_story_hooks_update", modelID, prompt, func(tx *gorm.DB, content string) error {
+		items := parseAIJSONArray(content)
+		for _, item := range items {
+			row := parseJSONObject(item)
+			number := pickCompatInt(row["chapterNumber"], 0)
+			if number < fromChapter || number > chapterCount {
+				continue
+			}
+			updates := map[string]any{"updated_at": time.Now()}
+			if title := firstPayloadText(row, "title"); title != "" {
+				updates["title"] = title
+			}
+			if core := firstPayloadText(row, "core", "brief"); core != "" {
+				updates["brief"] = core
+			}
+			if err := tx.Table(table).Where("novel_id = ? AND chapter_number = ? AND status <> 'COMPLETED'", novelID, number).Updates(updates).Error; err != nil {
+				return err
+			}
 		}
-		updates := map[string]any{"updated_at": time.Now()}
-		if title := firstPayloadText(row, "title"); title != "" {
-			updates["title"] = title
-		}
-		if core := firstPayloadText(row, "core", "brief"); core != "" {
-			updates["brief"] = core
-		}
-		_ = h.services.DB.Table(table).Where("novel_id = ? AND chapter_number = ? AND status <> 'COMPLETED'", novelID, number).Updates(updates).Error
-	}
+		return nil
+	})
+	return err
 }
 
-func (h *CompatHandler) ensureVideoWorkflowEpisodes(scriptID int64, episodeCount int, hooks string) {
+func (h *CompatHandler) ensureVideoWorkflowEpisodes(ctx context.Context, scriptID int64, episodeCount int, hooks string) error {
 	if !h.services.Schema.TableExists("video_script_episodes") {
-		return
+		return fmt.Errorf("工作流章节表不存在")
+	}
+	var existing []int
+	if err := h.services.DB.WithContext(ctx).Table("video_script_episodes").Where("script_id = ?", scriptID).Pluck("episode_number", &existing).Error; err != nil {
+		return err
+	}
+	existingNumbers := make(map[int]struct{}, len(existing))
+	for _, number := range existing {
+		existingNumbers[number] = struct{}{}
 	}
 	for i := 1; i <= episodeCount; i++ {
+		if _, ok := existingNumbers[i]; ok {
+			continue
+		}
 		record := map[string]any{
 			"script_id":      scriptID,
 			"episode_number": i,
@@ -1074,28 +862,38 @@ func (h *CompatHandler) ensureVideoWorkflowEpisodes(scriptID int64, episodeCount
 			"status":         "PENDING",
 			"updated_at":     time.Now(),
 		}
-		_ = h.services.DB.Table("video_script_episodes").Clauses(upsertClause([]string{"script_id", "episode_number"}, record)).Create(record).Error
+		if err := h.services.DB.WithContext(ctx).Table("video_script_episodes").Create(record).Error; err != nil {
+			return err
+		}
+		existingNumbers[i] = struct{}{}
 	}
+	return nil
 }
 
-func (h *CompatHandler) updateVideoFutureHooks(ctx context.Context, userID, scriptID int64, fromEpisode, episodeCount int, modelID, guidance string) {
+func (h *CompatHandler) updateVideoFutureHooks(ctx context.Context, userID, scriptID int64, fromEpisode, episodeCount int, modelID, guidance string) error {
 	prompt := fmt.Sprintf("请根据调整建议更新短视频系列第%d集到第%d集的标题、剧情核心和悬念。只输出JSON数组，每项包含 episodeNumber,title,core。\n\n调整建议：%s", fromEpisode, episodeCount, guidance)
-	items := parseAIJSONArray(h.aiWorkflowTextCtx(ctx, userID, "video_script_hooks_update", modelID, prompt))
-	for _, item := range items {
-		row := parseJSONObject(item)
-		number := pickCompatInt(firstNonNil(row, "episodeNumber", "chapterNumber"), 0)
-		if number < fromEpisode || number > episodeCount {
-			continue
+	_, err := h.callWorkflowText(ctx, userID, "video_script_hooks_update", modelID, prompt, func(tx *gorm.DB, content string) error {
+		items := parseAIJSONArray(content)
+		for _, item := range items {
+			row := parseJSONObject(item)
+			number := pickCompatInt(firstNonNil(row, "episodeNumber", "chapterNumber"), 0)
+			if number < fromEpisode || number > episodeCount {
+				continue
+			}
+			updates := map[string]any{"updated_at": time.Now()}
+			if title := firstPayloadText(row, "title"); title != "" {
+				updates["title"] = title
+			}
+			if core := firstPayloadText(row, "core", "brief"); core != "" {
+				updates["brief"] = core
+			}
+			if err := tx.Table("video_script_episodes").Where("script_id = ? AND episode_number = ? AND status <> 'COMPLETED'", scriptID, number).Updates(updates).Error; err != nil {
+				return err
+			}
 		}
-		updates := map[string]any{"updated_at": time.Now()}
-		if title := firstPayloadText(row, "title"); title != "" {
-			updates["title"] = title
-		}
-		if core := firstPayloadText(row, "core", "brief"); core != "" {
-			updates["brief"] = core
-		}
-		_ = h.services.DB.Table("video_script_episodes").Where("script_id = ? AND episode_number = ? AND status <> 'COMPLETED'", scriptID, number).Updates(updates).Error
-	}
+		return nil
+	})
+	return err
 }
 
 func buildShortWorkflowSteps(novel map[string]any, chapters []map[string]any, chapterCount int) []gin.H {

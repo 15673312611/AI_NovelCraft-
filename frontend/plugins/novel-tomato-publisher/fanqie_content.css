@@ -1,0 +1,520 @@
+#novel-tomato-publisher-root {
+  all: initial;
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 2147483646;
+  color: #3b2823;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+}
+
+#novel-tomato-publisher-progress {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 11px 15px;
+  border: 1px solid #d8ddea;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 28px rgba(32, 46, 77, 0.16);
+  color: #33445f;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -12px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+#novel-tomato-publisher-progress.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.novel-tomato-progress-spinner {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  border: 2px solid #d7def4;
+  border-top-color: #4f72d1;
+  border-radius: 50%;
+  animation: novel-tomato-progress-spin 0.8s linear infinite;
+}
+
+#novel-tomato-publisher-progress.is-complete .novel-tomato-progress-spinner {
+  border-color: #76ad8c;
+  border-top-color: #76ad8c;
+  animation: none;
+}
+
+#novel-tomato-publisher-progress.is-error {
+  border-color: #efd9b0;
+  background: #fffaf0;
+  color: #875b21;
+}
+
+#novel-tomato-publisher-progress.is-error .novel-tomato-progress-spinner {
+  border-color: #e8c98f;
+  border-top-color: #b17b2d;
+  animation: none;
+}
+
+@keyframes novel-tomato-progress-spin {
+  to { transform: rotate(360deg); }
+}
+
+#novel-tomato-publisher-root * {
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.novel-tomato-box {
+  width: 330px;
+  overflow: hidden;
+  border: 1px solid #ead7ce;
+  border-radius: 14px;
+  background: #fffaf7;
+  box-shadow: 0 18px 55px rgba(66, 37, 27, 0.22);
+  transition: width 0.2s ease, height 0.2s ease;
+}
+
+.novel-tomato-box.is-collapsed {
+  width: 190px;
+}
+
+.novel-tomato-box.is-collapsed .novel-tomato-body {
+  display: none;
+}
+
+.novel-tomato-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 14px;
+  background: linear-gradient(116deg, #651f19, #b8472c);
+  color: #fff;
+}
+
+.novel-tomato-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.novel-tomato-brand-mark {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.novel-tomato-brand strong,
+.novel-tomato-brand small {
+  display: block;
+}
+
+.novel-tomato-brand strong {
+  font-size: 13px;
+}
+
+.novel-tomato-brand small {
+  margin-top: 2px;
+  color: #ffddd2;
+  font-size: 10px;
+}
+
+.novel-tomato-icon-button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.novel-tomato-icon-button:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.novel-tomato-body {
+  padding: 14px;
+}
+
+.novel-tomato-plan {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f0e3de;
+}
+
+.novel-tomato-plan strong,
+.novel-tomato-plan span {
+  display: block;
+}
+
+.novel-tomato-plan strong {
+  max-width: 210px;
+  overflow: hidden;
+  color: #4e332b;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.novel-tomato-plan > div > span {
+  margin-top: 4px;
+  color: #a08980;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.novel-tomato-plan > div {
+  min-width: 0;
+}
+
+.novel-tomato-plan > div > span {
+  max-width: 230px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.novel-tomato-online {
+  padding: 4px 7px;
+  border: 1px solid #ccebd5;
+  border-radius: 999px;
+  color: #2e8050;
+  background: #f0fbf3;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.novel-tomato-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 0;
+}
+
+.novel-tomato-summary > div {
+  padding: 9px 10px;
+  border: 1px solid #f0e2dc;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.novel-tomato-summary span,
+.novel-tomato-summary strong {
+  display: block;
+}
+
+.novel-tomato-summary span {
+  color: #a08980;
+  font-size: 10px;
+}
+
+.novel-tomato-summary strong {
+  margin-top: 4px;
+  color: #8d3928;
+  font-size: 16px;
+}
+
+.novel-tomato-queue {
+  max-height: 166px;
+  overflow: auto;
+  border: 1px solid #f0e2dc;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.novel-tomato-queue-row {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #f6eeea;
+}
+
+.novel-tomato-queue-row:last-child {
+  border-bottom: 0;
+}
+
+.novel-tomato-queue-number {
+  color: #9b4938;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.novel-tomato-queue-title {
+  overflow: hidden;
+  color: #63483f;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.novel-tomato-queue-status {
+  color: #ae8b80;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.novel-tomato-queue-empty {
+  padding: 20px 10px;
+  color: #ae958c;
+  font-size: 11px;
+  text-align: center;
+}
+
+.novel-tomato-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.novel-tomato-actions button {
+  min-height: 34px;
+  border: 1px solid #d56c53;
+  border-radius: 7px;
+  background: #fff;
+  color: #a73f2b;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.novel-tomato-actions button:last-child {
+  background: #b7472d;
+  color: #fff;
+}
+
+.novel-tomato-actions button:hover:not(:disabled) {
+  border-color: #8f2f20;
+  background: #fff1ec;
+}
+
+.novel-tomato-actions button:last-child:hover:not(:disabled) {
+  background: #8f2f20;
+}
+
+.novel-tomato-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.novel-tomato-actions button[data-tomato-stop] {
+  grid-column: 1 / -1;
+  border-color: #d8a6a3;
+  background: #fff8f7;
+  color: #a3443d;
+}
+
+.novel-tomato-actions button[data-tomato-stop]:hover:not(:disabled) {
+  border-color: #be7772;
+  background: #fff0ef;
+}
+
+.novel-tomato-actions button[data-tomato-stop][hidden] {
+  display: none;
+}
+
+.novel-tomato-status {
+  min-height: 30px;
+  margin-top: 10px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  color: #6f5a51;
+  background: #fff5f0;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.novel-tomato-status.is-error {
+  color: #a52820;
+  background: #fff0ef;
+}
+
+.novel-tomato-safe-note {
+  margin-top: 8px;
+  color: #b0968d;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.novel-tomato-publisher-highlight {
+  outline: 3px solid rgba(226, 91, 55, 0.65) !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 7px rgba(226, 91, 55, 0.12) !important;
+}
+
+@media (max-width: 700px) {
+  #novel-tomato-publisher-root {
+    right: 10px;
+    bottom: 10px;
+    left: 10px;
+  }
+
+  .novel-tomato-box,
+  .novel-tomato-box.is-collapsed {
+    width: 100%;
+  }
+}
+
+/* 最终暖色中性主题：米白底、墨绿操作色、低饱和金色提示。 */
+#novel-tomato-publisher-root { color: #40584a; }
+.novel-tomato-box { border-color: #dfe2d8; background: #fbfaf6; box-shadow: 0 22px 60px rgba(55, 61, 49, 0.2); }
+.novel-tomato-header { background: linear-gradient(118deg, #263f38, #6f8a78); }
+.novel-tomato-brand small { color: #dce9d9; }
+.novel-tomato-body { background: #fbfaf6; }
+.novel-tomato-plan { border-color: #e6e8df; }
+.novel-tomato-plan strong { color: #40584a; }
+.novel-tomato-plan > div > span { color: #879188; }
+.novel-tomato-summary > div, .novel-tomato-queue { border-color: #e4e6de; }
+.novel-tomato-summary span { color: #89928a; }
+.novel-tomato-summary strong { color: #66836f; }
+.novel-tomato-queue-row { border-color: #eff0ea; }
+.novel-tomato-queue-number { color: #69806c; }
+.novel-tomato-queue-title { color: #596d60; }
+.novel-tomato-queue-status { color: #89958c; }
+.novel-tomato-actions button { border-color: #9bad91; color: #58715e; }
+.novel-tomato-actions button:last-child { border-color: #66836f; background: #66836f; box-shadow: 0 7px 14px rgba(83, 118, 96, 0.2); }
+.novel-tomato-actions button:hover:not(:disabled) { border-color: #789178; background: #f0f5ee; }
+.novel-tomato-actions button:last-child:hover:not(:disabled) { background: #567460; }
+.novel-tomato-status { color: #617166; background: #f0f5ee; }
+.novel-tomato-status.is-error { color: #8a6d3c; background: #fbf6e9; }
+.novel-tomato-safe-note { color: #8d988f; }
+.novel-tomato-publisher-highlight { outline-color: rgba(102, 131, 111, 0.72) !important; box-shadow: 0 0 0 7px rgba(102, 131, 111, 0.13) !important; }
+
+/* 插件面板与写作页统一为轻量编辑器风格。 */
+#novel-tomato-publisher-root { color: #34353d; }
+.novel-tomato-box { width: 348px; border: 1px solid #dfdfe5; border-radius: 12px; background: #fff; box-shadow: 0 16px 42px rgba(31, 31, 38, .15); }
+.novel-tomato-box.is-collapsed { width: 198px; }
+.novel-tomato-header { padding: 13px 15px; border-bottom: 1px solid #e9e9ed; background: #fff; color: #292a31; }
+.novel-tomato-brand-mark { width: 31px; height: 31px; border: 0; border-radius: 8px; color: #7657d9; background: #f0eefb; }
+.novel-tomato-brand strong { color: #34353d; }
+.novel-tomato-brand small { color: #90919a; }
+.novel-tomato-icon-button { color: #747680; background: #f4f4f6; }
+.novel-tomato-icon-button:hover { background: #ecebf0; }
+.novel-tomato-body { padding: 15px; background: #fff; }
+.novel-tomato-plan { border-color: #e9e9ed; }
+.novel-tomato-plan strong { color: #34353d; }
+.novel-tomato-plan > div > span { color: #888a93; }
+.novel-tomato-online { border-color: #d4e9dc; color: #398061; background: #f5fbf7; }
+.novel-tomato-summary { padding: 12px 0; }
+.novel-tomato-summary > div, .novel-tomato-queue { border-color: #e3e3e7; box-shadow: none; }
+.novel-tomato-summary span { color: #8b8d96; }
+.novel-tomato-summary strong { color: #7657d9; }
+.novel-tomato-queue-row { border-color: #f0f0f2; }
+.novel-tomato-queue-number { color: #6a5aab; }
+.novel-tomato-queue-title { color: #5b5d66; }
+.novel-tomato-queue-status { color: #90919a; }
+.novel-tomato-actions button { min-height: 35px; border-color: #d8d6e7; border-radius: 7px; color: #6654ad; background: #fff; }
+.novel-tomato-actions button:last-child, .novel-tomato-actions button:last-child:hover:not(:disabled) { border-color: #7657d9; background: #7657d9; color: #fff; box-shadow: 0 4px 10px rgba(118, 87, 217, .18); }
+.novel-tomato-actions button:hover:not(:disabled) { border-color: #a899df; background: #faf9ff; }
+.novel-tomato-status { color: #686a75; background: #f7f6fc; }
+.novel-tomato-status.is-error { color: #876d42; background: #fcf8ef; }
+.novel-tomato-safe-note { color: #999aa2; }
+.novel-tomato-publisher-highlight { outline-color: rgba(118, 87, 217, .68) !important; box-shadow: 0 0 0 6px rgba(118, 87, 217, .12) !important; }
+
+/* 轻量版悬浮面板 */
+.novel-tomato-box { background: #fdfdfa; box-shadow: 0 18px 48px rgba(71, 83, 72, 0.16); }
+.novel-tomato-header { background: linear-gradient(118deg, #718e7c, #a9bea5); }
+.novel-tomato-body { background: #fdfdfa; }
+.novel-tomato-summary > div, .novel-tomato-queue { box-shadow: 0 2px 8px rgba(70, 84, 70, 0.035); }
+.novel-tomato-actions button { background: #fff; color: #58715e; }
+.novel-tomato-actions button:last-child,
+.novel-tomato-actions button:last-child:hover:not(:disabled) { border-color: #bfd4c2; background: #dcebdd; color: #31543d; box-shadow: 0 5px 12px rgba(91, 130, 99, 0.12); }
+.novel-tomato-actions button:hover:not(:disabled) { background: #f3f8f1; }
+.novel-tomato-status { background: #f2f7f0; }
+
+@media (max-width: 700px) {
+  .novel-tomato-box,
+  .novel-tomato-box.is-collapsed { width: 100%; }
+}
+
+/* 最终插件界面：浅色工作台，避免深色背景与文字混在一起。 */
+#novel-tomato-publisher-root { color: #26272d !important; }
+#novel-tomato-publisher-root .novel-tomato-box,
+#novel-tomato-publisher-root .novel-tomato-box.is-collapsed { border: 1px solid #dedee5 !important; border-radius: 12px !important; background: #ffffff !important; box-shadow: 0 14px 36px rgba(32, 33, 39, .12) !important; }
+#novel-tomato-publisher-root .novel-tomato-header { border-bottom: 1px solid #e6e6eb !important; background: #ffffff !important; color: #282930 !important; }
+#novel-tomato-publisher-root .novel-tomato-brand-mark { border: 0 !important; border-radius: 8px !important; color: #6b52c3 !important; background: #f0edfb !important; }
+#novel-tomato-publisher-root .novel-tomato-brand strong { color: #2d2e35 !important; }
+#novel-tomato-publisher-root .novel-tomato-brand small { color: #858691 !important; }
+#novel-tomato-publisher-root .novel-tomato-icon-button { color: #696b75 !important; background: #f3f3f5 !important; }
+#novel-tomato-publisher-root .novel-tomato-icon-button:hover { background: #e9e8ed !important; }
+#novel-tomato-publisher-root .novel-tomato-body { background: #ffffff !important; }
+#novel-tomato-publisher-root .novel-tomato-plan { border-color: #e8e8ed !important; }
+#novel-tomato-publisher-root .novel-tomato-plan strong { color: #36373f !important; }
+#novel-tomato-publisher-root .novel-tomato-plan > div > span { color: #898b95 !important; }
+#novel-tomato-publisher-root .novel-tomato-online { border-color: #d5eadc !important; color: #327a58 !important; background: #f5fbf7 !important; }
+#novel-tomato-publisher-root .novel-tomato-summary > div,
+#novel-tomato-publisher-root .novel-tomato-queue { border-color: #e3e3e8 !important; background: #ffffff !important; box-shadow: none !important; }
+#novel-tomato-publisher-root .novel-tomato-summary span { color: #8a8c95 !important; }
+#novel-tomato-publisher-root .novel-tomato-summary strong { color: #6b52c3 !important; }
+#novel-tomato-publisher-root .novel-tomato-queue-row { border-color: #f0f0f2 !important; }
+#novel-tomato-publisher-root .novel-tomato-queue-number { color: #6652a2 !important; }
+#novel-tomato-publisher-root .novel-tomato-queue-title { color: #555761 !important; }
+#novel-tomato-publisher-root .novel-tomato-queue-status { color: #94959d !important; }
+#novel-tomato-publisher-root .novel-tomato-actions button { border: 1px solid #d8d5e9 !important; border-radius: 7px !important; background: #ffffff !important; color: #5e4aa8 !important; box-shadow: none !important; }
+#novel-tomato-publisher-root .novel-tomato-actions button:last-child,
+#novel-tomato-publisher-root .novel-tomato-actions button:last-child:hover:not(:disabled) { border-color: #c6bce8 !important; background: #eeeafb !important; color: #4f3b95 !important; box-shadow: none !important; }
+#novel-tomato-publisher-root .novel-tomato-actions button:hover:not(:disabled) { border-color: #aaa0d5 !important; background: #f8f7fd !important; }
+#novel-tomato-publisher-root .novel-tomato-status { color: #666872 !important; background: #f7f6fb !important; }
+#novel-tomato-publisher-root .novel-tomato-status.is-error { color: #80683d !important; background: #fcf8ef !important; }
+#novel-tomato-publisher-root .novel-tomato-safe-note { color: #999aa2 !important; }
+
+/* 插件悬浮面板主题 */
+#novel-tomato-publisher-root { color: #304463; }
+.novel-tomato-box { width: 356px; border-color: #d7e2f2; border-radius: 18px; background: #f8faff; box-shadow: 0 22px 60px rgba(31, 54, 96, 0.2); }
+.novel-tomato-box.is-collapsed { width: 204px; }
+.novel-tomato-header { padding: 15px 16px; background: linear-gradient(118deg, #243b72, #4b79c4); }
+.novel-tomato-brand-mark { width: 34px; height: 34px; border-radius: 10px; background: rgba(255, 255, 255, 0.16); }
+.novel-tomato-brand small { color: #d9e7ff; }
+.novel-tomato-body { padding: 16px; }
+.novel-tomato-plan { padding-bottom: 14px; border-color: #e1e9f4; }
+.novel-tomato-plan strong { color: #304463; font-size: 13px; }
+.novel-tomato-plan > div > span { color: #70829f; }
+.novel-tomato-online { border-color: #c9eadb; color: #27825d; background: #effaf5; }
+.novel-tomato-summary { padding: 14px 0; }
+.novel-tomato-summary > div { border-color: #e0e8f3; background: #fff; }
+.novel-tomato-summary span { color: #7d8da6; }
+.novel-tomato-summary strong { color: #4f72d1; }
+.novel-tomato-queue { border-color: #dfe7f2; }
+.novel-tomato-queue-row { border-color: #edf1f7; }
+.novel-tomato-queue-number { color: #4f6fb7; }
+.novel-tomato-queue-title { color: #50627f; }
+.novel-tomato-queue-status { color: #8191a8; }
+.novel-tomato-actions button { min-height: 36px; border-color: #7895e4; border-radius: 9px; color: #4163b6; }
+.novel-tomato-actions button:last-child { border-color: #4f72e8; background: #4f72e8; box-shadow: 0 7px 14px rgba(79, 114, 232, 0.2); }
+.novel-tomato-actions button:hover:not(:disabled) { border-color: #4f72e8; background: #eef3ff; }
+.novel-tomato-actions button:last-child:hover:not(:disabled) { background: #3f61d0; }
+.novel-tomato-status { color: #596c89; background: #f0f5ff; }
+.novel-tomato-status.is-error { color: #9a5c35; background: #fff7eb; }
+.novel-tomato-safe-note { color: #8a9ab1; }
+.novel-tomato-publisher-highlight { outline-color: rgba(79, 114, 232, 0.7) !important; box-shadow: 0 0 0 7px rgba(79, 114, 232, 0.13) !important; }
+
+@media (max-width: 700px) {
+  .novel-tomato-box,
+  .novel-tomato-box.is-collapsed { width: 100%; }
+}
